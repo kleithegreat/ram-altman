@@ -7,6 +7,7 @@
 
 struct Draft {
     common_speculative_init_result_ptr loaded;
+    common_params_speculative config;
     common_speculative_ptr spec;
     llama_context * target;
     llama_context * draft;
@@ -41,7 +42,18 @@ struct Draft {
         }
         params.draft.ctx_tgt = ctx;
         params.draft.ctx_dft = draft;
-        spec.reset(common_speculative_init(params,1));
+        config = params;
+        reset();
+    }
+
+    void reset() {
+        if (spec) {
+            llama_synchronize(draft);
+            spec.reset();
+            llama_memory_clear(llama_get_memory(draft),true);
+            proposed = accepted = rounds = rollbacks = 0;
+        }
+        spec.reset(common_speculative_init(config,1));
         if (!spec || common_speculative_n_max(spec.get()) != depth)
             throw std::runtime_error("unsupported draft depth");
     }

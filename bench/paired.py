@@ -24,6 +24,7 @@ def main():
     p.add_argument("--dflash2", type=Path)
     p.add_argument("--greedy", action="store_true")
     p.add_argument("--demand", action="store_true", help="use demand paging for all plans")
+    p.add_argument("--prime", type=Path, help="generate once on this prompt before each measured run")
     p.add_argument("--force", type=Path, help="record logits on matched prefixes instead of timing")
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
@@ -35,6 +36,8 @@ def main():
         cmd.append("--greedy")
     if args.demand:
         cmd.append("--demand")
+    if args.prime:
+        cmd += ["--prime", str(args.prime)]
     for index, plan in enumerate(args.plans):
         flags = []
         kind, _, depth = plan.partition(":")
@@ -68,6 +71,8 @@ def main():
                 raise RuntimeError("incomplete teacher-forced output")
             continue
         row = json.loads(path.read_text())
+        if args.prime:
+            row["prime_sha256"] = hashlib.sha256(args.prime.read_bytes()).hexdigest()
         output = row.pop("generated_ids")
         gaps = row.pop("decode_gaps_s")
         if len(ids) != row["prompt_tokens"] or len(gaps) != max(0, len(output)-1):

@@ -110,7 +110,7 @@ struct Options {
     int probe = -1;
     int tokens = 32, threads = 6, ctx = 2048, seed = 42, cache = 0, gpu_expert_layers = 0;
     float share = 0;
-    std::string effort = "high", trace, logits, stats, force;
+    std::string effort = "high", trace, logits, stats, force, prime;
     bool greedy = false, gpu = false, raw = false, render = false, warmup = false, merged = false;
 
     Options(int argc, char ** argv) {
@@ -137,6 +137,10 @@ struct Options {
             else if (key == "--raw") raw = true;
             else if (key == "--render") render = true;
             else if (key == "--warmup") warmup = true;
+            else if (key == "--prime") {
+                prime = value();
+                warmup = true;
+            }
             else if (key == "--demand") demand = true;
             else if (key == "--merge-effort") merged = true;
             else if (key == "--mtp") mtp = true;
@@ -161,8 +165,8 @@ struct Options {
         if (probe >= 0 && (force.empty() || mtp || !dflash.empty()))
             throw std::runtime_error("--probe-suffix is a target-only --force diagnostic");
         if (mtp || !dflash.empty() || probe >= 0) {
-            if (depth < 1 || depth > 8 || !gpu || warmup || render || !trace.empty())
-                throw std::runtime_error("drafting requires --gpu --depth 1..8, no warmup/render/trace");
+            if (depth < 1 || depth > 8 || !gpu || render || !trace.empty())
+                throw std::runtime_error("drafting requires --gpu --depth 1..8, no render/trace");
         } else if (depth) throw std::runtime_error("--depth needs a draft method");
         if (!force.empty() && (logits.empty() || warmup || !stats.empty() || !trace.empty() || render))
             throw std::runtime_error("--force requires --logits and a dedicated comparison run");
@@ -238,7 +242,7 @@ int main(int argc, char ** argv) try {
     llama_model_ptr model(llama_model_load_from_splits(files,2,mp));
     if (!model) throw std::runtime_error("model load failed");
     if (demand && !skipped_prefetch && !o.render) throw std::runtime_error("mmap override not reached");
-    auto ids = tokenize(model.get(),prompt,o);
+    const auto ids = tokenize(model.get(),prompt,o);
     if (o.render) {
         std::string text;
         for (auto id : ids) text += common_token_to_piece(llama_model_get_vocab(model.get()),id);
@@ -299,11 +303,11 @@ int main(int argc, char ** argv) try {
                 if (count != routes.end) throw std::runtime_error("incomplete trace");
         }
     };
-    auto prefill = [&] {
-        for (size_t i=0; i<ids.size(); i+=cp.n_batch)
-            eval(ids.data()+i,std::min<size_t>(cp.n_batch,ids.size()-i));
+    auto prefill = [&](const llama_tokens & history) {
+        for (size_t i=0; i<history.size(); i+=cp.n_batch)
+            eval(history.data()+i,std::min<size_t>(cp.n_batch,history.size()-i));
         llama_synchronize(ctx.get());
-        if (draft) common_speculative_begin(draft->spec.get(),0,ids);
+        if (draft) common_speculative_begin(draft->spec.get(),0,history);
     };
     llama_tokens forced;
     std::ofstream logits;
@@ -314,38 +318,10 @@ int main(int argc, char ** argv) try {
             if (token < 0 || token >= llama_vocab_n_tokens(vocab))
                 throw std::runtime_error("invalid teacher token");
     }
-    if (!o.logits.empty()) {
-        logits.exceptions(std::ios::failbit | std::ios::badbit);
-        logits.open(o.logits,std::ios::binary);
-    }
-    const auto after_load = disk_reads();
-    std::vector<llama_token> warm_ids;
-    if (o.warmup) {
-        auto t0 = Clock::now();
-        prefill();
-        for (int i=0; i<o.tokens; ++i) {
-            auto token = llama_sampler_sample(sampler.get(),ctx.get(),-1);
-            if (llama_vocab_is_eog(vocab,token)) break;
-            warm_ids.push_back(token);
-            if (i+1<o.tokens) eval(&token,1);
-        }
-        llama_memory_clear(llama_get_memory(ctx.get()),true);
-        llama_sampler_reset(sampler.get());
-        pos = 0;
-        stats["warmup_s"] = seconds(t0);
-    }
-    const auto before_prompt = disk_reads();
-    start = Clock::now();
-    prefill();
-    stats["prefill_s"] = seconds(start);
-    const auto before_decode = disk_reads();
-    std::vector<double> gaps;
-    double decode_s = 0;
-    auto prev = start;
-    llama_tokens proposals;
-    int row = 0;
-    stats["finish_reason"] = "length";
-    for (int i=0; i<o.tokens; ++i) {
+    auto generate = [&](llama_tokens history, auto consume) {
+      llama_tokens proposals;
+      int row = 0;
+      for (int i=0; i<o.tokens; ++i) {
         const int idx = o.probe >= 0 && i ? 0 : proposals.empty() ? -1 : row;
         if (logits.is_open() && (!i || !forced.empty()))
             logits.write(reinterpret_cast<char *>(llama_get_logits_ith(ctx.get(),idx)),
@@ -355,25 +331,15 @@ int main(int argc, char ** argv) try {
         const bool stop = llama_vocab_is_eog(vocab,token);
         const bool match = !stop && row < int(proposals.size()) && token == proposals[row];
         if (!proposals.empty() && !match) {
-            pos = ids.size();
+            pos = history.size();
             draft->finish(row,proposals.size(),pos);
             proposals.clear();
             row = 0;
         }
-        if (stop) {
-            stats["finish_reason"] = "eog";
-            break;
-        }
-        if (!i) stats["ttft_s"] = std::chrono::duration<double>(now-start).count();
-        else {
-            gaps.push_back(std::chrono::duration<double>(now-prev).count());
-            decode_s += gaps.back();
-        }
-        prev = now;
-        stats["generated_ids"].push_back(token);
-        if (forced.empty()) std::cout << common_token_to_piece(vocab,token) << std::flush;
+        if (stop) return "eog";
+        consume(token,now);
         if (match) {
-            ids.push_back(token);
+            history.push_back(token);
             ++row;
             continue;
         }
@@ -387,13 +353,60 @@ int main(int argc, char ** argv) try {
             pos -= o.depth;
             Draft::trim(ctx.get(),pos);
         } else if (draft && remaining > 1 && pos + o.depth < o.ctx) {
-            proposals = draft->propose(ids,token,remaining-1);
+            proposals = draft->propose(history,token,remaining-1);
             llama_tokens block{token};
             block.insert(block.end(),proposals.begin(),proposals.end());
             eval(block.data(),block.size(),true);
         } else eval(&token,1);
-        if (draft) ids.push_back(token);
+        if (draft) history.push_back(token);
+      }
+      return "length";
+    };
+    const auto after_load = disk_reads();
+    llama_tokens warm_ids;
+    if (o.warmup) {
+        auto t0 = Clock::now();
+        auto warm_prompt = ids;
+        if (!o.prime.empty()) {
+            std::ifstream f(o.prime);
+            std::string text(std::istreambuf_iterator<char>(f), {});
+            if (text.empty()) throw std::runtime_error("missing or empty priming prompt");
+            warm_prompt = tokenize(model.get(),text,o);
+            if (warm_prompt.size()+o.tokens > size_t(o.ctx)) throw std::runtime_error("priming prompt too long");
+        }
+        prefill(warm_prompt);
+        generate(warm_prompt,[&](llama_token token,auto){ warm_ids.push_back(token); });
+        llama_synchronize(ctx.get());
+        if (draft) draft->reset();
+        llama_memory_clear(llama_get_memory(ctx.get()),true);
+        llama_sampler_reset(sampler.get());
+        pos = 0;
+        stats["warmup_s"] = seconds(t0);
+        stats["warmup_tokens"] = warm_ids.size();
+        stats["repeat_prompt"] = warm_prompt == ids;
     }
+    if (!o.logits.empty()) {
+        logits.exceptions(std::ios::failbit | std::ios::badbit);
+        logits.open(o.logits,std::ios::binary);
+    }
+    const auto before_prompt = disk_reads();
+    std::vector<double> gaps;
+    double decode_s = 0;
+    auto prev = Clock::now();
+    start = Clock::now();
+    prefill(ids);
+    stats["prefill_s"] = seconds(start);
+    const auto before_decode = disk_reads();
+    stats["finish_reason"] = generate(ids,[&](llama_token token,auto now) {
+        if (stats["generated_ids"].empty()) stats["ttft_s"] = std::chrono::duration<double>(now-start).count();
+        else {
+            gaps.push_back(std::chrono::duration<double>(now-prev).count());
+            decode_s += gaps.back();
+        }
+        prev = now;
+        stats["generated_ids"].push_back(token);
+        if (forced.empty()) std::cout << common_token_to_piece(vocab,token) << std::flush;
+    });
     if (logits.is_open()) logits.close();
     if (draft) {
         stats["rounds"] = draft->rounds;
@@ -407,7 +420,7 @@ int main(int argc, char ** argv) try {
         return 0;
     }
     stats["elapsed_s"] = seconds(start);
-    if (o.warmup) stats["matches_warmup"] = stats["generated_ids"] == json(warm_ids);
+    if (o.warmup && stats["repeat_prompt"] == true) stats["matches_warmup"] = stats["generated_ids"] == json(warm_ids);
     stats["read_bytes"] = {{"init",after_load-before_load},{"warmup",before_prompt-after_load},
                            {"prompt",before_decode-before_prompt},
                            {"decode",disk_reads()-before_decode}};
