@@ -18,7 +18,7 @@ python3 bench/paired.py build/depth-prose --prompt bench/prose.txt --seed 73 --t
 | Prompt | Plan | Committed tok/s | Wall s | p95 gap ms | Upload MiB/token | Reads GB |
 |---|---|---:|---:|---:|---:|---:|
 | Code | Plain | 71.49 | 17.43 | 22.5 | 18.1 | 1.22 |
-| Code | Depth 1 | 78.72 | 13.11 | 26.8 | 44.4 | 0.40 |
+| Code | Depth 1 | 78.72 | 13.11 | 26.7 | 44.4 | 0.40 |
 | Code | Depth 3 | 71.84 | 17.11 | 44.0 | 55.3 | 1.63 |
 | Code | Depth 5 | 65.87 | 15.92 | 52.6 | 67.1 | 1.40 |
 | Prose | Depth 5 | 50.77 | 20.81 | 56.1 | 78.5 | 1.97 |
@@ -29,3 +29,57 @@ python3 bench/paired.py build/depth-prose --prompt bench/prose.txt --seed 73 --t
 `matched_prefix[k]` counts rounds with exactly k accepted tokens, including the final short block. At depth 5 only 48/261 code rounds and 17/370 prose rounds earned all five. Over all depths the host spent 2.28–2.55 ms per round proposing and trimming draft state (`propose_s / rounds`). From there through the first target draw (`verify_first_draw_s / rounds`), code cost 19.46, 34.31 and 41.46 ms at depths 1, 3 and 5. This includes block construction, verification, draft catch-up, stalls and sampling; it is not GPU kernel time. The extra matches often failed to repay that cost.
 
 The coding depth-1 run also read much less from storage. Seed and prompt change together across tasks; changing depth changes the sampled IDs. Repeat before assigning a speedup to depth alone.
+
+## Moving the static boundary
+
+Use [GGUF projection sizes](../tools/replay.py) for the final N routed layers, summing gate, up and down for all 256 experts. The suffix costs 3,156 MiB at N=10, 1,892 MiB at N=6 and zero at N=0. Subtract those amounts from 5,856 MiB (plain) or 4,806 MiB (draft) for the requested dynamic cache. GGML rounds actual allocations by compatible bank groups. A larger cache can reduce uploads, but more dynamically managed layers need router readback and can increase the host working set.
+
+```sh
+python3 bench/paired.py build/place-6 --prompt bench/code.txt --seed 42 --tokens 768 \
+  --gpu-expert-layers 6 --cache 2914 --plain-cache 3964 --demand \
+  --dflash2 build/prepared.gguf dflash2:3 dflash2:1 plain
+python3 bench/paired.py build/place-0 --prompt bench/code.txt --seed 42 --tokens 768 \
+  --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand \
+  --dflash2 build/prepared.gguf plain dflash2:1 dflash2:3
+```
+
+The [six-layer](../results/place-6.jsonl) and [cache-only](../results/place-0.jsonl) runs matched **all 768 generated IDs** of the ten-layer code run within each plan. Here “cache-only” still keeps dense weights and shared experts on GPU. The table shows how expert residency affected the same token paths.
+
+| Plan | Static layers | Committed tok/s | Wall s | p95 gap ms | Upload MiB/token | Decode reads GB | Peak RSS GiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Plain | 10 | 71.49 | 17.43 | 22.5 | 18.1 | 1.22 | 7.65 |
+| Plain | 6 | 83.63 | 11.34 | 15.6 | 14.0 | 0.48 | 9.33 |
+| Plain | 0 | 91.18 | 10.04 | 14.1 | 13.0 | 0.08 | 11.25 |
+| Depth 1 | 10 | 78.72 | 13.11 | 26.7 | 44.4 | 0.40 | 8.60 |
+| Depth 1 | 6 | 75.93 | 14.43 | 30.3 | 27.2 | 1.10 | 9.12 |
+| Depth 1 | 0 | 88.76 | 11.13 | 25.8 | 21.0 | 0.68 | 11.64 |
+| Depth 3 | 10 | 71.84 | 17.11 | 44.0 | 55.3 | 1.63 | 8.38 |
+| Depth 3 | 6 | 74.66 | 15.08 | 44.6 | 34.6 | 1.83 | 9.66 |
+| Depth 3 | 0 | 99.94 | 10.25 | 30.5 | 26.1 | 0.61 | 11.60 |
+
+Moving the static budget into the cache more than halved uploads at depths 1 and 3. Plain cache-only still finished the process slightly sooner than depth 3. Peak process RSS includes mapped files and is not a whole-system memory budget. The cache-only runs came last on this prompt; OS cache carryover could favor them.
+
+## Activity tracing
+
+`nix build .#profile -o build/profile` compiles a separate runner with CUDA 13.5 CUPTI activity collection. The default runner and the SM86 plugin do not link to the profiler. Use the profile build only for short diagnostics: it keeps individual activity spans in host memory until summarization. The `cupti` object in `--stats` reports:
+
+- `window_ns`: after synchronized prompt evaluation through the end of generation, before flushing the trace. Includes the first draw, unlike the committed gap timer.
+- `kernel`, `h2d`, `d2h`, `other_copy`: counts, bytes and union duration per activity class. An operation crossing the measurement boundary contributes its full bytes and clipped duration.
+- `busy_ns`: union of recorded kernel and copy spans across streams. `kernel_h2d_ns` is the intersection of kernel and H2D spans. Summing class times can double-count. A gap in recorded activity is not proof of a particular stall: CPU work, paging, synchronization, untraced GPU operations and tracing overhead can all contribute.
+
+The [pinned cache](https://github.com/ggml-org/llama.cpp/blob/v1.1.1/src/llama-moe-cache.cpp#L905-L968) reads selected IDs and synchronizes before planning each dynamic layer. It uploads contiguous runs of misses and then the slot map. The [CUDA path](https://github.com/ggml-org/llama.cpp/blob/v1.1.1/ggml/src/ggml-cuda/ggml-cuda.cu#L2978-L2994) uses the backend stream for both directions. An asynchronous API alone does not establish concurrent execution.
+
+```sh
+nix build .#profile -o build/profile
+python3 bench/paired.py build/cupti-code --profile --prompt bench/code.txt --tokens 128 \
+  --cache 1650 --plain-cache 2700 --demand --dflash2 build/prepared.gguf plain dflash2:3
+```
+
+[Instrumented, first 128 code tokens](../results/cupti-code.jsonl), ten static layers. Both runs matched the first 128 IDs of their respective uninstrumented runs. Percentages are shares of the profiled window; throughput with instrumentation is excluded from the performance comparison.
+
+| Plan | Kernels | H2D | D2H | No kernel or copy | Kernel ∩ H2D | H2D GB/s during copies |
+|---|---:|---:|---:|---:|---:|---:|
+| Plain | 56.2% | 11.2% | 0.5% | 32.1% | 0 ns | 20.86 |
+| Depth 3 | 37.1% | 21.2% | 0.5% | 40.8% | 0 ns | 21.00 |
+
+H2D exceeded GGML's reported expert upload bytes by just under 6 MiB per run. At ~21 GB/s while copying, bandwidth is already close to the [24.45 GB/s pinned reference](benchmarks.md#gpu-and-nvme). Reducing transferred bytes and the gaps surrounding each copy is more promising than optimizing peak copy speed.
