@@ -98,7 +98,7 @@ struct Options {
     int tokens = 32, threads = 6, ctx = 2048, seed = 42, cache = 0, gpu_expert_layers = 0;
     float share = 0;
     std::string effort = "high", trace, logits, stats;
-    bool greedy = false, gpu = false, raw = false, render = false;
+    bool greedy = false, gpu = false, raw = false, render = false, warmup = false;
 
     Options(int argc, char ** argv) {
         for (int i = 3; i < argc; ++i) {
@@ -122,6 +122,7 @@ struct Options {
             else if (key == "--gpu") gpu = true;
             else if (key == "--raw") raw = true;
             else if (key == "--render") render = true;
+            else if (key == "--warmup") warmup = true;
             else throw std::runtime_error("unknown option " + key);
         }
         if (tokens < 1 || threads < 1 || threads > 12 || ctx < tokens || seed < 0 ||
@@ -131,6 +132,7 @@ struct Options {
             throw std::runtime_error("invalid generation or placement options");
         if (effort != "high" && effort != "xhigh" && effort != "low" && effort != "off")
             throw std::runtime_error("invalid Qwen4 reasoning effort");
+        if (warmup && !trace.empty()) throw std::runtime_error("trace and warmup are separate runs");
     }
 };
 
@@ -244,11 +246,30 @@ int main(int argc, char ** argv) try {
                 if (count != routes.end) throw std::runtime_error("incomplete trace");
         }
     };
+    auto prefill = [&] {
+        for (size_t i=0; i<ids.size(); i+=cp.n_batch)
+            eval(ids.data()+i,std::min<size_t>(cp.n_batch,ids.size()-i));
+        llama_synchronize(ctx.get());
+    };
+    const auto after_load = disk_reads();
+    std::vector<llama_token> warm_ids;
+    if (o.warmup) {
+        auto t0 = Clock::now();
+        prefill();
+        for (int i=0; i<o.tokens; ++i) {
+            auto token = llama_sampler_sample(sampler.get(),ctx.get(),-1);
+            if (llama_vocab_is_eog(vocab,token)) break;
+            warm_ids.push_back(token);
+            if (i+1<o.tokens) eval(&token,1);
+        }
+        llama_memory_clear(llama_get_memory(ctx.get()),true);
+        llama_sampler_reset(sampler.get());
+        pos = 0;
+        stats["warmup_s"] = seconds(t0);
+    }
     const auto before_prompt = disk_reads();
     start = Clock::now();
-    for (size_t i=0; i<ids.size(); i+=cp.n_batch)
-        eval(ids.data()+i,std::min<size_t>(cp.n_batch,ids.size()-i));
-    llama_synchronize(ctx.get());
+    prefill();
     stats["prefill_s"] = seconds(start);
     const auto before_decode = disk_reads();
     std::vector<double> gaps;
@@ -275,7 +296,9 @@ int main(int argc, char ** argv) try {
         if (i+1<o.tokens) eval(&token,1);
     }
     stats["elapsed_s"] = seconds(start);
-    stats["read_bytes"] = {{"init",before_prompt-before_load},{"prompt",before_decode-before_prompt},
+    if (o.warmup) stats["matches_warmup"] = stats["generated_ids"] == json(warm_ids);
+    stats["read_bytes"] = {{"init",after_load-before_load},{"warmup",before_prompt-after_load},
+                           {"prompt",before_decode-before_prompt},
                            {"decode",disk_reads()-before_decode}};
     rusage usage{};
     if (!getrusage(RUSAGE_SELF,&usage)) {
