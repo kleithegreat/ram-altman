@@ -1,0 +1,6 @@
+/build/
+/result
+__pycache__/
+*.gguf
+*.bin
+/.direnv/
