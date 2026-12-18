@@ -54,9 +54,15 @@
           ${./bench/cpu.cpp} -lggml-base -o $out/bin/ram-cpu
         install -Dm644 ${llama.src}/LICENSE $out/share/licenses/ggml/LICENSE
       '';
-      runner = pkgs.runCommandCC "ram" { buildInputs = [ llama ]; } ''
+      mkRunner = profile: pkgs.runCommandCC (if profile then "ram-profile" else "ram") {
+        buildInputs = [ llama ];
+      } ''
         mkdir -p $out/bin
         flags=(-std=c++20 -O3 -march=rocketlake -Wall -Wextra)
+        ${pkgs.lib.optionalString profile ''
+          flags+=(-DRAM_CUPTI -isystem ${cuda.cuda_cupti.include}/include
+            -isystem ${cuda.cuda_cudart}/include -isystem ${cuda.cuda_crt}/include)
+        ''}
         g++ "''${flags[@]}" ${./src/prepare.cpp} -lggml-base -o $out/bin/prepare-dflash
         g++ "''${flags[@]}" -c \
           -isystem ${llama.src}/common -isystem ${llama.src}/vendor \
@@ -72,13 +78,17 @@
         g++ "''${flags[@]}" -I${llama.src}/src -I${llama.src}/src/models -c graph.cpp
         echo '{ global: _ZN10llama_mmapC1E*; _ZN20llama_model_qwen4exp5graphC1E*; ggml_vec_dot_iq3_s_q8_K; local: *; };' > exports.map
         libs=(mmap.o graph.o -Wl,--version-script=exports.map -lllama-common -lllama -lggml -lggml-base)
+        ${pkgs.lib.optionalString profile ''
+          libs+=(-L${cuda.cuda_cupti.lib}/lib -lcupti)
+        ''}
         g++ main.o "''${libs[@]}" -o $out/bin/ram
         g++ main.o dot.o "''${libs[@]}" -Wl,--export-dynamic-symbol=ggml_vec_dot_iq3_s_q8_K -o $out/bin/ram-vnni
         install -m755 ${./tools/qwen} $out/bin/qwen
         install -Dm644 ${llama.src}/LICENSE $out/share/licenses/ggml/LICENSE
       '';
+      runner = mkRunner false;
     in {
-      packages.${system} = { inherit hardware backend cpu; default = runner; };
+      packages.${system} = { inherit hardware backend cpu; default = runner; profile = mkRunner true; };
       checks.${system} = {
         inherit runner cpu;
         tools = pkgs.runCommand "ram-tests" {

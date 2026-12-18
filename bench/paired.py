@@ -40,12 +40,17 @@ def main():
     p.add_argument("--demand", action="store_true", help="use demand paging for all plans")
     p.add_argument("--prime", type=Path, help="generate once on this prompt before each measured run")
     p.add_argument("--save-text", action="store_true", help="retain local answers including reasoning")
+    p.add_argument("--profile", action="store_true", help="trace GPU activity with build/profile/bin/qwen")
     p.add_argument("--force", type=Path, help="record logits on matched prefixes instead of timing")
     args = p.parse_args()
+    if args.profile and args.force:
+        p.error("profile free generation separately from forced logits")
     args.out.mkdir(parents=True, exist_ok=False)
     prompt = args.prompt.read_bytes()
     cmd = ["result/bin/qwen", "--merge-effort", "--ctx", str(args.ctx), "--tokens", str(args.tokens)]
     ids = json.loads(subprocess.check_output(cmd + ["--render"], input=prompt, stderr=subprocess.DEVNULL))["ids"]
+    if args.profile:
+        cmd[0] = "build/profile/bin/qwen"
     cmd += ["--gpu", "--gpu-expert-layers", str(args.gpu_expert_layers), "--seed", str(args.seed)]
     if args.greedy:
         cmd.append("--greedy")
@@ -89,6 +94,8 @@ def main():
                 raise RuntimeError("incomplete teacher-forced output")
             continue
         row = json.loads(path.read_text())
+        if args.profile != ("cupti" in row):
+            raise RuntimeError("unexpected profiling mode")
         if "warmup_s" not in row and cache:
             row["process_ubatch_le8"] = cache_counters(path.with_suffix(".log").read_text())
         if args.prime:

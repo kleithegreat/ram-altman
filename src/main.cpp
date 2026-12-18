@@ -1,6 +1,9 @@
 #include "chat.h"
 #include "common.h"
 #include "spec.hpp"
+#ifdef RAM_CUPTI
+#include "profile.hpp"
+#endif
 #include <gguf.h>
 #include <nlohmann/json.hpp>
 
@@ -220,6 +223,9 @@ int main(int argc, char ** argv) try {
     llama_log_set([](ggml_log_level level, const char * msg, void *) {
         if (level != GGML_LOG_LEVEL_DEBUG) std::fputs(msg,stderr);
     },nullptr);
+#ifdef RAM_CUPTI
+    profile::init();
+#endif
     ggml_backend_load_all_from_path(LLAMA_PLUGINS);
     llama_backend_init();
     if (o.gpu && !ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU))
@@ -405,6 +411,9 @@ int main(int argc, char ** argv) try {
     prefill(ids);
     stats["prefill_s"] = seconds(start);
     const auto before_decode = disk_reads();
+#ifdef RAM_CUPTI
+    const auto trace_start = profile::timestamp();
+#endif
     stats["finish_reason"] = generate(ids,[&](llama_token token,auto now) {
         if (stats["generated_ids"].empty()) stats["ttft_s"] = std::chrono::duration<double>(now-start).count();
         else {
@@ -431,6 +440,9 @@ int main(int argc, char ** argv) try {
         return 0;
     }
     stats["elapsed_s"] = seconds(start);
+#ifdef RAM_CUPTI
+    stats["cupti"] = profile::summary(trace_start);
+#endif
     if (o.warmup && stats["repeat_prompt"] == true) stats["matches_warmup"] = stats["generated_ids"] == json(warm_ids);
     stats["read_bytes"] = {{"init",after_load-before_load},{"warmup",before_prompt-after_load},
                            {"prompt",before_decode-before_prompt},
