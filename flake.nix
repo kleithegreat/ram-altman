@@ -38,18 +38,28 @@
         nvcc -std=c++17 -O3 -arch=sm_86 ${./bench/hardware.cu} -o $out/bin/ram-hardware
         wrapProgram $out/bin/ram-hardware --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib
       '';
+      cpu = pkgs.runCommandCC "ram-cpu" { buildInputs = [ llama ]; } ''
+        mkdir -p $out/bin
+        g++ -std=c++20 -O3 -march=rocketlake -fopenmp -I${./src} \
+          -isystem ${llama.src}/ggml/src -DLLAMA_PLUGINS='"${llama}/bin"' \
+          ${./bench/cpu.cpp} -lggml-base -o $out/bin/ram-cpu
+      '';
       runner = pkgs.runCommandCC "ram" { buildInputs = [ llama ]; } ''
         mkdir -p $out/bin
-        g++ -std=c++20 -O3 -march=rocketlake -Wall -Wextra \
+        flags=(-std=c++20 -O3 -march=rocketlake -Wall -Wextra)
+        g++ "''${flags[@]}" -c \
           -isystem ${llama.src}/common -isystem ${llama.src}/vendor \
-          -DLLAMA_PLUGINS='"${llama}/bin"' ${./src/main.cpp} \
-          -lllama-common -lllama -lggml -lggml-base -o $out/bin/ram
+          -DLLAMA_PLUGINS='"${llama}/bin"' ${./src/main.cpp} -o main.o
+        g++ "''${flags[@]}" -c -isystem ${llama.src}/ggml/src ${./src}/dot.cpp -o dot.o
+        libs=(-lllama-common -lllama -lggml -lggml-base)
+        g++ main.o "''${libs[@]}" -o $out/bin/ram
+        g++ main.o dot.o "''${libs[@]}" -Wl,--export-dynamic-symbol=ggml_vec_dot_iq3_s_q8_K -o $out/bin/ram-vnni
         install -m755 ${./tools/qwen} $out/bin/qwen
       '';
     in {
-      packages.${system} = { inherit hardware backend; default = runner; };
+      packages.${system} = { inherit hardware backend cpu; default = runner; };
       checks.${system} = {
-        inherit runner;
+        inherit runner cpu;
         tools = pkgs.runCommand "ram-tests" {
           nativeBuildInputs = [ pkgs.python3 ];
         } ''

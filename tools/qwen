@@ -13,4 +13,6 @@ for arg in "$@"; do
         export GGML_BACKEND_PATH=${GGML_BACKEND_PATH:-"$PWD/build/backend/lib/ggml-cuda.so"}
     fi
 done
-exec "$(dirname "$0")/ram" "$model" "$ple" "$@"
+runner=ram
+if [[ ${RAM_VNNI:-0} == 1 ]]; then runner=ram-vnni; fi
+exec "$(dirname "$0")/$runner" "$model" "$ple" "$@"
