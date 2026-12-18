@@ -13,6 +13,7 @@ struct Draft {
     llama_context * draft;
     int depth;
     int proposed = 0, accepted = 0, rounds = 0, rollbacks = 0;
+    std::vector<int> matched_prefix;
 
     Draft(llama_context * ctx, llama_model * model, const char * path, const std::string & dflash,
           int depth, int threads) : target(ctx), depth(depth) {
@@ -47,6 +48,7 @@ struct Draft {
     }
 
     void reset() {
+        matched_prefix.assign(depth+1,0);
         if (spec) {
             llama_synchronize(draft);
             spec.reset();
@@ -86,6 +88,7 @@ struct Draft {
 
     void finish(int matches, int count, llama_pos pos) {
         common_speculative_accept(spec.get(),0,matches);
+        ++matched_prefix.at(matches);
         accepted += matches;
         if (matches < count) {
             trim(target,pos);

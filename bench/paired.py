@@ -31,6 +31,9 @@ def main():
     p.add_argument("--tokens", type=int, default=512)
     p.add_argument("--ctx", type=int, default=8192)
     p.add_argument("--cache", type=int, default=2700)
+    p.add_argument("--plain-cache", type=int, help="override MiB for plain controls")
+    p.add_argument("--gpu-expert-layers", type=int, default=10)
+    p.add_argument("--seed", type=int, default=42)
     p.add_argument("--prompt", type=Path, default=Path("bench/proof.txt"))
     p.add_argument("--dflash2", type=Path)
     p.add_argument("--greedy", action="store_true")
@@ -43,7 +46,7 @@ def main():
     prompt = args.prompt.read_bytes()
     cmd = ["result/bin/qwen", "--merge-effort", "--ctx", str(args.ctx), "--tokens", str(args.tokens)]
     ids = json.loads(subprocess.check_output(cmd + ["--render"], input=prompt, stderr=subprocess.DEVNULL))["ids"]
-    cmd += ["--gpu", "--gpu-expert-layers", "10", "--cache-mib", str(args.cache)]
+    cmd += ["--gpu", "--gpu-expert-layers", str(args.gpu_expert_layers), "--seed", str(args.seed)]
     if args.greedy:
         cmd.append("--greedy")
     if args.demand:
@@ -68,6 +71,8 @@ def main():
                 flags.append(str(args.dflash2))
         elif plan != "plain":
             p.error(f"unknown plan: {plan}")
+        cache = args.plain_cache if plan == "plain" and args.plain_cache is not None else args.cache
+        flags += ["--cache-mib", str(cache)]
         path = args.out / f"{index}.json"
         if args.force:
             flags += ["--force", str(args.force), "--logits", str(path.with_suffix(".bin"))]
@@ -84,7 +89,7 @@ def main():
                 raise RuntimeError("incomplete teacher-forced output")
             continue
         row = json.loads(path.read_text())
-        if "warmup_s" not in row and args.cache:
+        if "warmup_s" not in row and cache:
             row["process_ubatch_le8"] = cache_counters(path.with_suffix(".log").read_text())
         if args.prime:
             row["prime_sha256"] = hashlib.sha256(args.prime.read_bytes()).hexdigest()
@@ -93,7 +98,10 @@ def main():
         if len(ids) != row["prompt_tokens"] or len(gaps) != max(0, len(output)-1):
             raise RuntimeError("inconsistent token accounting")
         if row.get("draft", "none") != "none":
-            if not 0 <= row["accepted"] <= row["proposed"] or row["rollbacks"] > row["rounds"]:
+            counts = row["matched_prefix"]
+            if (len(counts) != row["depth"] + 1 or sum(counts) != row["rounds"]
+                    or sum(i*n for i, n in enumerate(counts)) != row["accepted"]
+                    or not 0 <= row["accepted"] <= row["proposed"] or row["rollbacks"] > row["rounds"]):
                 raise RuntimeError("inconsistent draft accounting")
         row.update(plan=plan, index=index, wall_s=wall, prompt_ids_sha256=digest(ids),
                    prompt_sha256=hashlib.sha256(prompt).hexdigest(), generated=len(output),

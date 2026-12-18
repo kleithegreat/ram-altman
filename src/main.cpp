@@ -318,7 +318,10 @@ int main(int argc, char ** argv) try {
             if (token < 0 || token >= llama_vocab_n_tokens(vocab))
                 throw std::runtime_error("invalid teacher token");
     }
+    double propose_s = 0, verify_s = 0;
     auto generate = [&](llama_tokens history, auto consume) {
+      propose_s = verify_s = 0;
+      Clock::time_point verify_start;
       llama_tokens proposals;
       int row = 0;
       for (int i=0; i<o.tokens; ++i) {
@@ -328,6 +331,8 @@ int main(int argc, char ** argv) try {
                          sizeof(float)*llama_vocab_n_tokens(vocab));
         auto token = forced.empty() ? llama_sampler_sample(sampler.get(),ctx.get(),idx) : forced[i];
         auto now = Clock::now();
+        if (!proposals.empty() && row == 0)
+            verify_s += std::chrono::duration<double>(now-verify_start).count();
         const bool stop = llama_vocab_is_eog(vocab,token);
         const bool match = !stop && row < int(proposals.size()) && token == proposals[row];
         if (!proposals.empty() && !match) {
@@ -353,7 +358,10 @@ int main(int argc, char ** argv) try {
             pos -= o.depth;
             Draft::trim(ctx.get(),pos);
         } else if (draft && remaining > 1 && pos + o.depth < o.ctx) {
+            auto t = Clock::now();
             proposals = draft->propose(history,token,remaining-1);
+            verify_start = Clock::now();
+            propose_s += std::chrono::duration<double>(verify_start-t).count();
             llama_tokens block{token};
             block.insert(block.end(),proposals.begin(),proposals.end());
             eval(block.data(),block.size(),true);
@@ -413,6 +421,9 @@ int main(int argc, char ** argv) try {
         stats["proposed"] = draft->proposed;
         stats["accepted"] = draft->accepted;
         stats["rollbacks"] = draft->rollbacks;
+        stats["matched_prefix"] = draft->matched_prefix;
+        stats["propose_s"] = propose_s;
+        stats["verify_first_draw_s"] = verify_s;
     }
     if (!forced.empty()) {
         int trims = draft ? draft->rollbacks : o.probe >= 0 ? o.tokens-1 : 0;
