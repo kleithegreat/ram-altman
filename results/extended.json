@@ -1,0 +1,29 @@
+{
+  "cache_mib": 2700,
+  "cpu_share": 0.0,
+  "ctx": 8192,
+  "decode_tps": 79.00563460287349,
+  "effort": "high",
+  "elapsed_s": 54.690620228,
+  "gpu": true,
+  "gpu_expert_layers": 10,
+  "greedy": false,
+  "init_s": 12.171463999,
+  "logits_dump": false,
+  "major_faults": 29858,
+  "max_rss_kib": 12714012,
+  "prefill_s": 2.857109669,
+  "prompt_tokens": 43,
+  "read_bytes": {
+    "decode": 3341611008,
+    "init": 13008044032,
+    "prompt": 2603577344,
+    "warmup": 0
+  },
+  "seed": 42,
+  "threads": 6,
+  "trace": false,
+  "ttft_s": 2.858854696,
+  "generated": 4096,
+  "p95_ms": 16.6702975
+}
