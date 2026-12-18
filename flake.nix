@@ -37,6 +37,7 @@
         install -m755 ${compiledBackend}/lib/ggml-cuda.so "$plugin"
         rpath=$(patchelf --print-rpath "$plugin" | tr : '\n' | grep -v '/stubs$' | paste -sd:)
         patchelf --set-rpath "/run/opengl-driver/lib:$rpath" "$plugin"
+        install -Dm644 ${llama.src}/LICENSE $out/share/licenses/ggml/LICENSE
       '';
       hardware = pkgs.runCommandCC "ram-hardware" {
         nativeBuildInputs = [ cuda.cuda_nvcc pkgs.makeWrapper ];
@@ -51,6 +52,7 @@
         g++ -std=c++20 -O3 -march=rocketlake -fopenmp -I${./src} \
           -isystem ${llama.src}/ggml/src -DLLAMA_PLUGINS='"${llama}/bin"' \
           ${./bench/cpu.cpp} -lggml-base -o $out/bin/ram-cpu
+        install -Dm644 ${llama.src}/LICENSE $out/share/licenses/ggml/LICENSE
       '';
       runner = pkgs.runCommandCC "ram" { buildInputs = [ llama ]; } ''
         mkdir -p $out/bin
@@ -63,6 +65,7 @@
         g++ main.o "''${libs[@]}" -o $out/bin/ram
         g++ main.o dot.o "''${libs[@]}" -Wl,--export-dynamic-symbol=ggml_vec_dot_iq3_s_q8_K -o $out/bin/ram-vnni
         install -m755 ${./tools/qwen} $out/bin/qwen
+        install -Dm644 ${llama.src}/LICENSE $out/share/licenses/ggml/LICENSE
       '';
     in {
       packages.${system} = { inherit hardware backend cpu; default = runner; };
