@@ -39,12 +39,16 @@ int main(int argc, char ** argv) try {
         std::string(gguf_get_val_str(m,key(m,"tokenizer.ggml.pre",GGUF_TYPE_STRING))) != "qwen4")
         throw std::runtime_error("expected the Qwen4 target and unmodified Magnitude DFlash2");
 
+    Header output(gguf_init_empty(),gguf_free);
+    gguf_remove_key(d,"general.alignment");
+    gguf_set_kv(output.get(),d);
+    d = output.get();
     std::vector<std::vector<uint32_t>> expanded;
-    for (int i=0; i<gguf_get_n_tensors(d); ++i) {
-        const char * name = gguf_get_tensor_name(d,i);
+    for (int i=0; i<gguf_get_n_tensors(draft.get()); ++i) {
+        const char * name = gguf_get_tensor_name(draft.get(),i);
         const auto * t = ggml_get_tensor(data,name);
         if (!t || t->type != GGML_TYPE_BF16) throw std::runtime_error("expected BF16 drafter");
-        gguf_set_tensor_data(d,name,t->data);
+        gguf_add_tensor(d,t);
         if (!std::string_view(name).ends_with("_conv_base") && !ggml_is_vector(t)) continue;
         // GGML requires F32 for these broadcast operands; BF16 widening is exact.
         auto & words = expanded.emplace_back(ggml_nelements(t));
