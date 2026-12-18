@@ -127,11 +127,30 @@ Fresh processes, no warm-up, 6,144-token cap within 8,192 context, same demand-p
 | Proof | 3,683 | 1,433 | 2,306 / 4,131 | 86.06 | 50.66 | 72.70 |
 | Code | 5,443 | 2,532 | 3,393 / 6,150 | 85.95 | 71.14 | 76.51 |
 
-The proof correctly derives injectivity by cancellation, uses finiteness for surjectivity and takes the preimage of 1. The code sorts nonempty intervals and merges only on strict overlap. After reviewing the first Python block, I tested the function on all 15,625 ordered triples of intervals with endpoints in `{-2,-1,0,1,2}`. The independent reference constructs each integer set, discards empty sets, unions intersecting components and sorts the resulting `(min, max + 1)` pairs. Every result agreed. These are two spot checks, not a quality benchmark.
+[Plain controls](../results/long-plain.jsonl) followed in reverse prompt order. Same prompt hashes, budget, context, sampling and target placement. Each row is one run. File cache was uncontrolled; the plain code run read 0.36 GB during decode versus 3.11 GB with DFlash2.
+
+| Prompt | Plain generated | Answer | Stop | Plain decode tok/s | Wall s | DFlash2 decode change |
+|---|---:|---:|---|---:|---:|---:|
+| Proof | 5,117 | 1,628 | EOG | 75.20 | 72.69 | +14.4% |
+| Code | 6,144 | 413 | Length | 75.12 | 86.43 | +14.4% |
+
+The cost was less regular delivery: p95 gaps went from 16.6 to 34.7 ms for proof and 16.7 to 36.8 ms for code. Different sampled trajectories changed the answer lengths, and plain code hit the cap. Wall times therefore do not measure the speedup for a fixed answer. Long Magnitude requests were not part of this comparison.
+
+The DFlash2 proof correctly derives injectivity by cancellation, uses finiteness for surjectivity and takes the preimage of 1. The DFlash2 code sorts nonempty intervals and merges only on strict overlap. After reviewing the first Python block, I tested the function on all 15,625 ordered triples of intervals with endpoints in `{-2,-1,0,1,2}`. The independent reference constructs each integer set, discards empty sets, unions intersecting components and sorts the resulting `(min, max + 1)` pairs. Every result agreed. These are two spot checks, not a quality benchmark.
 
 ```sh
 for task in proof code; do
   python3 bench/paired.py "build/answer-$task" --prompt "bench/$task.txt" \
     --demand --cache 1650 --tokens 6144 --save-text --dflash2 build/prepared.gguf dflash2:3
 done
+for task in code proof; do
+  python3 bench/paired.py "build/long-plain-$task" --prompt "bench/$task.txt" \
+    --demand --cache 1650 --tokens 6144 plain
+done
 ```
+
+`process_ubatch_le8` in the results counts GGML cache activity across all calls with at most eight rows in the process. The long prompts here are 42 and 64 tokens in a single prefill batch, so those counts cover decoding. With a shorter prompt or a small final prefill chunk, they can also include prompt work. The harness omits them on warm runs because GGML aggregates the priming request too.
+
+## Next decision
+
+Before making speculation the default, repeat with several seeds and unfamiliar math, code and prose tasks. Alternate engines, score completed answers, and measure wall time and p95 gaps as well as decode rate. Test DFlash2 depths 1, 3 and 5 at fixed placement, then compare the best against a plain run that spends the unused draft VRAM on experts. Track uploaded bytes per committed token. A larger draft that verifies more experts but rarely matches the extra positions can lose even with higher acceptance per round.
