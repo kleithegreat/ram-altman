@@ -1,0 +1,1 @@
+Prove that every finite integral domain is a field. State exactly where finiteness matters.
