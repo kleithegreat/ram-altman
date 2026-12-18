@@ -1,0 +1,178 @@
+# Why start with llama.cpp on the RTX 3080?
+
+*Source review, 17–18 December 2026. See [local measurements](benchmarks.md).*
+
+## Decision
+
+- **Current build.** nixpkgs llama.cpp **v1.1.1** with bundled **GGML 1.2.0**, run as a native CPU backend plus a separately built **CUDA sm86 plugin** (CUDA 13.5 dev environment). It already runs the Qwen4 graph with lazy PLE and either static or cached experts. All correctness references come from this build.
+- **Candidate upgrade.** Upstream [`858a5fe`](https://github.com/ggml-org/llama.cpp/commit/858a5fe92ce14f6609dedddaec987290147a7cac) is a later candidate, needed for DFlash2 tap handling and NemoChonk support. It is not a drop-in replacement.
+- **First challenger.** Magnitude [`fec4024`](https://github.com/magnitudedev/magnitude/commit/fec4024a5d158c6f66be1c96cf9d698fe7568926).
+- **First optimization target.** Reduce late expert transfers and page faults. The expert working set exceeds VRAM and expert hits can avoid both PCIe and disk traffic. Keep the graph, tokenizer and reference CPU dispatch available while replacing individual kernels.
+
+| Item | Pin | Role |
+|---|---|---|
+| llama.cpp | nixpkgs v1.1.1 / GGML 1.2.0 | Current build and reference |
+| llama.cpp | `858a5fe` | Candidate for DFlash2 and Nano |
+| ISTA GGUF | [`97be0ad8`](https://huggingface.co/api/models/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/tree/97be0ad8caca2bdc547333da095d8551bc8019c2?recursive=true): shard 1 15,537,914,144 B; Q8_0 PLE 21,760,487,616 B | User baseline |
+| ISTA card | [`38e9fe26`](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/README.md) | Five-task evaluation; MTP patch |
+| BF16 PLE | 40,960,917,696 B | Quality reference |
+| gpu-unlock | source reviewed at [`7eb51bc`](https://github.com/Zagitta/gpu-unlock/tree/7eb51bccae0a0b7e599e084d971170e9a1e82d0c) | Installed |
+
+**On file hashes.** No SHA-256 is asserted for any local file. The local shard predates ISTA's 7 December MTP update. The old and new hashes for verification are in ISTA's [patch manifest](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/mtp-patch/mtp-patch-20261207.json).
+
+**Version caveat.** This runner uses mmap and the [v1.1.1 host-side cache](https://github.com/ggml-org/llama.cpp/blob/v1.1.1/src/llama-moe-cache.cpp). Port the loader, cache and draft path together when testing newer upstream. Keep llama.cpp's MIT notice with redistributions, including the IQ3 codebook compiled from its header.
+
+## Qwen4 architecture and why memory binds
+
+[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/c93e56b88723044caa5fb44d752795e41f7a0cc8/config.json) has these properties:
+
+- 40 blocks: 10 repetitions of three Gated DeltaNet layers (16 Q/K and 32 V heads, dim 128) followed by one Qwen Sparse Attention layer (16 Q heads, 2 KV heads, dim 256, a 4×128 indexer, and a 2,048-token selection budget).
+- 256 routed experts per block, with 8 selected plus one shared. Hidden width is 2,048 and expert width is 512.
+- Four hyper-connection streams.
+- A hashed n-gram embedding (PLE) at layer 2 that gathers **16 rows per token**.
+
+The selection budget limits which tokens attention reads. It does not limit stored history. At F16, llama.cpp stores **25,600 B per position** for KV plus index keys (200 MiB at 8K), and one recurrent state takes about **63 MiB** ([index cache](https://github.com/ggml-org/llama.cpp/blob/858a5fe92ce14f6609dedddaec987290147a7cac/src/llama-memory-hybrid-idx.cpp#L50-L72)).
+
+The name "IQ3_XXS" describes a mixed file. **Only 10 of the 120 routed tensors are IQ3_XXS**; 66 are IQ3_S, and the rest range down to IQ1_M ([allocation](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/tensor-allocation/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.rco-allocation.txt)). Key sizes:
+
+- Routed weights: **11,548 MiB**.
+- GPU-eligible weights: about **13.07 GiB**.
+- Routed weights selected per plain token: **360.875 MiB**.
+
+Moving the first N layers' experts to the CPU (`--n-cpu-moe N`) shifts weight as follows. These figures are weight arithmetic only and exclude buffers, the desktop and PLE page cache:
+
+| N | GPU (GiB) | Host incl. embedding (GiB) |
+|---:|---:|---:|
+| 18 | 8.45 | 5.56 |
+| 20 | 7.86 | 6.15 |
+| 22 | 7.22 | 6.80 |
+
+The Q8_0 table is 20.27 GiB, and 16 GB of RAM cannot hold it resident. It is read lazily from NVMe. Each token's 16 rows total about 2,176 B at Q8_0, or about 4 KiB at BF16, scattered across pages. PLE therefore costs latency and page-cache footprint, not bandwidth ([hash and prefetch](https://github.com/ggml-org/llama.cpp/blob/858a5fe92ce14f6609dedddaec987290147a7cac/src/models/qwen4exp.cpp#L1616-L1693)).
+
+Other projects use host-memory budgets that do not transfer to 16 GB:
+
+- [qwen4_fast](https://github.com/chenwainuo/qwen4_fast/blob/HEAD/docs/BENCHMARKS.md#L106-L114) uses 22.96 GiB of host buffers.
+- [Tintero](https://github.com/GodGMN/tintero/blob/HEAD/docs/qwen4/README.md#ista-gsq-rco-iq3_xxs-on-cuda) pins 11.28 GiB.
+
+Static placement avoids a permanent host bank for GPU-only layers. Dynamic cache entries can duplicate file-backed host pages until the kernel reclaims them. The combined mode uses a fixed GPU suffix to shrink the host working set and a cache for the remaining layers.
+
+## GSQ/RCO quality is separate from decoding
+
+[GSQ](https://arxiv.org/abs/2604.18556) learns scalar quantization assignments and scales. [RCO](https://arxiv.org/abs/2605.00649) allocates precision under a size budget. The [IQ builds](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF#method) use importance-aware GGML IQ grids for the routed experts rather than learning new IQ codebooks. ISTA reports 3.25 bpw for the main model excluding embedding, PLE and MTP.
+
+The CUDA IQ path can use integer kernels on Q8_1 activations: MMVQ/DP4A for small batches and INT8 MMA for larger ones ([IQ3 dot](https://github.com/ggml-org/llama.cpp/blob/858a5fe92ce14f6609dedddaec987290147a7cac/ggml/src/ggml-cuda/vecdotq.cuh#L1236-L1269); [MMQ gate](https://github.com/ggml-org/llama.cpp/blob/858a5fe92ce14f6609dedddaec987290147a7cac/ggml/src/ggml-cuda/mmq.cu#L127-L140)). GGML CPU IQ3_S instead consumes Q8_K.
+
+Speculative decoding (MTP or DFlash2) changes something different: how many tokens each target pass commits. PLE is a trained input lookup and is unrelated to n-gram speculation.
+
+ISTA's published quality results all use **BF16 PLE at `xhigh`** effort:
+
+- **Dec 16 card, five tasks:** 76.08 vs 75.91 for BF16. Single seeds on the agent tasks, with regressions on AIME and GPQA.
+- **Dec 6 card (`97be0ad8`), three tasks:** 84.59 vs 84.97 (99.6%).
+
+ISTA states plainly that **Q8_0 PLE was not benchmarked**. The honest summary is "near BF16 on these tests", and only for the BF16 table. Q8_0-versus-BF16 PLE should be measured as KL divergence and top-token agreement on the current build.
+
+## gpu-unlock is installed and the cap appears lifted
+
+Local measurements (see [benchmarks](benchmarks.md)):
+
+- **118.56 TFLOP/s** with FP16 inputs and FP32 accumulation.
+- **118.60 TFLOP/s** with FP16 inputs and FP16 accumulation.
+- **24.45 GB/s** pinned host-to-device at 1.5 MiB transfers, on PCIe 4.0 x16.
+
+On a stock card, FP32-accumulate runs at roughly half the FP16-accumulate rate. The PNY 3080 10 GB stock figures were 64.88 vs 112.51, and its unlocked FP32-accumulate figure was 110.14 ([#14](https://github.com/Zagitta/gpu-unlock/issues/14)). The local parity between the two modes is consistent with the cap being lifted. Without a paired stock run on this card, that is an inference, not a confirmation.
+
+For decode, the effect should be near zero. Routed experts use integer paths that the unlock does not accelerate. The same PNY report found **under 1% change** across four quantized llama.cpp runs.
+
+Prefill, a floating-point drafter and any batched expert path that dequantizes into floating-point GEMM are candidates. Qwen4's 16/32-head GDN layers pass the GA10x BF16 tensor-core guard ([shape guard](https://github.com/ggml-org/llama.cpp/blob/858a5fe92ce14f6609dedddaec987290147a7cac/ggml/src/ggml-cuda/gated_delta_net.cu#L394-L429)). Using the PNY BF16 ratio r = 1.734, Amdahl's law gives **1.044× if f = 10%** of prefill time is spent in that kernel, and **1.145× if f = 30%**. f has not been measured.
+
+The module is privileged, loads before the driver, and its effect is lost on power loss. Every benchmark record must state whether the unlock is active. No further work on it is justified until a prefill trace shows a large BF16 share.
+
+## Conditional ceilings for expert traffic
+
+These are upper bounds that assume transfer bandwidth is the only limit. They are not predictions:
+
+- **Qwen4, all selected routed bytes over PCIe:** 378.4 MB ÷ 24.45 GB/s = 15.5 ms, so **≤64.6 tok/s**.
+- **Qwen4, 25% of those bytes over PCIe:** 3.87 ms per token. At 40–50 tok/s a token takes 20–25 ms, so this share is material but not the whole budget.
+- **NemoChonk Nano, all selected bytes over PCIe:** 935.9 MB per token, so **≤26 tok/s**. Reading from SSD lowers this further (see the Nano section).
+
+The 1.5 MiB microbenchmark does not reflect scattered ~1.1 MiB expert records or mapped host reads. Expert coverage is the main lever: [Colibri](https://github.com/JustVugg/colibri/issues/3291) on a 3080 10 GB (with 32 GB RAM) covered 73% of routes with 29% of experts resident.
+
+## Speculation: native MTP, then DFlash2
+
+**Native MTP.** On an H200 with this exact quant, MTP at depth 3 gave **0.9–1.5×** speed with 42–76% acceptance ([ISTA card](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/README.md)). The local `97be0ad8` shard still carries the pre-7-December MTP head. Qwen says the main weights are unchanged, so MTP results on the unpatched file describe the old head.
+
+**Expert fan-out.** A draft of depth 3 can touch up to 32 distinct experts per layer, which strains a 10 GB cache.
+
+**DFlash2.** The [RadixArk drafter](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (Apache-2.0) has 5 layers and 395M parameters, and borrows the target's embedding and output head. llama.cpp fixed tap handling in [#33695](https://github.com/ggml-org/llama.cpp/pull/33695) and [#34791](https://github.com/ggml-org/llama.cpp/pull/34791). By inference, v1.1.1 lacks those fixes, so DFlash2 on llama.cpp waits for `858a5fe` and a draft GGUF carrying `dflash.target_feature_tap=attn_input`. ik_llama.cpp uses a different key, `dflash.target_tap`.
+
+**Published DFlash2 results:**
+
+- RTX PRO 6000: code went **210→434** tok/s, but prose went **210→203** ([docs](https://github.com/ggml-org/llama.cpp/blob/858a5fe92ce14f6609dedddaec987290147a7cac/docs/speculative.md)).
+- Magnitude on a 4080 SUPER with this quant ([log](https://github.com/user-attachments/files/36476253/inference.log)): one request reached **162 tok/s** with 4.65 accepted draft tokens per round. Another fell to **38.6 tok/s** with 0.97 accepted. For the second request, the logged timings imply about 42 tok/s with drafting versus 43 tok/s without.
+
+Speculation can therefore be break-even or worse. Each configuration must be compared against `none` on the same prompts.
+
+## Challengers and alternatives
+
+**Magnitude (Apache-2.0, vendors MIT ggml code).** Its catalog pins ISTA **`97be0ad8` with Q8_0 PLE** plus a BF16 DFlash2 GGUF ([catalog](https://github.com/magnitudedev/magnitude/blob/fec4024a5d158c6f66be1c96cf9d698fe7568926/inference/catalog/models.json#L430-L512)). That matches the local baseline, so a same-artifact comparison is possible. Its scheduling works as follows:
+
+- **Resolver.** Per layer, it sorts distinct missed experts by fewest rows. It sends a CPU prefix only if that strictly lowers max(CPU time, GPU time) compared with GPU-only, and all rows of an expert follow the same choice ([resolver](https://github.com/magnitudedev/magnitude/blob/fec4024a5d158c6f66be1c96cf9d698fe7568926/inference/engine/kernels/kernels/streaming/resolve.hpp#L260-L347)).
+- **CPU gate.** CPU service must pass a qualification test and must have residual RAM bandwidth available ([gate](https://github.com/magnitudedev/magnitude/blob/fec4024a5d158c6f66be1c96cf9d698fe7568926/inference/engine/cost-model/src/expert_lines.rs#L718-L795)).
+- **Disjoint cover.** Host memory fills with experts that are not already in VRAM ([cover](https://github.com/magnitudedev/magnitude/blob/fec4024a5d158c6f66be1c96cf9d698fe7568926/inference/engine/executor/src/experts/directory/mod.rs#L1735-L1877)).
+- **Pin budget.** Pinned memory is clamped to what the machine can supply after an OS reserve ([pin budget](https://github.com/magnitudedev/magnitude/blob/fec4024a5d158c6f66be1c96cf9d698fe7568926/inference/engine/executor/src/experts/bank/derived.rs#L211-L246)).
+- **PLE.** The table is streamed by row ([BankTable](https://github.com/magnitudedev/magnitude/blob/fec4024a5d158c6f66be1c96cf9d698fe7568926/inference/engine/executor/src/planning/bank/table.rs#L6-L29)).
+- **DMA pipeline.** Disabled under Windows WDDM, kept on native Linux ([plan](https://github.com/magnitudedev/magnitude/blob/fec4024a5d158c6f66be1c96cf9d698fe7568926/inference/engine/executor/src/planning/bank/mod.rs#L726-L824)).
+- **Thread counts.** On a six-core CPU it only tries 1, 2, 4 and 6 threads, never 3 or 5 ([candidates](https://github.com/magnitudedev/magnitude/blob/fec4024a5d158c6f66be1c96cf9d698fe7568926/inference/engine/executor/src/experts/compute.rs#L316-L450)).
+- **Verification.** The [draft controller](https://github.com/magnitudedev/magnitude/blob/fec4024a5d158c6f66be1c96cf9d698fe7568926/inference/engine/generation/src/draft_control.rs) adapts depth and can fall back to plain decoding. Validate target-sampled prefix acceptance, stop handling, recurrent-state rollback and feature taps before comparing accepted tokens per second. Completed blocks 19/23/27/31/35 correspond to inputs of the next blocks in [Magnitude's graph](https://github.com/magnitudedev/magnitude/blob/fec4024a5d158c6f66be1c96cf9d698fe7568926/inference/engine/families/qwen4exp/src/family.rs#L60-L89).
+
+**Other options, briefly:**
+
+- **[ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp) (MIT):** Qwen4, DFlash2 and an expert cache.
+- **Colibri (Apache-2.0):** 37–41 tok/s, or 44–56 with MTP, on a 3080 with 32 GB RAM and Q8_0 PLE.
+- **Tintero and Strata (MIT):** bounded host pools and IQ-pair parity tests, respectively.
+- **vLLM:** its GGUF adapter for this model was closed unmerged.
+- **SGLang:** its offload recipe assumes 64 GB RAM.
+- **KTransformers:** BF16/FP8 experts alone exceed 16 GB.
+- **[ExLlamaV3](https://github.com/turboderp-org/exllamav3/releases/tag/v1.7.0):** useful EXL3 alternative, a different quantization experiment.
+- **[PowerInfer](https://github.com/Tiiny-AI/PowerInfer):** neuron sparsity and specialized predictor weights do not implement top-8 MoE routing.
+- **CUTLASS/FlashInfer:** useful only once a specific kernel bottleneck has been traced.
+
+## NemoChonk Nano
+
+[Nano](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/734979ee6f2e51b194a223139ce58b00f7a6dde2/params.json) has 95.2B total and 6.7B active parameters.
+
+- **Layers:** 72 sublayers, made up of 32 GDP recurrent layers (24/24 heads), 8 sparse MQA layers (16 Q heads, 1 KV head, dim 256, top-2,048 indexer), 28 routed MoE layers and 4 dense FFN layers.
+- **Experts:** 512 per MoE layer, with 10 selected plus one shared, a 768-wide latent, and MXFP4 storage at 17 B per 32 values.
+- **Sizes:** the routed pool is **44.625 GiB**, and each token selects **892.5 MiB**.
+- **Dense precision:** selected BF16 projections carry scale tensors used to construct MXFP8 at load; the GDP mixers and latent projections remain BF16. SM86 would need software conversion or a separate requantization experiment.
+
+**Why it is hard on this machine:**
+
+- Mistral's reference stack requires **compute capability ≥ 9.0** ([check](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/models/mistral/mistral_large5/nvidia/mxfp4_routed_experts.py#L454-L460)). The RTX 3080 is 8.6.
+- The 24/24-head GDP layers fail the GDN fast-path guard, so the unlock has even less to accelerate than on Qwen.
+- Upstream [#35028](https://github.com/ggml-org/llama.cpp/pull/35028) added Nano support but tested it only on Metal.
+- On 16 GB RAM, IQ1_S (22.27 GiB) would need paging, and IQ2_XXS exceeds the 26 GiB of combined VRAM and RAM.
+
+**Fidelity-preserving path.** [NInfer-all `3ab4bf291d`](https://github.com/iamwavecut/ninfer-all/blob/3ab4bf291d/docs/mistral5.md) streams the original MXFP4 experts from SSD and needs about **8.39 GiB** of GPU memory before display and state. That should fit, but only just, and it has not been verified. Decode is bounded by SSD bandwidth: ≤ bandwidth ÷ (935.9 MB × miss fraction × read amplification). At 100% misses that is **7.48 tok/s at 7 GB/s** and **3.21 tok/s at 3 GB/s**.
+
+**RAM upgrade (conditional).** With 32 GiB plus the GPU, ~27–29 GiB [community GGUFs](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-Preview-GGUF) fit by arithmetic. Validate reasoning quality and resident overhead before recommending any of these. Both installed NVMe links negotiate Gen 3 ×4, so the 7 GB/s example cannot come from either drive alone.
+
+**License.** The [model license](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md) requires a separate commercial agreement for Model-as-a-Service operators and for companies with over US$1B in revenue. Internal-only evaluation is exempt.
+
+## Measurement protocol
+
+Freeze the following for every run: build, artifact revision, PLE table, unlock state, power limit, prompt, KV type, batch and ubatch sizes, cache warmth, reasoning effort and speculation setting. Report these separately:
+
+- uncached prefill speed;
+- time to first token;
+- committed decode tok/s;
+- p95 inter-token gap.
+
+Check quality as KL divergence and top-token agreement against a v1.1.1 run with speculation off. When moving to `858a5fe`, set `LLAMA_MOE_CACHE_IN_GRAPH=0`, because [#34508](https://github.com/ggml-org/llama.cpp/issues/34508#issuecomment-7793908672) reported 94.558% agreement with in-graph lookup on (that was an RTX 5080 at different precision, not this setup).
+
+## Papers
+
+- Speculative decoding: [Leviathan et al., ICML 2023](https://arxiv.org/abs/2211.17192).
+- [DFlash, ICML 2026](https://arxiv.org/abs/2602.06036).
+- CPU/GPU expert scheduling: [Fiddler, ICLR 2025](https://arxiv.org/abs/2402.07033); [HybriMoE, DAC 2025](https://arxiv.org/abs/2504.05897).
+- Speculation-aware caching: [CCAMoE](https://arxiv.org/html/2611.28550v1), 1.34× on a 3080 10 GB but with 128 GB RAM; [Specter](https://arxiv.org/html/2511.14102v3).
