@@ -1,0 +1,1 @@
+Write a Python 3 function that merges overlapping half-open integer intervals, without merging adjacent ones. Ignore empty intervals. Explain its complexity and include tests for nested intervals, negative endpoints, duplicates, and adjacency.

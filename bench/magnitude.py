@@ -93,6 +93,13 @@ def run(a, home):
                                env=env, check=True)
                 with (a.out / "summary.jsonl").open("a") as summary:
                     print(json.dumps(compact(report)), file=summary)
+            with (a.out / "models.json").open("wb") as f:
+                subprocess.run(["magnitude", "models", "list", "--json"], stdout=f, env=env,
+                               check=True, timeout=60)
+            profile = served(a.out / "models.json")
+            if profile["context"] != a.ctx or (a.draft == "none" and profile["method"] != "none"):
+                raise RuntimeError(f"unexpected serving configuration: {profile}")
+            (a.out / "served.json").write_text(json.dumps(profile, indent=2) + "\n")
         finally:
             if service.poll() is None:
                 os.killpg(service.pid, signal.SIGTERM)
@@ -101,6 +108,15 @@ def run(a, home):
                 except subprocess.TimeoutExpired:
                     os.killpg(service.pid, signal.SIGKILL)
                     service.wait()
+
+
+def served(path):
+    model, = [m for m in json.loads(path.read_text())["models"] if m["modelId"] == MODEL]
+    state = model["servingState"]
+    ref = ((model.get("drafter") or {}).get("reference") or {})
+    return {"context": state["assessment"]["served"]["contextLength"],
+            "method": (state.get("speculativeMethod") or {}).get("_tag", "none"),
+            "draft_revision": ref.get("commit")}
 
 
 def compact(report):
