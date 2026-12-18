@@ -25,8 +25,10 @@ def main():
                 flags = ["--gpu-expert-layers", str(int(params[0]))]
             elif kind == "cache":
                 flags = ["--cache-mib", str(int(params[0])), "--cpu-share", str(float(params[1]))]
+            elif kind == "hybrid":
+                flags = ["--gpu-expert-layers", str(int(params[0])), "--cache-mib", str(int(params[1]))]
             else:
-                p.error("expected layers:N or cache:MiB:share")
+                p.error("expected layers:N, cache:MiB:share or hybrid:N:MiB")
             path = args.out / f"{i}-{plan.replace(':', '_').replace('.', 'p')}"
             cmd = ["result/bin/qwen", "--gpu", "--tokens", str(args.tokens),
                    "--stats", str(path.with_suffix(".json")), *flags]

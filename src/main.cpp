@@ -115,7 +115,7 @@ struct Options {
         }
         if (tokens < 1 || threads < 1 || threads > 12 || ctx < tokens || seed < 0 ||
             cache < 0 || !(share >= 0 && share <= 1) || (share && !cache) ||
-            gpu_expert_layers < 0 || gpu_expert_layers > 40 || (cache && gpu_expert_layers) ||
+            gpu_expert_layers < 0 || gpu_expert_layers > 40 || (cache && gpu_expert_layers == 40) ||
             (!gpu && (cache || gpu_expert_layers)))
             throw std::runtime_error("invalid generation or placement options");
         if (effort != "high" && effort != "xhigh" && effort != "low" && effort != "off")
