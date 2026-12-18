@@ -16,7 +16,7 @@ Optimize time to a correct, complete answer on the i5-11400 / RTX 3080 10 GB / 1
 
 The [depth and placement sweeps, CUPTI traces and coding-prefix controls](tuning.md) are complete. Cache-only depth 3 led on coding decode (99.94 committed tok/s), but plain finished that process slightly sooner and won on complete prose. Cache-only used up to 11.64 GiB process RSS in the coding sweep. Keep the ten-layer placement as a lower-RSS control.
 
-**Pinned staging (done):** a [64 MiB pinned ring](tuning.md#pinned-staging) kept IDs and upload bytes identical but was 1–2% slower for plain and 5–10% slower for depth 3 in warm runs. Traces show the time moved from `cudaMemcpyAsync` into the host copy. It remains opt-in via `RAM_STAGING_MIB`. Still open: compare with ten fixed layers on a memory-pressured host before recommending cache-only generally.
+**Pinned staging (done):** a [64 MiB pinned ring](tuning.md#pinned-staging) kept IDs and upload bytes identical but was 1–2% slower for plain and 5–10% slower for depth 3 in warm runs. Traces show the time moved from `cudaMemcpyAsync` into the host copy. It remains opt-in via `RAM_STAGING_MIB`. **Memory-limited host (done):** under [10 and 8 GiB cgroup limits](tuning.md#memory-limited-host) the ten-layer split beat cache-only by 15–37% in committed throughput with lower tail gaps; without a limit cache-only led by about 2%.
 
 **Correctness gate:** [coding-prefix controls](tuning.md#correctness-64-coding-prefixes) found a changed top prediction at each tested draft depth, reproducible without the drafter. Compare single-step and batched target activations on the same histories, then isolate recurrent replay with a full-prefix rebuild. Do this before considering speculation as a default.
 

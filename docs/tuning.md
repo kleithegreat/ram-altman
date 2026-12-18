@@ -177,6 +177,36 @@ RAM_CUPTI_API=1 python3 bench/paired.py build/stage-cupti-d3 --profile --prompt 
 
 Staging moved about 440–490 ms out of `cudaMemcpyAsync` and spent about the same time in the host memcpy. Most of the call time attributed to pageable copies is the copy from pageable memory itself, not driver overhead that a pinned source avoids. Device H2D time rose by 14–18%, with the same bytes and record count. One possible cause is DMA competing with the next piece's memcpy for host memory bandwidth; this is untested. Kernel/H2D overlap stayed at zero, as expected: the cache uploads while the stream is idle after its ids readback.
 
+## Memory-limited host
+
+To simulate a host with less free memory, run each condition inside one user systemd scope with `MemoryMax` and `MemorySwapMax=0`. The limit covers this process tree's anonymous memory, pinned buffers and the page cache it faults in; zram is excluded. Page cache stays charged to the cgroup that first read it, so [`bench/evict.py`](../bench/evict.py) first drops clean, unmapped pages of the model and PLE files with `posix_fadvise(DONTNEED)` (read-only; `fincore` then reported 0 B resident). [`bench/budget.sh`](../bench/budget.sh) discards one warm-up per placement, then runs cache-only (zero static layers, 5,856 MiB) and ten fixed layers (2,700 MiB) in ABBA order. All runs are plain, direct uploads, 8K context and the sampling above. Each limited scope reached its limit (`memory.peak` equals `memory.max`) without OOM kills; the unlimited scope peaked at 13.4 GiB. Every run matched the plain IDs of the earlier code and letter runs; letters reached EOG.
+
+```sh
+M=$(ls ~/.magnitude/models/hub/models--ISTA-DASLab--Qwen4-35B-A3B-GSQ-RCO-GGUF/snapshots/*/*IQ3_XXS-00001*.gguf)
+P=$(ls ~/.magnitude/models/hub/models--ISTA-DASLab--Qwen4-35B-A3B-GSQ-RCO-GGUF/snapshots/*/ngram/*.gguf)
+for B in infinity 10G 8G; do
+  python3 bench/evict.py "$M" "$P"
+  systemd-run --user --scope -p MemoryMax=$B -p MemorySwapMax=0 bench/budget.sh build/budget-$B bench/code.txt 42 768
+done
+python3 bench/evict.py "$M" "$P"
+systemd-run --user --scope -p MemoryMax=10G -p MemorySwapMax=0 bench/budget.sh build/budget-letter-10G bench/prose.txt 101 6144
+```
+
+Two processes per cell, in run order. Reads are `/proc/self/io` GB: initialization plus prompt, then decode.
+
+| Workload | `MemoryMax` | Static layers | Committed tok/s | Wall s | p95 / p99 gap ms | Reads before / during decode |
+|---|---|---:|---|---|---|---|
+| [Code, 768](../results/budget-code.jsonl) | Unlimited | 0 | 95.17, 94.82 | 9.56, 9.58 | 13.4–13.6 / 19.4–19.6 | 0 / 0 |
+| | | 10 | 92.89, 92.69 | 10.04, 10.06 | 13.1 / 17.4–17.9 | 0.08–0.10 / 0 |
+| | 10 GiB | 0 | 57.04, 57.86 | 17.55, 18.76 | 37.3–38.5 / 72.3–74.3 | 3.71–5.07 / 4.05–4.14 |
+| | | 10 | 67.95, 66.49 | 18.05, 17.79 | 26.7–27.6 / 46.9–51.5 | 5.32–5.87 / 2.53–2.63 |
+| | 8 GiB | 0 | 45.12, 46.08 | 24.03, 22.00 | 52.8–54.7 / 82.2–103.2 | 4.97–7.17 / 6.82–7.65 |
+| | | 10 | 61.90, 59.52 | 20.66, 20.49 | 31.8–34.2 / 54.0–57.2 | 8.24–8.80 / 3.16–3.31 |
+| [Letter, EOG](../results/budget-letter.jsonl) | 10 GiB | 0 | 65.47, 65.54 | 27.79, 27.20 | 29.2–29.5 / 63.6–63.7 | 5.09–5.64 / 5.09–5.21 |
+| | | 10 | 74.84, 70.96 | 26.16, 26.84 | 21.6–25.3 / 33.8–43.4 | 5.82–6.48 / 2.65–3.45 |
+
+Without a limit, cache-only led by about 2% in committed throughput and 0.5 s in wall time. At 10 GiB the ten-layer split committed 15–19% more tokens per second and had lower tail gaps; wall time was about equal on 768 code tokens and 0.4–1.6 s shorter on the complete letter. At 8 GiB it led by 29–37% in throughput and 1.3–3.5 s in wall time. The ten-layer split moves reads into initialization (its static suffix is uploaded once) and cut decode reads by 37–55%, so longer answers favor it more under pressure. Single scopes, two processes per cell, unlocked clocks.
+
 ## Correctness: 64 coding prefixes
 
 Use the first 64 committed IDs from the plain code control as a fixed continuation. Compare the target distribution at each prefix, including the initial one. `--qwen-sampling` estimates the distribution after top-k 20 and top-p .95 at temperature 1. This is an offline double-precision calculation, not a replay of GGML's float rounding, tie breaking or RNG. `support_changed` means at least one ID entered or left the retained set. TV is total variation distance; 0 means identical probabilities.
