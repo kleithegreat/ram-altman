@@ -107,6 +107,7 @@ struct Options {
     bool mtp = false;
     std::string dflash;
     int depth = 0;
+    int probe = -1;
     int tokens = 32, threads = 6, ctx = 2048, seed = 42, cache = 0, gpu_expert_layers = 0;
     float share = 0;
     std::string effort = "high", trace, logits, stats, force;
@@ -141,6 +142,10 @@ struct Options {
             else if (key == "--mtp") mtp = true;
             else if (key == "--dflash2") dflash = value();
             else if (key == "--depth") depth = std::stoi(value());
+            else if (key == "--probe-suffix") {
+                probe = std::stoi(value());
+                if (probe < 0) throw std::runtime_error("invalid suffix ID");
+            }
             else throw std::runtime_error("unknown option " + key);
         }
         if (tokens < 1 || threads < 1 || threads > 12 || ctx < tokens || seed < 0 ||
@@ -153,7 +158,9 @@ struct Options {
         if (warmup && !trace.empty()) throw std::runtime_error("trace and warmup are separate runs");
         if (raw && merged) throw std::runtime_error("--merge-effort requires chat mode");
         if (mtp && !dflash.empty()) throw std::runtime_error("select one draft method");
-        if (mtp || !dflash.empty()) {
+        if (probe >= 0 && (force.empty() || mtp || !dflash.empty()))
+            throw std::runtime_error("--probe-suffix is a target-only --force diagnostic");
+        if (mtp || !dflash.empty() || probe >= 0) {
             if (depth < 1 || depth > 8 || !gpu || warmup || render || !trace.empty())
                 throw std::runtime_error("drafting requires --gpu --depth 1..8, no warmup/render/trace");
         } else if (depth) throw std::runtime_error("--depth needs a draft method");
@@ -256,7 +263,8 @@ int main(int argc, char ** argv) try {
     llama_context_ptr ctx(llama_init_from_model(model.get(),cp));
     if (!ctx) throw std::runtime_error("context initialization failed");
     std::unique_ptr<Draft> draft;
-    if (o.depth) draft = std::make_unique<Draft>(ctx.get(),model.get(),files[0],o.dflash,o.depth,o.threads);
+    if (o.depth && o.probe < 0)
+        draft = std::make_unique<Draft>(ctx.get(),model.get(),files[0],o.dflash,o.depth,o.threads);
     llama_sampler_ptr sampler(llama_sampler_chain_init(llama_sampler_chain_default_params()));
     if (o.greedy) llama_sampler_chain_add(sampler.get(),llama_sampler_init_greedy());
     else {
@@ -265,6 +273,9 @@ int main(int argc, char ** argv) try {
         llama_sampler_chain_add(sampler.get(),llama_sampler_init_dist(o.seed));
     }
     auto * vocab = llama_model_get_vocab(model.get());
+    if (o.probe >= 0 && (o.probe >= llama_vocab_n_tokens(vocab) ||
+        ids.size()+o.tokens+o.depth > size_t(o.ctx) || llama_n_rs_seq(ctx.get()) < unsigned(o.depth)))
+        throw std::runtime_error("invalid suffix probe or insufficient context");
     json stats = {{"init_s",seconds(start)},{"prompt_tokens",ids.size()},{"gpu",o.gpu},
                   {"demand",skipped_prefetch},{"merge_effort",o.merged},
                   {"draft",o.mtp?"mtp":o.dflash.empty()?"none":"dflash2"},{"depth",o.depth},
@@ -335,7 +346,7 @@ int main(int argc, char ** argv) try {
     int row = 0;
     stats["finish_reason"] = "length";
     for (int i=0; i<o.tokens; ++i) {
-        const int idx = proposals.empty() ? -1 : row;
+        const int idx = o.probe >= 0 && i ? 0 : proposals.empty() ? -1 : row;
         if (logits.is_open() && (!i || !forced.empty()))
             logits.write(reinterpret_cast<char *>(llama_get_logits_ith(ctx.get(),idx)),
                          sizeof(float)*llama_vocab_n_tokens(vocab));
@@ -369,7 +380,13 @@ int main(int argc, char ** argv) try {
         const int remaining = o.tokens-i-1;
         if (!remaining) break;
         // Leave room for the correction/bonus and a full internal draft block.
-        if (draft && remaining > 1 && pos + o.depth < o.ctx) {
+        if (o.probe >= 0) {
+            llama_tokens block(o.depth+1,o.probe);
+            block[0] = token;
+            eval(block.data(),block.size(),true);
+            pos -= o.depth;
+            Draft::trim(ctx.get(),pos);
+        } else if (draft && remaining > 1 && pos + o.depth < o.ctx) {
             proposals = draft->propose(ids,token,remaining-1);
             llama_tokens block{token};
             block.insert(block.end(),proposals.begin(),proposals.end());
@@ -385,7 +402,8 @@ int main(int argc, char ** argv) try {
         stats["rollbacks"] = draft->rollbacks;
     }
     if (!forced.empty()) {
-        std::cerr << "forced rows=" << stats["generated_ids"].size() << " rollbacks=" << stats["rollbacks"] << '\n';
+        int trims = draft ? draft->rollbacks : o.probe >= 0 ? o.tokens-1 : 0;
+        std::cerr << "forced rows=" << stats["generated_ids"].size() << " rollbacks=" << trims << '\n';
         return 0;
     }
     stats["elapsed_s"] = seconds(start);

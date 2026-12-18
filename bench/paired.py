@@ -38,8 +38,13 @@ def main():
     for index, plan in enumerate(args.plans):
         flags = []
         kind, _, depth = plan.partition(":")
-        if kind == "demand":
+        if plan == "demand":
             flags = ["--demand"]
+        elif plan == "warm":
+            flags = ["--warmup"]
+        elif kind == "probe" and args.force:
+            width, token = depth.split(":")
+            flags = ["--depth", str(int(width)), "--probe-suffix", str(int(token))]
         elif kind in ("mtp", "dflash2") and depth:
             flags = ["--depth", str(int(depth)), "--" + kind]
             if kind == "dflash2":
@@ -65,6 +70,11 @@ def main():
         row = json.loads(path.read_text())
         output = row.pop("generated_ids")
         gaps = row.pop("decode_gaps_s")
+        if len(ids) != row["prompt_tokens"] or len(gaps) != max(0, len(output)-1):
+            raise RuntimeError("inconsistent token accounting")
+        if row.get("draft", "none") != "none":
+            if not 0 <= row["accepted"] <= row["proposed"] or row["rollbacks"] > row["rounds"]:
+                raise RuntimeError("inconsistent draft accounting")
         row.update(plan=plan, index=index, wall_s=wall, prompt_ids_sha256=digest(ids),
                    prompt_sha256=hashlib.sha256(prompt).hexdigest(), generated=len(output),
                    output_sha256=digest(output), close_think=output.count(248069))
