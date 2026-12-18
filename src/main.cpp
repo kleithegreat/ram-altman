@@ -97,7 +97,7 @@ struct Routes {
 struct Options {
     int tokens = 32, threads = 6, ctx = 2048, seed = 42, cache = 0, gpu_expert_layers = 0;
     float share = 0;
-    std::string effort = "high", trace, logits, stats;
+    std::string effort = "high", trace, logits, stats, force;
     bool greedy = false, gpu = false, raw = false, render = false, warmup = false;
 
     Options(int argc, char ** argv) {
@@ -117,6 +117,7 @@ struct Options {
             else if (key == "--effort") effort = value();
             else if (key == "--trace") trace = value();
             else if (key == "--logits") logits = value();
+            else if (key == "--force") force = value();
             else if (key == "--stats") stats = value();
             else if (key == "--greedy") greedy = true;
             else if (key == "--gpu") gpu = true;
@@ -133,6 +134,8 @@ struct Options {
         if (effort != "high" && effort != "xhigh" && effort != "low" && effort != "off")
             throw std::runtime_error("invalid Qwen4 reasoning effort");
         if (warmup && !trace.empty()) throw std::runtime_error("trace and warmup are separate runs");
+        if (!force.empty() && (logits.empty() || warmup || !stats.empty() || !trace.empty() || render))
+            throw std::runtime_error("--force requires --logits and a dedicated comparison run");
     }
 };
 
@@ -251,6 +254,26 @@ int main(int argc, char ** argv) try {
             eval(ids.data()+i,std::min<size_t>(cp.n_batch,ids.size()-i));
         llama_synchronize(ctx.get());
     };
+    auto dump_logits = [&](std::ofstream & out) {
+        out.write(reinterpret_cast<char *>(llama_get_logits_ith(ctx.get(),-1)),
+                  sizeof(float)*llama_vocab_n_tokens(vocab));
+    };
+    if (!o.force.empty()) {
+        auto forced = json::parse(std::ifstream(o.force)).at("generated_ids").get<std::vector<llama_token>>();
+        if (forced.size() < size_t(o.tokens)) throw std::runtime_error("too few teacher tokens");
+        std::ofstream out(o.logits,std::ios::binary);
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        prefill();
+        for (int i=0; i<o.tokens; ++i) {
+            auto token = forced[i];
+            if (token < 0 || token >= llama_vocab_n_tokens(vocab))
+                throw std::runtime_error("invalid teacher token");
+            dump_logits(out);
+            if (i+1 < o.tokens) eval(&token,1);
+        }
+        out.close();
+        return 0;
+    }
     const auto after_load = disk_reads();
     std::vector<llama_token> warm_ids;
     if (o.warmup) {
@@ -281,8 +304,7 @@ int main(int argc, char ** argv) try {
         if (!i && !o.logits.empty()) {
             std::ofstream out(o.logits,std::ios::binary);
             out.exceptions(std::ios::failbit | std::ios::badbit);
-            out.write(reinterpret_cast<char *>(llama_get_logits_ith(ctx.get(),-1)),
-                      sizeof(float)*llama_vocab_n_tokens(vocab));
+            dump_logits(out);
         }
         if (llama_vocab_is_eog(vocab,token)) break;
         if (!i) stats["ttft_s"] = std::chrono::duration<double>(now-start).count();

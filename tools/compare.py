@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare two float32 next-token logit dumps, without truncating the vocabulary."""
+"""Compare two float32 logit dumps on matched histories, over the full vocabulary."""
 import argparse
 import array
 import json
@@ -27,4 +27,13 @@ def compare(a, b):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logits", type=Path, nargs=2, metavar="FILE")
-    print(json.dumps(compare(*(array.array("f", p.read_bytes()) for p in parser.parse_args().logits))))
+    parser.add_argument("--vocab", type=int, default=248320)
+    args = parser.parse_args()
+    a, b = args.logits
+    size = a.stat().st_size
+    if args.vocab < 1 or not size or size % (args.vocab*4) or size != b.stat().st_size:
+        parser.error("expected equal numbers of complete logit rows")
+    with a.open("rb") as x, b.open("rb") as y:
+        for step in range(size//(args.vocab*4)):
+            row = compare(array.array("f", x.read(args.vocab*4)), array.array("f", y.read(args.vocab*4)))
+            print(json.dumps(dict(step=step, **row)))
