@@ -71,7 +71,7 @@
       };
       devShells.${system}.default = pkgs.mkShell {
         packages = with pkgs; [
-          llama-cpp python3 ninja cmake
+          llama-cpp python3 ninja cmake fio
           cuda.cuda_nvcc cuda.cuda_cudart cuda.cuda_crt cuda.cccl
         ];
         LLAMA_ROOT = "${pkgs.llama-cpp}";
