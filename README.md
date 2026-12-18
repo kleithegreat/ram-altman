@@ -55,6 +55,7 @@ result/bin/qwen --gpu --demand --merge-effort --gpu-expert-layers 10 \
 ## Evidence
 
 - [Optimization decisions and roadmap](docs/roadmap.md)
+- [Draft-depth and placement sweeps, CUPTI profiling](docs/tuning.md)
 - [Startup, matched requests, speculation and long answers](docs/experiments.md)
 - [Hardware, placement and CPU benchmarks](docs/benchmarks.md)
 - [Architecture, source review and model constraints](docs/research.md)

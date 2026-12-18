@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cupti.h>
+#include <cupti_runtime_cbid.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -11,7 +12,8 @@
 
 namespace profile {
 
-enum Kind { kernel, h2d, d2h, other, kinds };
+enum Kind { kernel, h2d, d2h, other, copy_api, sync_api, graph_api, other_api, kinds };
+static const bool trace_api = std::getenv("RAM_CUPTI_API") != nullptr;
 struct Span {
     uint64_t start, end, bytes;
     Kind kind;
@@ -46,6 +48,18 @@ static void CUPTIAPI complete(CUcontext, uint32_t, uint8_t * buffer, size_t, siz
             Kind type = m->copyKind == CUPTI_ACTIVITY_MEMCPY_KIND_HTOD ? h2d :
                         m->copyKind == CUPTI_ACTIVITY_MEMCPY_KIND_DTOH ? d2h : other;
             spans.push_back({m->start,m->end,m->bytes,type});
+        } else if (record->kind == CUPTI_ACTIVITY_KIND_RUNTIME) {
+            auto * a = reinterpret_cast<CUpti_ActivityAPI *>(record);
+            Kind type = other_api;
+            switch (a->cbid) {
+                case CUPTI_RUNTIME_TRACE_CBID_cudaMemcpyAsync_v3020:
+                case CUPTI_RUNTIME_TRACE_CBID_cudaMemcpyAsync_ptsz_v7000: type = copy_api; break;
+                case CUPTI_RUNTIME_TRACE_CBID_cudaStreamSynchronize_v3020:
+                case CUPTI_RUNTIME_TRACE_CBID_cudaStreamSynchronize_ptsz_v7000: type = sync_api; break;
+                case CUPTI_RUNTIME_TRACE_CBID_cudaGraphLaunch_v10000:
+                case CUPTI_RUNTIME_TRACE_CBID_cudaGraphLaunch_ptsz_v10000: type = graph_api; break;
+            }
+            spans.push_back({a->start,a->end,0,type});
         }
     }
     if (result != CUPTI_ERROR_MAX_LIMIT_REACHED && used) invalid = true;
@@ -56,6 +70,7 @@ static void init() {
     check(cuptiActivityRegisterCallbacks(request,complete));
     check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL));
     check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_MEMCPY));
+    if (trace_api) check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_RUNTIME));
 }
 
 static uint64_t timestamp() {
@@ -66,6 +81,7 @@ static uint64_t timestamp() {
 
 static nlohmann::json summary(uint64_t start) {
     const auto end = timestamp();
+    if (trace_api) check(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_RUNTIME));
     check(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL));
     check(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_MEMCPY));
     check(cuptiActivityFlushAll(0));
@@ -89,25 +105,31 @@ static nlohmann::json summary(uint64_t start) {
     if (!count[kernel]) throw std::runtime_error("missing CUPTI kernels");
     std::sort(events.begin(),events.end(),[](auto a, auto b){ return a.t < b.t; });
     int active[kinds]{};
-    uint64_t prev = start, overlap = 0, busy = 0;
+    uint64_t prev = start, overlap = 0, busy = 0, in_gap[kinds]{};
     for (auto e : events) {
         const auto dt = e.t-prev;
-        bool any = false;
+        bool device = false;
         for (int i=0; i<kinds; ++i) {
             if (active[i]) {
                 duration[i] += dt;
-                any = true;
+                if (i < copy_api) device = true;
+                else if (!device) in_gap[i] += dt;
             }
         }
-        if (any) busy += dt;
+        if (device) busy += dt;
         if (active[kernel] && active[h2d]) overlap += dt;
         prev = e.t;
         active[e.kind] += e.delta;
     }
     nlohmann::json result = {{"window_ns",end-start},{"busy_ns",busy},{"kernel_h2d_ns",overlap}};
-    const char * names[] = {"kernel","h2d","d2h","other_copy"};
-    for (int i=0; i<kinds; ++i)
+    const char * names[] = {"kernel","h2d","d2h","other_copy","memcpy_async","stream_sync","graph_launch","other"};
+    for (int i=0; i<copy_api; ++i)
         result[names[i]] = {{"ns",duration[i]},{"count",count[i]},{"bytes",bytes[i]}};
+    if (trace_api) {
+        if (!count[copy_api]) throw std::runtime_error("missing CUPTI runtime calls");
+        for (int i=copy_api; i<kinds; ++i)
+            result["runtime"][names[i]] = {{"ns",duration[i]},{"count",count[i]},{"gap_ns",in_gap[i]}};
+    }
     return result;
 }
 

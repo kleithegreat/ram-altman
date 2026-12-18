@@ -105,3 +105,20 @@ python3 bench/paired.py build/cupti-code --profile --prompt bench/code.txt --tok
 | Depth 3 | 37.1% | 21.2% | 0.5% | 40.8% | 0 ns | 21.00 |
 
 H2D exceeded GGML's reported expert upload bytes by just under 6 MiB per run. At ~21 GB/s while copying, bandwidth is already close to the [24.45 GB/s pinned reference](benchmarks.md#gpu-and-nvme). Reducing transferred bytes and the gaps surrounding each copy is more promising than optimizing peak copy speed.
+
+### Where were the gaps?
+
+```sh
+RAM_CUPTI_API=1 python3 bench/paired.py build/cupti-api --profile --prompt bench/code.txt \
+  --tokens 128 --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand \
+  --dflash2 build/prepared.gguf plain dflash2:3
+```
+
+The [cache-only traces](../results/cupti-api.jsonl) additionally record CUDA runtime calls. For each API class, `gap_ns` counts time inside those calls with no recorded kernel or copy running. The denominator below is **only that uncovered device time** (`window_ns - busy_ns`). API classes can overlap across threads. Both plans again showed zero kernel/H2D overlap and matched their uninstrumented ID prefixes.
+
+| Plan | `cudaMemcpyAsync` calls | Gap share in that API | In graph launch | In stream sync |
+|---|---:|---:|---:|---:|
+| Plain | 26,348 | 71.0% | 16.6% | 3.5% |
+| Depth 3 | 21,185 | 67.8% | 15.8% | 1.8% |
+
+This includes both copy directions and non-expert buffers. API tracing is intrusive; the gap shares are leads, not expected speedups. The high call counts and pageable sources make a small reusable pinned staging pool worth testing. Compare uninstrumented process time and p95 gaps against direct uploads, first on resident routes, then on unseen prompts. Charge the extra host copy, page faults and locked memory to the experiment. Check identical output IDs and transfer bytes before considering overlap across streams.
