@@ -57,9 +57,10 @@
       runner = pkgs.runCommandCC "ram" { buildInputs = [ llama ]; } ''
         mkdir -p $out/bin
         flags=(-std=c++20 -O3 -march=rocketlake -Wall -Wextra)
+        g++ "''${flags[@]}" ${./src/prepare.cpp} -lggml-base -o $out/bin/prepare-dflash
         g++ "''${flags[@]}" -c \
           -isystem ${llama.src}/common -isystem ${llama.src}/vendor \
-          -DLLAMA_PLUGINS='"${llama}/bin"' ${./src/main.cpp} -o main.o
+          -DLLAMA_PLUGINS='"${llama}/bin"' ${./src}/main.cpp -o main.o
         g++ "''${flags[@]}" -c -isystem ${llama.src}/ggml/src ${./src}/dot.cpp -o dot.o
         # Interpose only the pinned mmap constructor; leave lazy PLE advice intact.
         substitute ${llama.src}/src/llama-mmap.cpp mmap.cpp \
@@ -67,8 +68,10 @@
                          'std::make_unique<impl>(file, ram_prefetch(prefetch), numa, lazy_ranges)'
         echo 'extern size_t ram_prefetch(size_t);' > prefetch.h
         g++ "''${flags[@]}" -include cstddef -include prefetch.h -I${llama.src}/src -c mmap.cpp
-        echo '{ global: _ZN10llama_mmapC1E*; ggml_vec_dot_iq3_s_q8_K; local: *; };' > exports.map
-        libs=(mmap.o -Wl,--version-script=exports.map -lllama-common -lllama -lggml -lggml-base)
+        patch -F0 -o graph.cpp ${llama.src}/src/models/qwen4exp.cpp < ${./src/dflash.patch}
+        g++ "''${flags[@]}" -I${llama.src}/src -I${llama.src}/src/models -c graph.cpp
+        echo '{ global: _ZN10llama_mmapC1E*; _ZN20llama_model_qwen4exp5graphC1E*; ggml_vec_dot_iq3_s_q8_K; local: *; };' > exports.map
+        libs=(mmap.o graph.o -Wl,--version-script=exports.map -lllama-common -lllama -lggml -lggml-base)
         g++ main.o "''${libs[@]}" -o $out/bin/ram
         g++ main.o dot.o "''${libs[@]}" -Wl,--export-dynamic-symbol=ggml_vec_dot_iq3_s_q8_K -o $out/bin/ram-vnni
         install -m755 ${./tools/qwen} $out/bin/qwen

@@ -23,6 +23,8 @@ def main():
     p.add_argument("--prompt", type=Path, default=Path("bench/proof.txt"))
     p.add_argument("--dflash2", type=Path)
     p.add_argument("--greedy", action="store_true")
+    p.add_argument("--demand", action="store_true", help="use demand paging for all plans")
+    p.add_argument("--force", type=Path, help="record logits on matched prefixes instead of timing")
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     prompt = args.prompt.read_bytes()
@@ -31,6 +33,8 @@ def main():
     cmd += ["--gpu", "--gpu-expert-layers", "10", "--cache-mib", str(args.cache)]
     if args.greedy:
         cmd.append("--greedy")
+    if args.demand:
+        cmd.append("--demand")
     for index, plan in enumerate(args.plans):
         flags = []
         kind, _, depth = plan.partition(":")
@@ -45,11 +49,19 @@ def main():
         elif plan != "plain":
             p.error(f"unknown plan: {plan}")
         path = args.out / f"{index}.json"
+        if args.force:
+            flags += ["--force", str(args.force), "--logits", str(path.with_suffix(".bin"))]
+        else:
+            flags += ["--stats", str(path)]
         with path.with_suffix(".log").open("wb") as log:
             start = time.monotonic()
-            subprocess.run(cmd + flags + ["--stats", str(path)], input=prompt,
+            subprocess.run(cmd + flags, input=prompt,
                            check=True, stderr=log, stdout=subprocess.DEVNULL)
             wall = time.monotonic() - start
+        if args.force:
+            if path.with_suffix(".bin").stat().st_size != args.tokens * 248320 * 4:
+                raise RuntimeError("incomplete teacher-forced output")
+            continue
         row = json.loads(path.read_text())
         output = row.pop("generated_ids")
         gaps = row.pop("decode_gaps_s")

@@ -1,5 +1,6 @@
 #include "chat.h"
 #include "common.h"
+#include "spec.hpp"
 #include <gguf.h>
 #include <nlohmann/json.hpp>
 
@@ -103,6 +104,9 @@ struct Routes {
 };
 
 struct Options {
+    bool mtp = false;
+    std::string dflash;
+    int depth = 0;
     int tokens = 32, threads = 6, ctx = 2048, seed = 42, cache = 0, gpu_expert_layers = 0;
     float share = 0;
     std::string effort = "high", trace, logits, stats, force;
@@ -134,6 +138,9 @@ struct Options {
             else if (key == "--warmup") warmup = true;
             else if (key == "--demand") demand = true;
             else if (key == "--merge-effort") merged = true;
+            else if (key == "--mtp") mtp = true;
+            else if (key == "--dflash2") dflash = value();
+            else if (key == "--depth") depth = std::stoi(value());
             else throw std::runtime_error("unknown option " + key);
         }
         if (tokens < 1 || threads < 1 || threads > 12 || ctx < tokens || seed < 0 ||
@@ -145,6 +152,11 @@ struct Options {
             throw std::runtime_error("invalid Qwen4 reasoning effort");
         if (warmup && !trace.empty()) throw std::runtime_error("trace and warmup are separate runs");
         if (raw && merged) throw std::runtime_error("--merge-effort requires chat mode");
+        if (mtp && !dflash.empty()) throw std::runtime_error("select one draft method");
+        if (mtp || !dflash.empty()) {
+            if (depth < 1 || depth > 8 || !gpu || warmup || render || !trace.empty())
+                throw std::runtime_error("drafting requires --gpu --depth 1..8, no warmup/render/trace");
+        } else if (depth) throw std::runtime_error("--depth needs a draft method");
         if (!force.empty() && (logits.empty() || warmup || !stats.empty() || !trace.empty() || render))
             throw std::runtime_error("--force requires --logits and a dedicated comparison run");
     }
@@ -207,6 +219,7 @@ int main(int argc, char ** argv) try {
     mp.lazy_mode = LLAMA_LAZY_MODE_ON;
     mp.use_extra_bufts = false;
     mp.vocab_only = o.render;
+    mp.load_mtp = o.mtp;
     std::vector<llama_model_tensor_buft_override> overrides;
     if (o.gpu) {
         if (o.gpu_expert_layers == 0) overrides.push_back(llm_ffn_exps_cpu_override());
@@ -229,6 +242,7 @@ int main(int argc, char ** argv) try {
     auto cp = llama_context_default_params();
     cp.n_threads = cp.n_threads_batch = o.threads;
     cp.n_ctx = o.ctx;
+    cp.n_rs_seq = o.depth;
     cp.n_batch = cp.n_ubatch = std::min(o.ctx,256);
     cp.moe_cache_size = size_t(o.cache)<<20;
     cp.moe_cache_cpu_share = o.share;
@@ -241,6 +255,8 @@ int main(int argc, char ** argv) try {
     }
     llama_context_ptr ctx(llama_init_from_model(model.get(),cp));
     if (!ctx) throw std::runtime_error("context initialization failed");
+    std::unique_ptr<Draft> draft;
+    if (o.depth) draft = std::make_unique<Draft>(ctx.get(),model.get(),files[0],o.dflash,o.depth,o.threads);
     llama_sampler_ptr sampler(llama_sampler_chain_init(llama_sampler_chain_default_params()));
     if (o.greedy) llama_sampler_chain_add(sampler.get(),llama_sampler_init_greedy());
     else {
@@ -251,24 +267,20 @@ int main(int argc, char ** argv) try {
     auto * vocab = llama_model_get_vocab(model.get());
     json stats = {{"init_s",seconds(start)},{"prompt_tokens",ids.size()},{"gpu",o.gpu},
                   {"demand",skipped_prefetch},{"merge_effort",o.merged},
+                  {"draft",o.mtp?"mtp":o.dflash.empty()?"none":"dflash2"},{"depth",o.depth},
                   {"threads",o.threads},{"cache_mib",o.cache},{"cpu_share",o.share},
                   {"gpu_expert_layers",o.gpu_expert_layers},{"trace",!o.trace.empty()},
                   {"ctx",o.ctx},{"effort",o.raw?"raw":o.effort},{"greedy",o.greedy},{"seed",o.seed},
                   {"generated_ids",json::array()},{"logits_dump",!o.logits.empty()}};
-    std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(
-        llama_batch_ext_init(ctx.get()), llama_batch_ext_free);
+    common_batch batch(ctx.get());
     llama_pos pos = 0;
-    auto eval = [&](const llama_token * p,int n) {
-        llama_batch_ext_clear(batch.get());
-        for (int i = 0; i < n; ++i, ++pos) {
-            int idx = llama_batch_ext_add_token(batch.get(),0,p[i]);
-            if (idx < 0 || !llama_batch_ext_set_pos(batch.get(),idx,&pos))
-                throw std::runtime_error("invalid input batch");
-        }
+    auto eval = [&](const llama_token * p,int n,bool verify = false) {
+        batch.clear();
+        for (int i = 0; i < n; ++i, ++pos) batch.add(p[i],pos,0,verify || i == n-1);
         routes.end = pos;
-        if (!llama_batch_ext_set_output_logits(batch.get(),n-1,true) ||
-            llama_process(ctx.get(),LLAMA_PROCESS_TYPE_DECODE,batch.get()))
+        if (llama_process(ctx.get(),LLAMA_PROCESS_TYPE_DECODE,batch.get()))
             throw std::runtime_error("decode failed");
+        if (draft) draft->process(batch);
         if (!o.trace.empty()) {
             llama_synchronize(ctx.get());
             if (routes.positions.size() != 40) throw std::runtime_error("expected 40 routed layers");
@@ -280,26 +292,20 @@ int main(int argc, char ** argv) try {
         for (size_t i=0; i<ids.size(); i+=cp.n_batch)
             eval(ids.data()+i,std::min<size_t>(cp.n_batch,ids.size()-i));
         llama_synchronize(ctx.get());
+        if (draft) common_speculative_begin(draft->spec.get(),0,ids);
     };
-    auto dump_logits = [&](std::ofstream & out) {
-        out.write(reinterpret_cast<char *>(llama_get_logits_ith(ctx.get(),-1)),
-                  sizeof(float)*llama_vocab_n_tokens(vocab));
-    };
+    llama_tokens forced;
+    std::ofstream logits;
     if (!o.force.empty()) {
-        auto forced = json::parse(std::ifstream(o.force)).at("generated_ids").get<std::vector<llama_token>>();
+        forced = json::parse(std::ifstream(o.force)).at("generated_ids").get<llama_tokens>();
         if (forced.size() < size_t(o.tokens)) throw std::runtime_error("too few teacher tokens");
-        std::ofstream out(o.logits,std::ios::binary);
-        out.exceptions(std::ios::failbit | std::ios::badbit);
-        prefill();
-        for (int i=0; i<o.tokens; ++i) {
-            auto token = forced[i];
+        for (auto token : forced)
             if (token < 0 || token >= llama_vocab_n_tokens(vocab))
                 throw std::runtime_error("invalid teacher token");
-            dump_logits(out);
-            if (i+1 < o.tokens) eval(&token,1);
-        }
-        out.close();
-        return 0;
+    }
+    if (!o.logits.empty()) {
+        logits.exceptions(std::ios::failbit | std::ios::badbit);
+        logits.open(o.logits,std::ios::binary);
     }
     const auto after_load = disk_reads();
     std::vector<llama_token> warm_ids;
@@ -325,15 +331,28 @@ int main(int argc, char ** argv) try {
     std::vector<double> gaps;
     double decode_s = 0;
     auto prev = start;
+    llama_tokens proposals;
+    int row = 0;
+    stats["finish_reason"] = "length";
     for (int i=0; i<o.tokens; ++i) {
-        auto token = llama_sampler_sample(sampler.get(),ctx.get(),-1);
+        const int idx = proposals.empty() ? -1 : row;
+        if (logits.is_open() && (!i || !forced.empty()))
+            logits.write(reinterpret_cast<char *>(llama_get_logits_ith(ctx.get(),idx)),
+                         sizeof(float)*llama_vocab_n_tokens(vocab));
+        auto token = forced.empty() ? llama_sampler_sample(sampler.get(),ctx.get(),idx) : forced[i];
         auto now = Clock::now();
-        if (!i && !o.logits.empty()) {
-            std::ofstream out(o.logits,std::ios::binary);
-            out.exceptions(std::ios::failbit | std::ios::badbit);
-            dump_logits(out);
+        const bool stop = llama_vocab_is_eog(vocab,token);
+        const bool match = !stop && row < int(proposals.size()) && token == proposals[row];
+        if (!proposals.empty() && !match) {
+            pos = ids.size();
+            draft->finish(row,proposals.size(),pos);
+            proposals.clear();
+            row = 0;
         }
-        if (llama_vocab_is_eog(vocab,token)) break;
+        if (stop) {
+            stats["finish_reason"] = "eog";
+            break;
+        }
         if (!i) stats["ttft_s"] = std::chrono::duration<double>(now-start).count();
         else {
             gaps.push_back(std::chrono::duration<double>(now-prev).count());
@@ -341,8 +360,33 @@ int main(int argc, char ** argv) try {
         }
         prev = now;
         stats["generated_ids"].push_back(token);
-        std::cout << common_token_to_piece(vocab,token) << std::flush;
-        if (i+1<o.tokens) eval(&token,1);
+        if (forced.empty()) std::cout << common_token_to_piece(vocab,token) << std::flush;
+        if (match) {
+            ids.push_back(token);
+            ++row;
+            continue;
+        }
+        const int remaining = o.tokens-i-1;
+        if (!remaining) break;
+        // Leave room for the correction/bonus and a full internal draft block.
+        if (draft && remaining > 1 && pos + o.depth < o.ctx) {
+            proposals = draft->propose(ids,token,remaining-1);
+            llama_tokens block{token};
+            block.insert(block.end(),proposals.begin(),proposals.end());
+            eval(block.data(),block.size(),true);
+        } else eval(&token,1);
+        if (draft) ids.push_back(token);
+    }
+    if (logits.is_open()) logits.close();
+    if (draft) {
+        stats["rounds"] = draft->rounds;
+        stats["proposed"] = draft->proposed;
+        stats["accepted"] = draft->accepted;
+        stats["rollbacks"] = draft->rollbacks;
+    }
+    if (!forced.empty()) {
+        std::cerr << "forced rows=" << stats["generated_ids"].size() << " rollbacks=" << stats["rollbacks"] << '\n';
+        return 0;
     }
     stats["elapsed_s"] = seconds(start);
     if (o.warmup) stats["matches_warmup"] = stats["generated_ids"] == json(warm_ids);
