@@ -12,12 +12,22 @@
 #include <map>
 #include <memory>
 #include <stdexcept>
+#include <sys/resource.h>
 
 using json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
 
 static double seconds(Clock::time_point start) {
     return std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+static long long disk_reads() {
+    std::ifstream io("/proc/self/io");
+    std::string key;
+    long long value;
+    while (io >> key >> value)
+        if (key == "read_bytes:") return value;
+    throw std::runtime_error("cannot read /proc/self/io");
 }
 
 // Read the GGUF directory only. In this release the PLE table can exceed RAM by itself.
@@ -88,7 +98,7 @@ struct Options {
     int tokens = 32, threads = 6, ctx = 2048, seed = 42, cache = 0, gpu_expert_layers = 0;
     float share = 0;
     std::string effort = "high", trace, logits, stats;
-    bool greedy = false, gpu = false, raw = false;
+    bool greedy = false, gpu = false, raw = false, render = false;
 
     Options(int argc, char ** argv) {
         for (int i = 3; i < argc; ++i) {
@@ -111,6 +121,7 @@ struct Options {
             else if (key == "--greedy") greedy = true;
             else if (key == "--gpu") gpu = true;
             else if (key == "--raw") raw = true;
+            else if (key == "--render") render = true;
             else throw std::runtime_error("unknown option " + key);
         }
         if (tokens < 1 || threads < 1 || threads > 12 || ctx < tokens || seed < 0 ||
@@ -153,6 +164,9 @@ int main(int argc, char ** argv) try {
     std::string prompt(std::istreambuf_iterator<char>(std::cin), {});
     if (prompt.empty()) throw std::runtime_error("empty prompt on stdin");
     auto start = Clock::now();
+    llama_log_set([](ggml_log_level level, const char * msg, void *) {
+        if (level != GGML_LOG_LEVEL_DEBUG) std::fputs(msg,stderr);
+    },nullptr);
     ggml_backend_load_all_from_path(LLAMA_PLUGINS);
     llama_backend_init();
     if (o.gpu && !ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU))
@@ -162,6 +176,7 @@ int main(int argc, char ** argv) try {
     mp.load_mode = LLAMA_LOAD_MODE_MMAP;
     mp.lazy_mode = LLAMA_LAZY_MODE_ON;
     mp.use_extra_bufts = false;
+    mp.vocab_only = o.render;
     std::vector<llama_model_tensor_buft_override> overrides;
     if (o.gpu) {
         if (o.gpu_expert_layers == 0) overrides.push_back(llm_ffn_exps_cpu_override());
@@ -169,9 +184,16 @@ int main(int argc, char ** argv) try {
         overrides.push_back({nullptr,nullptr});
         mp.tensor_buft_overrides = overrides.data();
     }
+    const auto before_load = disk_reads();
     llama_model_ptr model(llama_model_load_from_splits(files,2,mp));
     if (!model) throw std::runtime_error("model load failed");
     auto ids = tokenize(model.get(),prompt,o);
+    if (o.render) {
+        std::string text;
+        for (auto id : ids) text += common_token_to_piece(llama_model_get_vocab(model.get()),id);
+        std::cout << json{{"text",text},{"ids",ids}} << '\n';
+        return 0;
+    }
     if (ids.empty() || ids.size()+o.tokens > size_t(o.ctx)) throw std::runtime_error("check prompt and --ctx");
     auto cp = llama_context_default_params();
     cp.n_threads = cp.n_threads_batch = o.threads;
@@ -199,7 +221,8 @@ int main(int argc, char ** argv) try {
     json stats = {{"init_s",seconds(start)},{"prompt_tokens",ids.size()},{"gpu",o.gpu},
                   {"threads",o.threads},{"cache_mib",o.cache},{"cpu_share",o.share},
                   {"gpu_expert_layers",o.gpu_expert_layers},{"trace",!o.trace.empty()},
-                  {"ctx",o.ctx},{"effort",o.raw?"raw":o.effort},{"greedy",o.greedy},{"seed",o.seed}};
+                  {"ctx",o.ctx},{"effort",o.raw?"raw":o.effort},{"greedy",o.greedy},{"seed",o.seed},
+                  {"generated_ids",json::array()},{"logits_dump",!o.logits.empty()}};
     std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(
         llama_batch_ext_init(ctx.get()), llama_batch_ext_free);
     llama_pos pos = 0;
@@ -221,11 +244,13 @@ int main(int argc, char ** argv) try {
                 if (count != routes.end) throw std::runtime_error("incomplete trace");
         }
     };
+    const auto before_prompt = disk_reads();
     start = Clock::now();
     for (size_t i=0; i<ids.size(); i+=cp.n_batch)
         eval(ids.data()+i,std::min<size_t>(cp.n_batch,ids.size()-i));
     llama_synchronize(ctx.get());
     stats["prefill_s"] = seconds(start);
+    const auto before_decode = disk_reads();
     std::vector<double> gaps;
     double decode_s = 0;
     auto prev = start;
@@ -250,6 +275,13 @@ int main(int argc, char ** argv) try {
         if (i+1<o.tokens) eval(&token,1);
     }
     stats["elapsed_s"] = seconds(start);
+    stats["read_bytes"] = {{"init",before_prompt-before_load},{"prompt",before_decode-before_prompt},
+                           {"decode",disk_reads()-before_decode}};
+    rusage usage{};
+    if (!getrusage(RUSAGE_SELF,&usage)) {
+        stats["max_rss_kib"] = usage.ru_maxrss;
+        stats["major_faults"] = usage.ru_majflt;
+    }
     stats["decode_gaps_s"] = gaps;
     if (decode_s > 0) stats["decode_tps"] = gaps.size()/decode_s;
     if (!o.trace.empty()) routes.file.close();
@@ -258,6 +290,8 @@ int main(int argc, char ** argv) try {
         out.exceptions(std::ios::failbit | std::ios::badbit);
         out << stats.dump(2) << '\n';
     }
+    stats.erase("generated_ids");
+    stats.erase("decode_gaps_s");
     std::cerr << '\n' << stats.dump() << '\n';
     return 0;
 } catch (const std::exception & e) {
