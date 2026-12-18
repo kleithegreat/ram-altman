@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.24)
+project(cuda_plugin LANGUAGES C CXX)
+add_subdirectory("${GGML_SOURCE}" ggml EXCLUDE_FROM_ALL)
+# Bind to the same GGML ABI as the packaged CPU runtime.
+get_target_property(libs ggml-cuda LINK_LIBRARIES)
+list(TRANSFORM libs REPLACE "^ggml-base$" "${GGML_BASE}")
+set_property(TARGET ggml-cuda PROPERTY LINK_LIBRARIES "${libs}")
+target_include_directories(ggml-cuda PRIVATE "${GGML_SOURCE}/include")
+target_compile_definitions(ggml-cuda PRIVATE GGML_SHARED)
+set_target_properties(ggml-cuda PROPERTIES PREFIX "")
+install(TARGETS ggml-cuda LIBRARY DESTINATION lib COMPONENT plugin)

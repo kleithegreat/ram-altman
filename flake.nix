@@ -6,15 +6,56 @@
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; config.allowUnfree = true; };
       cuda = pkgs.cudaPackages;
+      llama = pkgs.llama-cpp;
+      cudaFlags = builtins.concatStringsSep " " [
+        "-I${cuda.cuda_cudart}/include" "-I${cuda.cuda_crt}/include"
+        "-I${cuda.cuda_nvml_dev.include}/include" "-I${cuda.libcublas.include}/include"
+        "-L${cuda.cuda_cudart}/lib"
+      ];
+      backend = pkgs.stdenv.mkDerivation {
+        name = "ggml-cuda-sm86-${llama.version}";
+        src = ./cuda;
+        nativeBuildInputs = [ pkgs.cmake pkgs.ninja cuda.cuda_nvcc ];
+        NVCC_PREPEND_FLAGS = cudaFlags;
+        cmakeFlags = [
+          "-DGGML_SOURCE=${llama.src}/ggml" "-DGGML_BASE=${llama}/lib/libggml-base.so.1"
+          "-DBUILD_SHARED_LIBS=ON" "-DGGML_BACKEND_DL=ON" "-DGGML_CPU=OFF"
+          "-DGGML_NATIVE=OFF" "-DGGML_CCACHE=OFF" "-DGGML_CUDA=ON"
+          "-DGGML_CUDA_GRAPHS=ON" "-DGGML_CUDA_NCCL=OFF"
+          "-DCMAKE_CUDA_ARCHITECTURES=86-real" "-DCMAKE_CUDA_RUNTIME_LIBRARY=Shared"
+          "-DCUDAToolkit_ROOT=${cuda.cuda_nvcc}"
+          "-DCMAKE_LIBRARY_PATH=${cuda.cuda_cudart}/lib;${cuda.libcublas.lib}/lib;${cuda.cuda_cudart}/lib/stubs"
+          "-DCMAKE_INSTALL_RPATH=${llama}/lib;${cuda.cuda_cudart}/lib;${cuda.libcublas.lib}/lib;/run/opengl-driver/lib"
+        ];
+        buildPhase = "cmake --build . --parallel 4 --target ggml-cuda";
+        installPhase = "cmake --install . --component plugin";
+      };
+      hardware = pkgs.runCommandCC "ram-hardware" {
+        nativeBuildInputs = [ cuda.cuda_nvcc pkgs.makeWrapper ];
+        NVCC_PREPEND_FLAGS = cudaFlags;
+      } ''
+        mkdir -p $out/bin
+        nvcc -std=c++17 -O3 -arch=sm_86 ${./bench/hardware.cu} -o $out/bin/ram-hardware
+        wrapProgram $out/bin/ram-hardware --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib
+      '';
     in {
+      packages.${system} = { inherit hardware backend; };
+      checks.${system}.tools = pkgs.runCommand "ram-tests" {
+        nativeBuildInputs = [ pkgs.python3 ];
+      } ''
+        cp -r ${./tools} tools
+        cp -r ${./tests} tests
+        python3 -B -m unittest discover -s tests
+        touch $out
+      '';
       devShells.${system}.default = pkgs.mkShell {
         packages = with pkgs; [
-          llama-cpp python3 gnumake ninja cmake
+          llama-cpp python3 ninja cmake
           cuda.cuda_nvcc cuda.cuda_cudart cuda.cuda_crt cuda.cccl
         ];
         LLAMA_ROOT = "${pkgs.llama-cpp}";
         LLAMA_SRC = "${pkgs.llama-cpp.src}";
-        CUDA_RT = "${cuda.cuda_cudart}";
+        NVCC_PREPEND_FLAGS = cudaFlags;
         shellHook = ''
           export LD_LIBRARY_PATH=/run/opengl-driver/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
         '';
