@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+shopt -s nullglob
+files=("$HOME"/.magnitude/models/hub/models--ISTA-DASLab--Qwen4-35B-A3B-GSQ-RCO-GGUF/snapshots/*/*-IQ3_XXS-00001-of-00002.gguf)
+if [[ ! ${MODEL:-} && ${#files[@]} != 1 ]]; then
+    echo "Set MODEL to the first GGUF shard and PLE to the n-gram GGUF" >&2
+    exit 1
+fi
+model=${MODEL:-${files[0]}}
+ple=${PLE:-${model%/*}/ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf}
+for arg in "$@"; do
+    if [[ $arg == --gpu ]]; then
+        export GGML_BACKEND_PATH=${GGML_BACKEND_PATH:-"$PWD/build/backend/lib/ggml-cuda.so"}
+    fi
+done
+exec "$(dirname "$0")/ram" "$model" "$ple" "$@"

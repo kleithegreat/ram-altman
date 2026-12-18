@@ -38,16 +38,27 @@
         nvcc -std=c++17 -O3 -arch=sm_86 ${./bench/hardware.cu} -o $out/bin/ram-hardware
         wrapProgram $out/bin/ram-hardware --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib
       '';
-    in {
-      packages.${system} = { inherit hardware backend; };
-      checks.${system}.tools = pkgs.runCommand "ram-tests" {
-        nativeBuildInputs = [ pkgs.python3 ];
-      } ''
-        cp -r ${./tools} tools
-        cp -r ${./tests} tests
-        python3 -B -m unittest discover -s tests
-        touch $out
+      runner = pkgs.runCommandCC "ram" { buildInputs = [ llama ]; } ''
+        mkdir -p $out/bin
+        g++ -std=c++20 -O3 -march=rocketlake -Wall -Wextra \
+          -isystem ${llama.src}/common -isystem ${llama.src}/vendor \
+          -DLLAMA_PLUGINS='"${llama}/bin"' ${./src/main.cpp} \
+          -lllama-common -lllama -lggml -lggml-base -o $out/bin/ram
+        install -m755 ${./tools/qwen} $out/bin/qwen
       '';
+    in {
+      packages.${system} = { inherit hardware backend; default = runner; };
+      checks.${system} = {
+        inherit runner;
+        tools = pkgs.runCommand "ram-tests" {
+          nativeBuildInputs = [ pkgs.python3 ];
+        } ''
+          cp -r ${./tools} tools
+          cp -r ${./tests} tests
+          python3 -B -m unittest discover -s tests
+          touch $out
+        '';
+      };
       devShells.${system}.default = pkgs.mkShell {
         packages = with pkgs; [
           llama-cpp python3 ninja cmake

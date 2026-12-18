@@ -1,0 +1,266 @@
+#include "chat.h"
+#include "common.h"
+#include <gguf.h>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <stdexcept>
+
+using json = nlohmann::json;
+using Clock = std::chrono::steady_clock;
+
+static double seconds(Clock::time_point start) {
+    return std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+// Read the GGUF directory only. In this release the PLE table can exceed RAM by itself.
+static json inventory(const char * path) {
+    std::unique_ptr<gguf_context, decltype(&gguf_free)> file(
+        gguf_init_from_file(path, {true, nullptr}), gguf_free);
+    auto * f = file.get();
+    if (!f) throw std::runtime_error("cannot read GGUF");
+    const auto bytes = std::filesystem::file_size(path);
+    json result = {{"file", std::filesystem::path(path).filename().string()}, {"bytes", bytes}};
+    for (int i = 0; i < gguf_get_n_kv(f); ++i) {
+        std::string name = gguf_get_key(f, i);
+        if (name.starts_with("tokenizer.")) continue;
+        switch (gguf_get_kv_type(f, i)) {
+            case GGUF_TYPE_UINT32: result["metadata"][name] = gguf_get_val_u32(f,i); break;
+            case GGUF_TYPE_UINT16: result["metadata"][name] = gguf_get_val_u16(f,i); break;
+            case GGUF_TYPE_FLOAT32: result["metadata"][name] = gguf_get_val_f32(f,i); break;
+            case GGUF_TYPE_STRING: result["metadata"][name] = gguf_get_val_str(f,i); break;
+            default: break;
+        }
+    }
+    std::map<std::string, size_t> total, experts;
+    for (int i = 0; i < gguf_get_n_tensors(f); ++i) {
+        const auto name = std::string(gguf_get_tensor_name(f,i));
+        const auto type = ggml_type_name(gguf_get_tensor_type(f,i));
+        const auto size = gguf_get_tensor_size(f,i);
+        const auto offset = gguf_get_data_offset(f) + gguf_get_tensor_offset(f,i);
+        if (offset > bytes || size > bytes - offset) throw std::runtime_error("truncated " + name);
+        total[type] += size;
+        if (!name.ends_with("_exps.weight") && name != "per_layer_token_embd.weight") continue;
+        const auto * ne = gguf_get_tensor_ne(f,i);
+        result["tensors"][name] = {{"type",type}, {"bytes",size}, {"offset",offset},
+                                   {"shape",{ne[0],ne[1],ne[2],ne[3]}}};
+        if (ne[2] > 1) experts[type] += size;
+    }
+    result["bytes_by_type"] = total;
+    result["expert_bytes_by_type"] = experts;
+    return result;
+}
+
+struct Routes {
+    std::ofstream file;
+    std::map<int,size_t> positions;
+    size_t end = 0;
+
+    static bool capture(ggml_tensor * t, bool ask, void * data) {
+        constexpr std::string_view prefix = "ffn_moe_topk-";
+        if (!std::string_view(t->name).starts_with(prefix)) return false;
+        if (ask) return true;
+        auto & r = *static_cast<Routes *>(data);
+        const int layer = std::stoi(t->name + prefix.size());
+        // Top-k is often a *view* of a full argsort. Never assume packed columns.
+        if (t->type != GGML_TYPE_I32 || t->nb[0] != 4 || t->ne[0] != 8 ||
+            t->ne[2] != 1 || t->ne[3] != 1 || layer < 0 || layer >= 40)
+            throw std::runtime_error("unexpected router tensor");
+        // The last FFN only sees the requested output rows.
+        if (layer == 39 && t->ne[1] == 1) r.positions[layer] = r.end-1;
+        std::vector<int32_t> ids(t->ne[0]);
+        for (int64_t j = 0; j < t->ne[1]; ++j) {
+            ggml_backend_tensor_get(t, ids.data(), j*t->nb[1], ids.size()*4);
+            r.file << json{{"position",r.positions[layer]++},{"layer",layer},{"ids",ids}} << '\n';
+        }
+        return true;
+    }
+};
+
+struct Options {
+    int tokens = 32, threads = 6, ctx = 2048, seed = 42, cache = 0, gpu_expert_layers = 0;
+    float share = 0;
+    std::string effort = "high", trace, logits, stats;
+    bool greedy = false, gpu = false, raw = false;
+
+    Options(int argc, char ** argv) {
+        for (int i = 3; i < argc; ++i) {
+            std::string key = argv[i];
+            auto value = [&]() -> std::string {
+                if (++i == argc) throw std::runtime_error("missing value for " + key);
+                return argv[i];
+            };
+            if (key == "--tokens") tokens = std::stoi(value());
+            else if (key == "--threads") threads = std::stoi(value());
+            else if (key == "--ctx") ctx = std::stoi(value());
+            else if (key == "--seed") seed = std::stoi(value());
+            else if (key == "--cache-mib") cache = std::stoi(value());
+            else if (key == "--cpu-share") share = std::stof(value());
+            else if (key == "--gpu-expert-layers") gpu_expert_layers = std::stoi(value());
+            else if (key == "--effort") effort = value();
+            else if (key == "--trace") trace = value();
+            else if (key == "--logits") logits = value();
+            else if (key == "--stats") stats = value();
+            else if (key == "--greedy") greedy = true;
+            else if (key == "--gpu") gpu = true;
+            else if (key == "--raw") raw = true;
+            else throw std::runtime_error("unknown option " + key);
+        }
+        if (tokens < 1 || threads < 1 || threads > 12 || ctx < tokens || seed < 0 ||
+            cache < 0 || !(share >= 0 && share <= 1) || (share && !cache) ||
+            gpu_expert_layers < 0 || gpu_expert_layers > 40 || (cache && gpu_expert_layers) ||
+            (!gpu && (cache || gpu_expert_layers)))
+            throw std::runtime_error("invalid generation or placement options");
+        if (effort != "high" && effort != "xhigh" && effort != "low" && effort != "off")
+            throw std::runtime_error("invalid Qwen4 reasoning effort");
+    }
+};
+
+static std::vector<llama_token> tokenize(llama_model * model, const std::string & input, const Options & o) {
+    auto * vocab = llama_model_get_vocab(model);
+    if (o.raw) return common_tokenize(vocab, input, true, true);
+    auto tmpl = common_chat_templates_init(model, "");
+    common_chat_templates_inputs messages;
+    auto & msg = messages.messages.emplace_back();
+    msg.role = "user";
+    msg.content = input;
+    messages.enable_thinking = o.effort != "off";
+    messages.chat_template_kwargs["reasoning_effort"] = json(o.effort).dump();
+    auto rendered = common_chat_templates_apply(tmpl.get(), messages);
+    std::vector<llama_token> ids;
+    for (const auto & part : rendered.prompt.parts) {
+        auto v = common_tokenize(vocab, part.text, ids.empty(), !part.is_input);
+        ids.insert(ids.end(),v.begin(),v.end());
+    }
+    return ids;
+}
+
+int main(int argc, char ** argv) try {
+    if (argc < 3) throw std::runtime_error("usage: ram MODEL PLE [--inspect | options] < prompt");
+    const char * files[] = {argv[1],argv[2]};
+    if (argc == 4 && std::string_view(argv[3]) == "--inspect") {
+        std::cout << json{{"model",inventory(files[0])},{"ple",inventory(files[1])}}.dump(2) << '\n';
+        return 0;
+    }
+    Options o(argc,argv);
+    std::string prompt(std::istreambuf_iterator<char>(std::cin), {});
+    if (prompt.empty()) throw std::runtime_error("empty prompt on stdin");
+    auto start = Clock::now();
+    ggml_backend_load_all_from_path(LLAMA_PLUGINS);
+    llama_backend_init();
+    if (o.gpu && !ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU))
+        throw std::runtime_error("CUDA backend unavailable; set GGML_BACKEND_PATH");
+    auto mp = llama_model_default_params();
+    mp.n_gpu_layers = o.gpu ? -1 : 0;
+    mp.load_mode = LLAMA_LOAD_MODE_MMAP;
+    mp.lazy_mode = LLAMA_LAZY_MODE_ON;
+    mp.use_extra_bufts = false;
+    std::vector<llama_model_tensor_buft_override> overrides;
+    if (o.gpu) {
+        if (o.gpu_expert_layers == 0) overrides.push_back(llm_ffn_exps_cpu_override());
+        else llm_add_n_cpu_ffn_overrides(40-o.gpu_expert_layers, LLM_FFN_EXPS_REGEX, overrides);
+        overrides.push_back({nullptr,nullptr});
+        mp.tensor_buft_overrides = overrides.data();
+    }
+    llama_model_ptr model(llama_model_load_from_splits(files,2,mp));
+    if (!model) throw std::runtime_error("model load failed");
+    auto ids = tokenize(model.get(),prompt,o);
+    if (ids.empty() || ids.size()+o.tokens > size_t(o.ctx)) throw std::runtime_error("check prompt and --ctx");
+    auto cp = llama_context_default_params();
+    cp.n_threads = cp.n_threads_batch = o.threads;
+    cp.n_ctx = o.ctx;
+    cp.n_batch = cp.n_ubatch = std::min(o.ctx,256);
+    cp.moe_cache_size = size_t(o.cache)<<20;
+    cp.moe_cache_cpu_share = o.share;
+    Routes routes;
+    if (!o.trace.empty()) {
+        routes.file.exceptions(std::ios::failbit | std::ios::badbit);
+        routes.file.open(o.trace);
+        cp.cb_eval = Routes::capture;
+        cp.cb_eval_user_data = &routes;
+    }
+    llama_context_ptr ctx(llama_init_from_model(model.get(),cp));
+    if (!ctx) throw std::runtime_error("context initialization failed");
+    llama_sampler_ptr sampler(llama_sampler_chain_init(llama_sampler_chain_default_params()));
+    if (o.greedy) llama_sampler_chain_add(sampler.get(),llama_sampler_init_greedy());
+    else {
+        llama_sampler_chain_add(sampler.get(),llama_sampler_init_top_k(20));
+        llama_sampler_chain_add(sampler.get(),llama_sampler_init_top_p(0.95f,1));
+        llama_sampler_chain_add(sampler.get(),llama_sampler_init_dist(o.seed));
+    }
+    auto * vocab = llama_model_get_vocab(model.get());
+    json stats = {{"init_s",seconds(start)},{"prompt_tokens",ids.size()},{"gpu",o.gpu},
+                  {"threads",o.threads},{"cache_mib",o.cache},{"cpu_share",o.share},
+                  {"gpu_expert_layers",o.gpu_expert_layers},{"trace",!o.trace.empty()},
+                  {"ctx",o.ctx},{"effort",o.raw?"raw":o.effort},{"greedy",o.greedy},{"seed",o.seed}};
+    std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(
+        llama_batch_ext_init(ctx.get()), llama_batch_ext_free);
+    llama_pos pos = 0;
+    auto eval = [&](const llama_token * p,int n) {
+        llama_batch_ext_clear(batch.get());
+        for (int i = 0; i < n; ++i, ++pos) {
+            int idx = llama_batch_ext_add_token(batch.get(),0,p[i]);
+            if (idx < 0 || !llama_batch_ext_set_pos(batch.get(),idx,&pos))
+                throw std::runtime_error("invalid input batch");
+        }
+        routes.end = pos;
+        if (!llama_batch_ext_set_output_logits(batch.get(),n-1,true) ||
+            llama_process(ctx.get(),LLAMA_PROCESS_TYPE_DECODE,batch.get()))
+            throw std::runtime_error("decode failed");
+        if (!o.trace.empty()) {
+            llama_synchronize(ctx.get());
+            if (routes.positions.size() != 40) throw std::runtime_error("expected 40 routed layers");
+            for (auto [layer,count] : routes.positions)
+                if (count != routes.end) throw std::runtime_error("incomplete trace");
+        }
+    };
+    start = Clock::now();
+    for (size_t i=0; i<ids.size(); i+=cp.n_batch)
+        eval(ids.data()+i,std::min<size_t>(cp.n_batch,ids.size()-i));
+    llama_synchronize(ctx.get());
+    stats["prefill_s"] = seconds(start);
+    std::vector<double> gaps;
+    double decode_s = 0;
+    auto prev = start;
+    for (int i=0; i<o.tokens; ++i) {
+        auto token = llama_sampler_sample(sampler.get(),ctx.get(),-1);
+        auto now = Clock::now();
+        if (!i && !o.logits.empty()) {
+            std::ofstream out(o.logits,std::ios::binary);
+            out.exceptions(std::ios::failbit | std::ios::badbit);
+            out.write(reinterpret_cast<char *>(llama_get_logits_ith(ctx.get(),-1)),
+                      sizeof(float)*llama_vocab_n_tokens(vocab));
+        }
+        if (llama_vocab_is_eog(vocab,token)) break;
+        if (!i) stats["ttft_s"] = std::chrono::duration<double>(now-start).count();
+        else {
+            gaps.push_back(std::chrono::duration<double>(now-prev).count());
+            decode_s += gaps.back();
+        }
+        prev = now;
+        stats["generated_ids"].push_back(token);
+        std::cout << common_token_to_piece(vocab,token) << std::flush;
+        if (i+1<o.tokens) eval(&token,1);
+    }
+    stats["elapsed_s"] = seconds(start);
+    stats["decode_gaps_s"] = gaps;
+    if (decode_s > 0) stats["decode_tps"] = gaps.size()/decode_s;
+    if (!o.trace.empty()) routes.file.close();
+    if (!o.stats.empty()) {
+        std::ofstream out(o.stats);
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        out << stats.dump(2) << '\n';
+    }
+    std::cerr << '\n' << stats.dump() << '\n';
+    return 0;
+} catch (const std::exception & e) {
+    std::cerr << "ram: " << e.what() << '\n';
+    return 1;
+}
