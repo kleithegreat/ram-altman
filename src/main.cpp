@@ -1,6 +1,7 @@
 #include "chat.h"
 #include "common.h"
 #include "spec.hpp"
+#include "staging.hpp"
 #ifdef RAM_CUPTI
 #include "profile.hpp"
 #endif
@@ -411,6 +412,7 @@ int main(int argc, char ** argv) try {
     prefill(ids);
     stats["prefill_s"] = seconds(start);
     const auto before_decode = disk_reads();
+    const auto staging_prompt = ram_staging_snapshot();
 #ifdef RAM_CUPTI
     const auto trace_start = profile::timestamp();
 #endif
@@ -440,6 +442,16 @@ int main(int argc, char ** argv) try {
         return 0;
     }
     stats["elapsed_s"] = seconds(start);
+    const auto staging = ram_staging_snapshot();
+    auto staged = [](const ram_staging_stats & s) {
+        return json{{"staged_bytes",s.staged_bytes},{"direct_bytes",s.direct_bytes},{"copies",s.copies},
+                    {"wraps",s.wraps},{"layers",s.layers},{"memcpy_s",s.memcpy_ns*1e-9}};
+    };
+    ram_staging_stats decode_staging{staging.capacity,staging.staged_bytes-staging_prompt.staged_bytes,
+        staging.direct_bytes-staging_prompt.direct_bytes,staging.copies-staging_prompt.copies,
+        staging.wraps-staging_prompt.wraps,staging.layers-staging_prompt.layers,
+        staging.memcpy_ns-staging_prompt.memcpy_ns};
+    stats["staging"] = {{"mib",staging.capacity>>20},{"total",staged(staging)},{"decode",staged(decode_staging)}};
 #ifdef RAM_CUPTI
     stats["cupti"] = profile::summary(trace_start);
 #endif

@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import statistics
@@ -58,8 +59,12 @@ def main():
         cmd.append("--demand")
     if args.prime:
         cmd += ["--prime", str(args.prime)]
-    for index, plan in enumerate(args.plans):
+    for index, label in enumerate(args.plans):
         flags = []
+        plan, _, staging = label.partition("@")
+        env = {k: v for k, v in os.environ.items() if k != "RAM_STAGING_MIB"}
+        if staging:
+            env["RAM_STAGING_MIB"] = str(int(staging))
         kind, _, depth = plan.partition(":")
         if plan == "demand":
             flags = ["--demand"]
@@ -86,7 +91,7 @@ def main():
         destination = path.with_suffix(".txt") if args.save_text else Path("/dev/null")
         with path.with_suffix(".log").open("wb") as log, destination.open("wb") as output_file:
             start = time.monotonic()
-            subprocess.run(cmd + flags, input=prompt,
+            subprocess.run(cmd + flags, input=prompt, env=env,
                            check=True, stderr=log, stdout=output_file)
             wall = time.monotonic() - start
         if args.force:
@@ -110,7 +115,9 @@ def main():
                     or sum(i*n for i, n in enumerate(counts)) != row["accepted"]
                     or not 0 <= row["accepted"] <= row["proposed"] or row["rollbacks"] > row["rounds"]):
                 raise RuntimeError("inconsistent draft accounting")
-        row.update(plan=plan, index=index, wall_s=wall, prompt_ids_sha256=digest(ids),
+        if int(staging or 0) != row.get("staging", {}).get("mib", 0):
+            raise RuntimeError("runner did not apply the staging size")
+        row.update(plan=plan, label=label, index=index, wall_s=wall, prompt_ids_sha256=digest(ids),
                    prompt_sha256=hashlib.sha256(prompt).hexdigest(), generated=len(output),
                    output_sha256=digest(output), close_think=output.count(248069))
         if row["close_think"] == 1:
@@ -120,7 +127,7 @@ def main():
             row.update(p50_ms=q[49]*1000, p95_ms=q[94]*1000, p99_ms=q[98]*1000)
         with (args.out / "summary.jsonl").open("a") as f:
             print(json.dumps(row), file=f)
-        print(plan, row.get("decode_tps"), wall, row["output_sha256"][:10], flush=True)
+        print(label, row.get("decode_tps"), wall, row["output_sha256"][:10], flush=True)
 
 
 if __name__ == "__main__":

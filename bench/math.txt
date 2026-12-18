@@ -1,0 +1,1 @@
+A bag holds 5 red and 7 blue marbles. Three marbles are drawn without replacement. Find the probability that exactly two are red, give it as a reduced fraction, and check the result by computing the complementary cases.

@@ -123,6 +123,60 @@ The [cache-only traces](../results/cupti-api.jsonl) additionally record CUDA run
 
 This includes both copy directions and non-expert buffers. API tracing is intrusive; the gap shares are leads, not expected speedups. The high call counts and pageable sources make a small reusable pinned staging pool worth testing. Compare uninstrumented process time and p95 gaps against direct uploads, first on resident routes, then on unseen prompts. Charge the extra host copy, page faults and locked memory to the experiment. Check identical output IDs and transfer bytes before considering overlap across streams.
 
+## Pinned staging
+
+The runner links a patched copy of the pinned cache source and exports only `llama_moe_cache::impl::copy`, which libllama reaches through its PLT. With `RAM_STAGING_MIB=N`, [`src/staging.cpp`](../src/staging.cpp) copies each expert and scale upload into one N MiB `CUDA_Host` buffer, then issues the same `ggml_backend_tensor_set_async` from that buffer. The ring is reset just before the cache's ids readback, whose synchronize waits for earlier uploads. A full ring waits on the backend (`wraps`). Without the variable, uploads stay direct and pageable. The `staging` object in `--stats` reports uploaded bytes, copy calls, wraps and host memcpy time for the whole process and for decode. `bench/paired.py` accepts `plan@N`.
+
+All runs below are cache-only (zero static routed layers), plain 5,856 MiB or DFlash2 depth 3 at 4,806 MiB, 8K context, the sampling above, one process at a time. Within each plan, every run produced the same output IDs, uploaded the same bytes and made the same number of copy calls. Plain code and letter IDs match `place-0` and `letter`. 64 MiB never wrapped during decode. Peak RSS rose by about 60 MiB. One discarded plain code process warmed the OS cache before the code sweeps; other caches were not controlled.
+
+```sh
+python3 bench/paired.py build/stage-code-plain --prompt bench/code.txt --seed 42 --tokens 768 \
+  --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand plain plain@64 plain@64 plain plain plain@64
+python3 bench/paired.py build/stage-code-d3 --prompt bench/code.txt --seed 42 --tokens 768 \
+  --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand --dflash2 build/prepared.gguf \
+  dflash2:3 dflash2:3@64 dflash2:3@64 dflash2:3 dflash2:3 dflash2:3@64
+python3 bench/paired.py build/stage-letter --prompt bench/prose.txt --seed 101 --tokens 6144 \
+  --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand --dflash2 build/prepared.gguf \
+  plain@64 plain plain plain@64 dflash2:3@64 dflash2:3 dflash2:3 dflash2:3@64
+python3 bench/paired.py build/stage-math --prompt bench/math.txt --seed 211 --tokens 1024 \
+  --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand --save-text plain plain@64 plain@64 plain
+python3 bench/paired.py build/stage-sql --prompt bench/sql.txt --seed 223 --tokens 1024 \
+  --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand --save-text plain@64 plain plain plain@64
+```
+
+Committed tok/s for each process in run order, with decode storage reads in GB in parentheses. The [math](../bench/math.txt) and [SQL](../bench/sql.txt) prompts were new to this host, and their first process ran cold. Math reached EOG with the correct 7/22, checked by the complement. Letters reached EOG; SQL and code stopped at the token limit.
+
+| Workload | Plan | Direct | Staged 64 MiB | Host memcpy s, staged |
+|---|---|---|---|---:|
+| [Code, 768](../results/stage-code-plain.jsonl) | Plain | 92.15 (0.10), 94.55 (0), 94.50 (0) | 90.93 (0.10), 93.47 (0), 93.47 (0) | 0.80–1.03 |
+| [Code, 768](../results/stage-code-d3.jsonl) | Depth 3 | 94.84 (0.84), 118.27 (0), 118.76 (0) | 104.98 (0.12), 112.05 (0.04), 107.24 (0.06) | 1.58–1.97 |
+| [Letter, EOG](../results/stage-letter.jsonl) | Plain | 93.83 (0.10), 97.01 (0.01) | 84.00 (1.00), 93.38 (0.14) | 1.37–2.45 |
+| [Letter, EOG](../results/stage-letter.jsonl) | Depth 3 | 88.41 (0.75), 91.07 (0.58) | 80.68 (1.07), 92.09 (0.22) | 2.50–3.75 |
+| [Math, EOG](../results/stage-math.jsonl) | Plain | 83.80 (0.57, cold), 93.66 (0) | 82.99 (0.50), 92.05 (0.01) | 1.18–2.17 |
+| [SQL, 1024](../results/stage-sql.jsonl) | Plain | 94.12 (0), 94.41 (0) | 80.44 (0.78, cold), 92.92 (0) | 1.11–2.26 |
+
+Staging did not help. Comparing runs that read at most 0.06 GB during decode, it was always slower: plain by 1–2% on code, math and SQL, code depth 3 by 5–10% (p95 26.2–29.7 ms versus 24.5–24.7 ms). In warm runs the extra memcpy ran at about 13 GB/s, roughly 1 ms per 13 MiB uploaded. Decode reads and major faults moved throughput by more than the upload path did. The cold first process on each new prompt lost about 10 tok/s either way. A warm OS cache also explains why depth 3 here exceeds the earlier 99.94 tok/s `place-0` run, which read 0.61 GB.
+
+**Traces.** Same CUPTI build and API tracing as above, 128 code tokens. All runs matched the first 128 IDs of the uninstrumented runs. The staged depth-3 trace in the first pass read 0.49 GB during decode, so the depth-3 pair was repeated. Figures below are from the processes with ≤0.03 GB decode reads ([traces](../results/stage-cupti.jsonl)).
+
+```sh
+RAM_CUPTI_API=1 python3 bench/paired.py build/stage-cupti --profile --prompt bench/code.txt --tokens 128 \
+  --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand --dflash2 build/prepared.gguf \
+  plain plain@64 dflash2:3 dflash2:3@64
+RAM_CUPTI_API=1 python3 bench/paired.py build/stage-cupti-d3 --profile --prompt bench/code.txt --tokens 128 \
+  --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand --dflash2 build/prepared.gguf \
+  dflash2:3@64 dflash2:3 dflash2:3@64
+```
+
+| Plan | Path | Window ms | No kernel or copy ms | In `cudaMemcpyAsync` ms | Host memcpy ms | H2D ms | H2D GB/s during copies |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Plain | Direct | 2,151 | 770 | 539 | – | 263 | 21.33 |
+| Plain | Staged | 2,109 | 677 | 101 | 442 | 310 | 18.09 |
+| Depth 3 | Direct | 1,548 | 544 | 567 | – | 303 | 21.03 |
+| Depth 3 | Staged | 1,556 | 509 | 75 | 494 | 345 | 18.46 |
+
+Staging moved about 440–490 ms out of `cudaMemcpyAsync` and spent about the same time in the host memcpy. Most of the call time attributed to pageable copies is the copy from pageable memory itself, not driver overhead that a pinned source avoids. Device H2D time rose by 14–18%, with the same bytes and record count. One possible cause is DMA competing with the next piece's memcpy for host memory bandwidth; this is untested. Kernel/H2D overlap stayed at zero, as expected: the cache uploads while the stream is idle after its ids readback.
+
 ## Correctness: 64 coding prefixes
 
 Use the first 64 committed IDs from the plain code control as a fixed continuation. Compare the target distribution at each prefix, including the initial one. `--qwen-sampling` estimates the distribution after top-k 20 and top-p .95 at temperature 1. This is an offline double-precision calculation, not a replay of GGML's float rounding, tie breaking or RNG. `support_changed` means at least one ID entered or left the retained set. TV is total variation distance; 0 means identical probabilities.

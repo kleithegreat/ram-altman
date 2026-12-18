@@ -1,0 +1,1 @@
+Write a PostgreSQL query that returns, for each customer, their longest streak of consecutive calendar days with at least one order. Use a table orders(customer_id, ordered_at timestamptz). Explain how ties and time zones are handled.

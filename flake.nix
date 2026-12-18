@@ -76,8 +76,15 @@
         g++ "''${flags[@]}" -include cstddef -include prefetch.h -I${llama.src}/src -c mmap.cpp
         patch -F0 -o graph.cpp ${llama.src}/src/models/qwen4exp.cpp < ${./src/dflash.patch}
         g++ "''${flags[@]}" -I${llama.src}/src -I${llama.src}/src/models -c graph.cpp
-        echo '{ global: _ZN10llama_mmapC1E*; _ZN20llama_model_qwen4exp5graphC1E*; ggml_vec_dot_iq3_s_q8_K; local: *; };' > exports.map
-        libs=(mmap.o graph.o -Wl,--version-script=exports.map -lllama-common -lllama -lggml -lggml-base)
+        # Route expert uploads through src/staging.cpp; only impl::copy is interposed.
+        substitute ${llama.src}/src/llama-moe-cache.cpp moecache.cpp \
+          --replace-fail 'ggml_backend_tensor_get_async(backend, sel,' 'ram_stage_reset(backend); ggml_backend_tensor_get_async(backend, sel,' \
+          --replace-fail 'ggml_backend_tensor_set_async(backend, bank,' 'ram_stage(backend, bank,' \
+          --replace-fail 'ggml_backend_tensor_set_async(backend, scale_bank,' 'ram_stage(backend, scale_bank,'
+        g++ "''${flags[@]}" -DNDEBUG -include ${./src}/staging.hpp -I${llama.src}/src -c moecache.cpp
+        g++ "''${flags[@]}" -c ${./src}/staging.cpp -o staging.o
+        echo '{ global: _ZN10llama_mmapC1E*; _ZN20llama_model_qwen4exp5graphC1E*; _ZN15llama_moe_cache4impl4copyE*; ggml_vec_dot_iq3_s_q8_K; local: *; };' > exports.map
+        libs=(mmap.o graph.o moecache.o staging.o -Wl,--version-script=exports.map -lllama-common -lllama -lggml -lggml-base)
         ${pkgs.lib.optionalString profile ''
           libs+=(-L${cuda.cuda_cupti.lib}/lib -lcupti)
         ''}
