@@ -116,6 +116,7 @@ struct Options {
     float share = 0;
     std::string effort = "high", trace, logits, stats, force, prime;
     bool greedy = false, gpu = false, raw = false, render = false, warmup = false, merged = false;
+    bool rebuild = false;
 
     Options(int argc, char ** argv) {
         for (int i = 3; i < argc; ++i) {
@@ -154,6 +155,7 @@ struct Options {
                 probe = std::stoi(value());
                 if (probe < 0) throw std::runtime_error("invalid suffix ID");
             }
+            else if (key == "--probe-rebuild") rebuild = true;
             else throw std::runtime_error("unknown option " + key);
         }
         if (tokens < 1 || threads < 1 || threads > 12 || ctx < tokens || seed < 0 ||
@@ -168,6 +170,7 @@ struct Options {
         if (mtp && !dflash.empty()) throw std::runtime_error("select one draft method");
         if (probe >= 0 && (force.empty() || mtp || !dflash.empty()))
             throw std::runtime_error("--probe-suffix is a target-only --force diagnostic");
+        if (rebuild && probe < 0) throw std::runtime_error("--probe-rebuild needs --probe-suffix");
         if (mtp || !dflash.empty() || probe >= 0) {
             if (depth < 1 || depth > 8 || !gpu || render || !trace.empty())
                 throw std::runtime_error("drafting requires --gpu --depth 1..8, no render/trace");
@@ -361,9 +364,18 @@ int main(int argc, char ** argv) try {
         if (o.probe >= 0) {
             llama_tokens block(o.depth+1,o.probe);
             block[0] = token;
-            eval(block.data(),block.size(),true);
-            pos -= o.depth;
-            Draft::trim(ctx.get(),pos);
+            if (o.rebuild) {
+                // Rebuild the plain control's state, then score only this probe (docs/tuning.md).
+                llama_memory_clear(llama_get_memory(ctx.get()),true);
+                pos = 0;
+                prefill(ids);
+                for (int j = 0; j < i; ++j) eval(&forced[j],1);
+                eval(block.data(),block.size(),true);
+            } else {
+                eval(block.data(),block.size(),true);
+                pos -= o.depth;
+                Draft::trim(ctx.get(),pos);
+            }
         } else if (draft && remaining > 1 && pos + o.depth < o.ctx) {
             auto t = Clock::now();
             proposals = draft->propose(history,token,remaining-1);
@@ -437,7 +449,7 @@ int main(int argc, char ** argv) try {
         stats["verify_first_draw_s"] = verify_s;
     }
     if (!forced.empty()) {
-        int trims = draft ? draft->rollbacks : o.probe >= 0 ? o.tokens-1 : 0;
+        int trims = draft ? draft->rollbacks : o.probe >= 0 && !o.rebuild ? o.tokens-1 : 0;
         std::cerr << "forced rows=" << stats["generated_ids"].size() << " rollbacks=" << trims << '\n';
         return 0;
     }

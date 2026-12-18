@@ -18,7 +18,7 @@ The [depth and placement sweeps, CUPTI traces and coding-prefix controls](tuning
 
 **Pinned staging (done):** a [64 MiB pinned ring](tuning.md#pinned-staging) kept IDs and upload bytes identical but was 1–2% slower for plain and 5–10% slower for depth 3 in warm runs. Traces show the time moved from `cudaMemcpyAsync` into the host copy. It remains opt-in via `RAM_STAGING_MIB`. **Memory-limited host (done):** under [10 and 8 GiB cgroup limits](tuning.md#memory-limited-host) the ten-layer split beat cache-only by 15–37% in committed throughput with lower tail gaps; without a limit cache-only led by about 2%.
 
-**Correctness gate:** [coding-prefix controls](tuning.md#correctness-64-coding-prefixes) found a changed top prediction at each tested draft depth, reproducible without the drafter. Compare single-step and batched target activations on the same histories, then isolate recurrent replay with a full-prefix rebuild. Do this before considering speculation as a default.
+**Correctness gate:** [coding-prefix controls](tuning.md#correctness-64-coding-prefixes) found a changed top prediction at each tested draft depth, reproducible without the drafter. A [rebuild control](tuning.md#one-batched-step-on-the-plain-state) showed that one batched step on the exact plain state already shifts the distribution and flipped a different near-tie; carrying batched states forward doubled mean KL and TV. Per-layer activations and kernel attribution remain open. Do this before considering speculation as a default.
 
 ## Experiment order and decision criteria
 

@@ -241,3 +241,27 @@ for i in 0 2; do
   python3 tools/compare.py --qwen-sampling build/force-cache/0.bin "build/forced-boundary-0/$i.bin"
 done
 ```
+
+### One batched step on the plain state
+
+`--probe-rebuild` changes the probe so that no batched state is carried forward. Before scoring each draw, it clears memory and rebuilds the plain control's history: the prompt as one batch, then every earlier forced ID as a single-token step. It then evaluates the real ID as row 0 of the same width-2 or width-4 probe batch and reads that row. The difference from plain is therefore one batched step on an identical state. The ordinary probe instead carries each batched row-0 state forward through the rollback snapshots.
+
+```sh
+python3 bench/paired.py build/forced-rebuild --tokens 64 --prompt bench/code.txt --demand \
+  --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --force build/depth-code/0.json \
+  plain probe:1:17 probe:3:17 rebuild:1:17 rebuild:1:12345 rebuild:3:17
+for i in 1 2 3 5; do
+  python3 tools/compare.py --qwen-sampling build/forced-rebuild/0.bin "build/forced-rebuild/$i.bin"
+done
+```
+
+The plain and both ordinary probe dumps were byte-identical to the earlier runs. Rebuild logits were byte-identical with dummy IDs 17 and 12345 ([hashes and summaries](../results/forced-rebuild.json)).
+
+| Probe width | State before each draw | Top-1 agrees | Mean / max KL, raw (nats) | Mean / peak filtered TV | Changed support | Draws with filtered TV > 0.05 |
+|---|---|---:|---:|---:|---:|---:|
+| 2 | Carried forward | 63/64 (draw 32) | 0.00609 / 0.0972 | 0.0245 / 0.1546 | 9 | 13 |
+| 4 | Carried forward | 63/64 (draw 30) | 0.00490 / 0.0325 | 0.0227 / 0.1559 | 10 | 12 |
+| 2 | Rebuilt as plain | 63/64 (draw 53) | 0.00270 / 0.0844 | 0.0118 / 0.2038 | 2 | 3 |
+| 4 | Rebuilt as plain | 63/64 (draw 53) | 0.00169 / 0.0546 | 0.0110 / 0.1607 | 5 | 2 |
+
+A single batched step on the exact serial state already changes the target distribution. At draw 53 it moved ID 606 from 50.6% to 33.6% (width 2) or 36.1% (width 4), and ID 835 became the top choice. The carried-forward probes kept 606 on top there (52.5–52.6%). Rebuilt probes did not flip draws 30 or 32; ID 364 stayed at 52.1–56.4% and ID 1536 at 53.7–54.1%. Carrying batched states forward roughly doubled mean KL and filtered TV and changed the support at more draws. Every flip in these runs was a near-tie: neither run's top choice exceeded 56.5%. Dummy independence holds in both modes, which excludes contamination through the dummy rows. The divergence is numerical: row 0 of a multi-row ubatch differs from a single-token evaluation, and the state carries that difference forward. These are logits, not per-layer activations, and kernels are not yet attributed.

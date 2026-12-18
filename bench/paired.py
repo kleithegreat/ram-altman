@@ -70,9 +70,11 @@ def main():
             flags = ["--demand"]
         elif plan == "warm":
             flags = ["--warmup"]
-        elif kind == "probe" and args.force:
+        elif kind in ("probe", "rebuild") and args.force:
             width, token = depth.split(":")
             flags = ["--depth", str(int(width)), "--probe-suffix", str(int(token))]
+            if kind == "rebuild":
+                flags.append("--probe-rebuild")
         elif kind in ("mtp", "dflash2") and depth:
             flags = ["--depth", str(int(depth)), "--" + kind]
             if kind == "dflash2":
