@@ -59,6 +59,28 @@ The [six-layer](../results/place-6.jsonl) and [cache-only](../results/place-0.js
 
 Moving the static budget into the cache more than halved uploads at depths 1 and 3. Plain cache-only still finished the process slightly sooner than depth 3. Peak process RSS includes mapped files and is not a whole-system memory budget. The cache-only runs came last on this prompt; OS cache carryover could favor them.
 
+### Complete prose answers, reverse placement order
+
+Run cache-only first on [the letter prompt](../bench/prose.txt) with a new seed. All [four processes](../results/letter.jsonl) reached native EOG after one `</think>`. Both pairs matched every output ID across placements. Both letters cover repair costs, fairness, a household example and measurable six-month trials. Both are wordy for a short letter, with speculative cost figures. This is a manual task check, not a quality ranking.
+
+| Plan | Static layers | Generated / answer | Committed tok/s | Wall s | p95 gap ms | Upload MiB/token |
+|---|---:|---:|---:|---:|---:|---:|
+| Depth 3 | 0 | 1,503 / 756 | 77.64 | 22.63 | 31.4 | 21.3 |
+| Plain | 0 | 1,448 / 774 | 89.47 | 17.97 | 14.6 | 9.9 |
+| Plain | 10 | 1,448 / 774 | 88.52 | 19.28 | 13.8 | 19.4 |
+| Depth 3 | 10 | 1,503 / 756 | 68.57 | 25.77 | 35.2 | 66.0 |
+
+Plain won on this task. The cache-only advantage within plain was small, even though uploaded MiB/token nearly halved. Depth 3 gained 13.2% from cache-only placement despite reading 1.44 GB during decode versus 0.63 GB with ten fixed layers.
+
+```sh
+python3 bench/paired.py build/letter-0 --prompt bench/prose.txt --seed 101 --tokens 6144 \
+  --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand --save-text \
+  --dflash2 build/prepared.gguf dflash2:3 plain
+python3 bench/paired.py build/letter-10 --prompt bench/prose.txt --seed 101 --tokens 6144 \
+  --gpu-expert-layers 10 --cache 1650 --plain-cache 2700 --demand --save-text \
+  --dflash2 build/prepared.gguf plain dflash2:3
+```
+
 ## Activity tracing
 
 `nix build .#profile -o build/profile` compiles a separate runner with CUDA 13.5 CUPTI activity collection. The default runner and the SM86 plugin do not link to the profiler. Use the profile build only for short diagnostics: it keeps individual activity spans in host memory until summarization. The `cupti` object in `--stats` reports:
