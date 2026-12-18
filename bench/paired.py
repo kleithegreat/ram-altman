@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Serialize fresh runner processes and retain compact metrics plus local raw evidence."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import statistics
+import subprocess
+import time
+
+
+def digest(ids):
+    return hashlib.sha256(json.dumps(ids, separators=(",", ":")).encode()).hexdigest()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("out", type=Path)
+    p.add_argument("plans", nargs="+")
+    p.add_argument("--tokens", type=int, default=512)
+    p.add_argument("--ctx", type=int, default=8192)
+    p.add_argument("--cache", type=int, default=2700)
+    p.add_argument("--prompt", type=Path, default=Path("bench/proof.txt"))
+    p.add_argument("--dflash2", type=Path)
+    p.add_argument("--greedy", action="store_true")
+    args = p.parse_args()
+    args.out.mkdir(parents=True, exist_ok=False)
+    prompt = args.prompt.read_bytes()
+    cmd = ["result/bin/qwen", "--merge-effort", "--ctx", str(args.ctx), "--tokens", str(args.tokens)]
+    ids = json.loads(subprocess.check_output(cmd + ["--render"], input=prompt, stderr=subprocess.DEVNULL))["ids"]
+    cmd += ["--gpu", "--gpu-expert-layers", "10", "--cache-mib", str(args.cache)]
+    if args.greedy:
+        cmd.append("--greedy")
+    for index, plan in enumerate(args.plans):
+        flags = []
+        kind, _, depth = plan.partition(":")
+        if kind == "demand":
+            flags = ["--demand"]
+        elif kind in ("mtp", "dflash2") and depth:
+            flags = ["--depth", str(int(depth)), "--" + kind]
+            if kind == "dflash2":
+                if not args.dflash2:
+                    p.error("missing --dflash2 GGUF")
+                flags.append(str(args.dflash2))
+        elif plan != "plain":
+            p.error(f"unknown plan: {plan}")
+        path = args.out / f"{index}.json"
+        with path.with_suffix(".log").open("wb") as log:
+            start = time.monotonic()
+            subprocess.run(cmd + flags + ["--stats", str(path)], input=prompt,
+                           check=True, stderr=log, stdout=subprocess.DEVNULL)
+            wall = time.monotonic() - start
+        row = json.loads(path.read_text())
+        output = row.pop("generated_ids")
+        gaps = row.pop("decode_gaps_s")
+        row.update(plan=plan, index=index, wall_s=wall, prompt_ids_sha256=digest(ids),
+                   prompt_sha256=hashlib.sha256(prompt).hexdigest(), generated=len(output),
+                   output_sha256=digest(output), close_think=output.count(248069))
+        if len(gaps) >= 2:
+            q = statistics.quantiles(gaps, n=100, method="inclusive")
+            row.update(p50_ms=q[49]*1000, p95_ms=q[94]*1000, p99_ms=q[98]*1000)
+        with (args.out / "summary.jsonl").open("a") as f:
+            print(json.dumps(row), file=f)
+        print(plan, row.get("decode_tps"), wall, row["output_sha256"][:10], flush=True)
+
+
+if __name__ == "__main__":
+    main()

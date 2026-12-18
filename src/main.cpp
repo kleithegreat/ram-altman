@@ -17,6 +17,14 @@
 using json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
 
+static bool demand = false, skipped_prefetch = false;
+
+size_t ram_prefetch(size_t bytes) {
+    if (!demand || !bytes) return bytes;
+    skipped_prefetch = true;
+    return 0;
+}
+
 static double seconds(Clock::time_point start) {
     return std::chrono::duration<double>(Clock::now() - start).count();
 }
@@ -98,7 +106,7 @@ struct Options {
     int tokens = 32, threads = 6, ctx = 2048, seed = 42, cache = 0, gpu_expert_layers = 0;
     float share = 0;
     std::string effort = "high", trace, logits, stats, force;
-    bool greedy = false, gpu = false, raw = false, render = false, warmup = false;
+    bool greedy = false, gpu = false, raw = false, render = false, warmup = false, merged = false;
 
     Options(int argc, char ** argv) {
         for (int i = 3; i < argc; ++i) {
@@ -124,6 +132,8 @@ struct Options {
             else if (key == "--raw") raw = true;
             else if (key == "--render") render = true;
             else if (key == "--warmup") warmup = true;
+            else if (key == "--demand") demand = true;
+            else if (key == "--merge-effort") merged = true;
             else throw std::runtime_error("unknown option " + key);
         }
         if (tokens < 1 || threads < 1 || threads > 12 || ctx < tokens || seed < 0 ||
@@ -134,6 +144,7 @@ struct Options {
         if (effort != "high" && effort != "xhigh" && effort != "low" && effort != "off")
             throw std::runtime_error("invalid Qwen4 reasoning effort");
         if (warmup && !trace.empty()) throw std::runtime_error("trace and warmup are separate runs");
+        if (raw && merged) throw std::runtime_error("--merge-effort requires chat mode");
         if (!force.empty() && (logits.empty() || warmup || !stats.empty() || !trace.empty() || render))
             throw std::runtime_error("--force requires --logits and a dedicated comparison run");
     }
@@ -150,6 +161,20 @@ static std::vector<llama_token> tokenize(llama_model * model, const std::string 
     messages.enable_thinking = o.effort != "off";
     messages.chat_template_kwargs["reasoning_effort"] = json(o.effort).dump();
     auto rendered = common_chat_templates_apply(tmpl.get(), messages);
+    if (o.merged) {
+        auto text = rendered.prompt.str();
+        const std::string prefix = "<|im_start|>system\nReasoning effort is set to " + o.effort +
+                                   ".<|im_end|>\n<|im_start|>user\n";
+        const std::string suffix = std::string("<|im_end|>\n<|im_start|>assistant\n<think>") +
+                                   (o.effort == "off" ? "</think>" : "");
+        if (text != prefix + input + suffix) throw std::runtime_error("unexpected Qwen4 template");
+        auto ids = common_tokenize(vocab,prefix,true,true);
+        auto user = common_tokenize(vocab,input,false,false);
+        auto end = common_tokenize(vocab,suffix,false,true);
+        ids.insert(ids.end(),user.begin(),user.end());
+        ids.insert(ids.end(),end.begin(),end.end());
+        return ids;
+    }
     std::vector<llama_token> ids;
     for (const auto & part : rendered.prompt.parts) {
         auto v = common_tokenize(vocab, part.text, ids.empty(), !part.is_input);
@@ -192,6 +217,7 @@ int main(int argc, char ** argv) try {
     const auto before_load = disk_reads();
     llama_model_ptr model(llama_model_load_from_splits(files,2,mp));
     if (!model) throw std::runtime_error("model load failed");
+    if (demand && !skipped_prefetch && !o.render) throw std::runtime_error("mmap override not reached");
     auto ids = tokenize(model.get(),prompt,o);
     if (o.render) {
         std::string text;
@@ -224,6 +250,7 @@ int main(int argc, char ** argv) try {
     }
     auto * vocab = llama_model_get_vocab(model.get());
     json stats = {{"init_s",seconds(start)},{"prompt_tokens",ids.size()},{"gpu",o.gpu},
+                  {"demand",skipped_prefetch},{"merge_effort",o.merged},
                   {"threads",o.threads},{"cache_mib",o.cache},{"cpu_share",o.share},
                   {"gpu_expert_layers",o.gpu_expert_layers},{"trace",!o.trace.empty()},
                   {"ctx",o.ctx},{"effort",o.raw?"raw":o.effort},{"greedy",o.greedy},{"seed",o.seed},

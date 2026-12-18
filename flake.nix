@@ -61,7 +61,14 @@
           -isystem ${llama.src}/common -isystem ${llama.src}/vendor \
           -DLLAMA_PLUGINS='"${llama}/bin"' ${./src/main.cpp} -o main.o
         g++ "''${flags[@]}" -c -isystem ${llama.src}/ggml/src ${./src}/dot.cpp -o dot.o
-        libs=(-lllama-common -lllama -lggml -lggml-base)
+        # Interpose only the pinned mmap constructor; leave lazy PLE advice intact.
+        substitute ${llama.src}/src/llama-mmap.cpp mmap.cpp \
+          --replace-fail 'std::make_unique<impl>(file, prefetch, numa, lazy_ranges)' \
+                         'std::make_unique<impl>(file, ram_prefetch(prefetch), numa, lazy_ranges)'
+        echo 'extern size_t ram_prefetch(size_t);' > prefetch.h
+        g++ "''${flags[@]}" -include cstddef -include prefetch.h -I${llama.src}/src -c mmap.cpp
+        echo '{ global: _ZN10llama_mmapC1E*; ggml_vec_dot_iq3_s_q8_K; local: *; };' > exports.map
+        libs=(mmap.o -Wl,--version-script=exports.map -lllama-common -lllama -lggml -lggml-base)
         g++ main.o "''${libs[@]}" -o $out/bin/ram
         g++ main.o dot.o "''${libs[@]}" -Wl,--export-dynamic-symbol=ggml_vec_dot_iq3_s_q8_K -o $out/bin/ram-vnni
         install -m755 ${./tools/qwen} $out/bin/qwen
