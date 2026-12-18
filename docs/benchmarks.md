@@ -1,5 +1,7 @@
 # Measurement log · 18 December 2026
 
+Follow-up: [demand paging, controlled 8K requests, MTP and DFlash2](experiments.md).
+
 Host: NixOS, i5-11400 (6C/12T), 15.48 GiB physical, zstd zram excluded from capacity, RTX 3080 10 GB driving the desktop, driver 620.85.02, 320 W limit. GPU and CPU clocks were not locked. Results are snapshots, not confidence intervals. All throughput below is measured unless identified as a simulation or bound.
 
 ## Qwen4 decode
@@ -33,7 +35,7 @@ Both produced the same 512 token IDs. GGML reported 91.32% small-batch hits and 
 
 [Reverse-order pass](../results/confirm.jsonl): cache-only **63.06**, hybrid **61.38 tok/s**, all 512 IDs identical across the four cached runs. The ranking flipped. Prefer hybrid for now because it had lower TTFT in both pairs and a smaller host expert pool, not because of a proven decode lead. Static 19-layer placement reached **45.04** with GGML and **44.84** with VNNI. The microkernel speedup did not translate to a clear application win. These sampled outputs first diverged at zero-based index 14; compare fixed histories, not subsequent free-running logits.
 
-**Warm upper reference.** Adding `--warmup` to the README command repeats the exact 512-token workload in one process, clearing sequence state and resetting the sampler. The [second pass](../results/warm.json) reproduced all token IDs at **92.15 tok/s** with TTFT 176 ms and p95 gap 12.3 ms. It read only 3.68 MB during decode. This deliberately primes the same route sequence and PLE rows. Do not use it as a forecast for unseen prompts. The first generation cost 11.78 s in addition to 9.16 s initialization.
+**Warm upper reference.** Adding `--warmup` to the README's 512-token command and omitting `--demand` repeats the original workload in one process, clearing sequence state and resetting the sampler. The [second pass](../results/warm.json) reproduced all token IDs at **92.15 tok/s** with TTFT 176 ms and p95 gap 12.3 ms. It read only 3.68 MB during decode. This deliberately primes the same route sequence and PLE rows. Do not use it as a forecast for unseen prompts. The first generation cost 11.78 s in addition to 9.16 s initialization.
 
 Earlier [128-token trials](../results/exploratory.jsonl) overlapped CUDA compilation and used a local build from the same sources. They motivated combining a static suffix with a smaller cache. Treat the data as exploratory, especially the 10.49–27.74 tok/s spread for 19 static layers.
 

@@ -1,6 +1,6 @@
 # ram-altman
 
-Experimental single-stream Qwen4 inference for the i5-11400 and RTX 3080 10 GB. Uses llama.cpp 1.1.1 for graph execution, a separately built SM86 backend, and an optional Rocket Lake IQ3_S kernel. The runner supports text, one chat turn or raw prompts, and non-speculative decoding. NemoChonk and speculative decoding are research targets.
+Experimental single-stream Qwen4 inference for the i5-11400 and RTX 3080 10 GB. Uses llama.cpp 1.1.1 for graph execution, a separately built SM86 backend, and an optional Rocket Lake IQ3_S kernel. The runner supports text, one chat turn or raw prompts, plain decoding by default and experimental MTP and DFlash2 verification. NemoChonk is a research target.
 
 ## Run on NixOS
 
@@ -12,7 +12,7 @@ mkdir -p build
 nix build .#backend -o build/backend
 nix flake check
 result/bin/qwen --inspect > build/layout.json
-result/bin/qwen --gpu --gpu-expert-layers 10 --cache-mib 2700 \
+result/bin/qwen --gpu --demand --gpu-expert-layers 10 --cache-mib 2700 \
   --tokens 512 --stats build/run.json < bench/proof.txt 2>build/run.log
 ```
 
@@ -30,17 +30,31 @@ Stop other inference workloads before loading. The model runs from the existing 
 | `--gpu-expert-layers N` | Keep the last N of 40 routed layers on the GPU. Other routed weights are host-backed. |
 | `--cache-mib M` | Use up to M MiB of VRAM to cache host experts; combine with static placement. |
 | `--cpu-share F` | Fraction of eligible misses sent to CPU once the cache fills, 0–1. |
+| `--demand` | Skip eager mmap prefetch. Recommended for one-shot runs on the 16 GB host. |
+| `--merge-effort` | Tokenize the rendered effort with its preceding space for Magnitude comparisons. |
+| `--mtp --depth 2` | Experimental built-in head and target verification. |
+| `--dflash2 FILE --depth 3` | Requires a [prepared draft GGUF](docs/experiments.md) and a smaller expert cache. |
 | `--effort high` | Native template; also `xhigh`, `low`, `off`. `--render` prints rendered text and IDs. `--raw` accepts an already formatted prompt. |
 | `--tokens 32 --ctx 2048 --threads 6 --seed 42` | Defaults. Temperature 1, top-k 20, top-p 0.95, no other penalties. `--greedy` disables sampling. |
 | `--trace FILE --logits FILE` | Optional JSONL routes and binary first-step logits. Both perturb timing. |
 | `--force STATS --logits FILE` | Teacher-forced comparison using `--tokens` steps from a prior stats file. |
 | `--warmup` | Generate once silently, reset sampler and sequence state, then measure a repeated prompt. Retains expert and OS caches. |
+| `--prime FILE` | As above, using another prompt for warm-up. Draft state also resets. |
 | `RAM_VNNI=1` | Environment variable selecting the experimental CPU dot product. |
 
 Generated text, including thinking tokens, goes to stdout. Short budgets can expire before an answer. Model initialization logs and a summary go to stderr. `--stats` saves timings and generated IDs.
 
+For a longer experimental run after [preparing the DFlash2 file](docs/experiments.md#3-native-mtp-and-dflash2):
+
+```sh
+result/bin/qwen --gpu --demand --merge-effort --gpu-expert-layers 10 \
+  --cache-mib 1650 --ctx 8192 --tokens 6144 --effort high \
+  --dflash2 build/prepared.gguf --depth 3 < bench/proof.txt 2>build/draft.log
+```
+
 ## Evidence
 
+- [Startup, matched comparisons and speculation](docs/experiments.md)
 - [Benchmarks and next experiments](docs/benchmarks.md)
 - [Architecture, source review and model constraints](docs/research.md)
 - [Magnitude streaming client and protocol](docs/chat.md)

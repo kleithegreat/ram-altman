@@ -5,7 +5,7 @@
 ## Decision
 
 - **Current build.** nixpkgs llama.cpp **v1.1.1** with bundled **GGML 1.2.0**, run as a native CPU backend plus a separately built **CUDA sm86 plugin** (CUDA 13.5 dev environment). It already runs the Qwen4 graph with lazy PLE and either static or cached experts. All correctness references come from this build.
-- **Candidate upgrade.** Upstream [`858a5fe`](https://github.com/ggml-org/llama.cpp/commit/858a5fe92ce14f6609dedddaec987290147a7cac) is a later candidate, needed for DFlash2 tap handling and NemoChonk support. It is not a drop-in replacement.
+- **Candidate upgrade.** Upstream [`858a5fe`](https://github.com/ggml-org/llama.cpp/commit/858a5fe92ce14f6609dedddaec987290147a7cac) has native DFlash2 tap handling and NemoChonk support. It is not a drop-in replacement.
 - **First challenger.** Magnitude [`fec4024`](https://github.com/magnitudedev/magnitude/commit/fec4024a5d158c6f66be1c96cf9d698fe7568926).
 - **First optimization target.** Reduce late expert transfers and page faults. The expert working set exceeds VRAM and expert hits can avoid both PCIe and disk traffic. Keep the graph, tokenizer and reference CPU dispatch available while replacing individual kernels.
 
@@ -103,7 +103,7 @@ The 1.5 MiB microbenchmark does not reflect scattered ~1.1 MiB expert records or
 
 **Expert fan-out.** A draft of depth 3 can touch up to 32 distinct experts per layer, which strains a 10 GB cache.
 
-**DFlash2.** The [RadixArk drafter](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (Apache-2.0) has 5 layers and 395M parameters, and borrows the target's embedding and output head. llama.cpp fixed tap handling in [#33695](https://github.com/ggml-org/llama.cpp/pull/33695) and [#34791](https://github.com/ggml-org/llama.cpp/pull/34791). By inference, v1.1.1 lacks those fixes, so DFlash2 on llama.cpp waits for `858a5fe` and a draft GGUF carrying `dflash.target_feature_tap=attn_input`. ik_llama.cpp uses a different key, `dflash.target_tap`.
+**DFlash2.** The [RadixArk drafter](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (Apache-2.0) has 5 layers and 395M parameters, and borrows the target's embedding and output head. llama.cpp fixed tap handling in [#33695](https://github.com/ggml-org/llama.cpp/pull/33695) and [#34791](https://github.com/ggml-org/llama.cpp/pull/34791). The pin lacks those fixes. The [experimental backport](experiments.md) requires a prepared GGUF carrying `dflash.target_feature_tap=attn_input`. ik_llama.cpp uses a different key, `dflash.target_tap`.
 
 **Published DFlash2 results:**
 
