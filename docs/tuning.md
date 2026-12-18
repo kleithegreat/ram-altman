@@ -122,3 +122,38 @@ The [cache-only traces](../results/cupti-api.jsonl) additionally record CUDA run
 | Depth 3 | 21,185 | 67.8% | 15.8% | 1.8% |
 
 This includes both copy directions and non-expert buffers. API tracing is intrusive; the gap shares are leads, not expected speedups. The high call counts and pageable sources make a small reusable pinned staging pool worth testing. Compare uninstrumented process time and p95 gaps against direct uploads, first on resident routes, then on unseen prompts. Charge the extra host copy, page faults and locked memory to the experiment. Check identical output IDs and transfer bytes before considering overlap across streams.
+
+## Correctness: 64 coding prefixes
+
+Use the first 64 committed IDs from the plain code control as a fixed continuation. Compare the target distribution at each prefix, including the initial one. `--qwen-sampling` estimates the distribution after top-k 20 and top-p .95 at temperature 1. This is an offline double-precision calculation, not a replay of GGML's float rounding, tie breaking or RNG. `support_changed` means at least one ID entered or left the retained set. TV is total variation distance; 0 means identical probabilities.
+
+```sh
+python3 bench/paired.py build/force-cache --tokens 64 --prompt bench/code.txt --demand \
+  --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --force build/depth-code/0.json \
+  --dflash2 build/prepared.gguf plain dflash2:1 dflash2:3
+python3 tools/compare.py --qwen-sampling build/force-cache/0.bin build/force-cache/1.bin
+python3 tools/compare.py --qwen-sampling build/force-cache/0.bin build/force-cache/2.bin
+```
+
+| DFlash2 | Top-1 agrees | Mean KL, raw (nats) | Mean / peak filtered TV | Changed support | Rollbacks |
+|---|---:|---:|---:|---:|---:|
+| [Depth 1](../results/forced-code-d1.jsonl) | 63/64 | 0.00611 | 0.0246 / 0.1546 | 9/64 | 4 |
+| [Depth 3](../results/forced-code-d3.jsonl) | 63/64 | 0.00486 | 0.0225 / 0.1559 | 10/64 | 11 |
+
+Unlike the earlier 32 proof prefixes, both depths changed one top prediction. At zero-based draw 32, depth 1 shifted ID 1536 from 53.0% to 47.6% after filtering. At draw 30, depth 3 shifted ID 364 from 55.8% to 49.1%. Both pairs kept the same two candidates at those draws. Sample-and-match protects the target's decision at the computed logits; it does not make the batched target identical to serial decoding. Keep plain as the quality reference.
+
+**Isolation controls.** Changing only plain placement from ten fixed layers to zero left all 15,892,480 logits byte-identical. Then remove the drafter, append dummy IDs to each real target input and always roll back the dummy rows. Replacing ID 17 with 12345 left all retained logits byte-identical at each width, across 63 trims per run. Relative to plain, the one- and three-token probes reproduced **the same two top-1 flips at the same positions** as the corresponding DFlash2 runs. See [hashes and comparison summaries](../results/forced-code-controls.json). Batched target evaluation with rollback is sufficient to reproduce the flips; this test does not distinguish individual kernels from recurrent replay or exclude other bugs in partially accepted blocks.
+
+```sh
+python3 bench/paired.py build/forced-boundary-10 --tokens 64 --prompt bench/code.txt --demand \
+  --gpu-expert-layers 10 --cache 2700 --force build/depth-code/0.json plain
+python3 bench/paired.py build/forced-boundary-0 --tokens 64 --prompt bench/code.txt --demand \
+  --gpu-expert-layers 0 --cache 4806 --force build/depth-code/0.json \
+  probe:1:17 probe:1:12345 probe:3:17 probe:3:12345
+cmp build/force-cache/0.bin build/forced-boundary-10/0.bin
+cmp build/forced-boundary-0/0.bin build/forced-boundary-0/1.bin
+cmp build/forced-boundary-0/2.bin build/forced-boundary-0/3.bin
+for i in 0 2; do
+  python3 tools/compare.py --qwen-sampling build/force-cache/0.bin "build/forced-boundary-0/$i.bin"
+done
+```

@@ -1,0 +1,52 @@
+{
+  "plain_sha256": "97c8e8f90c64c5b2e6b4c3f623e6a5a860e7801d34f33027aebe848e82311dbd",
+  "plain_static_layers": [
+    0,
+    10
+  ],
+  "probe_static_layers": 0,
+  "dummy_ids": [
+    17,
+    12345
+  ],
+  "probes": [
+    {
+      "depth": 1,
+      "logits_sha256": "b6970fda8c0591ea0fda226b0acaaa7ce132f21aa4847f2e0cdee937ccb30c58",
+      "rows": 64,
+      "rollbacks": 63,
+      "top1_changes": [
+        {
+          "step": 32,
+          "ids": [
+            1536,
+            41212
+          ]
+        }
+      ],
+      "mean_kl_nats": 0.006091711256142676,
+      "mean_filtered_tv": 0.024522278695886305,
+      "max_filtered_tv": 0.15455420815131746,
+      "support_changes": 9
+    },
+    {
+      "depth": 3,
+      "logits_sha256": "6d4a3274ceecdf6ebe03e5657a7e61fc064514893d8c67e682fb6210e4397859",
+      "rows": 64,
+      "rollbacks": 63,
+      "top1_changes": [
+        {
+          "step": 30,
+          "ids": [
+            364,
+            13
+          ]
+        }
+      ],
+      "mean_kl_nats": 0.004901582504264996,
+      "mean_filtered_tv": 0.022662678434848278,
+      "max_filtered_tv": 0.15588817747790903,
+      "support_changes": 10
+    }
+  ]
+}

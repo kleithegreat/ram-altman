@@ -1,11 +1,19 @@
 import json
 import unittest
 
-from tools.compare import compare
+from tools.compare import compare, nucleus, sampling_delta
 from tools.replay import load, simulate
 
 
 class Analysis(unittest.TestCase):
+    def test_sampling_cutoff_changes_support_despite_same_argmax(self):
+        a, b = [0., -3.1], [0., -2.8]
+        self.assertEqual(nucleus(a), {0: 1.})
+        delta = sampling_delta(a, b)
+        self.assertTrue(delta["support_changed"])
+        self.assertAlmostEqual(delta["filtered_tv"], 0.057324176, places=8)
+        self.assertEqual(len(nucleus([0.]*40)), 19)
+
     def test_logit_shift_and_nan(self):
         r = compare([1., 2.], [101., 102.])
         self.assertAlmostEqual(r["kl_nats"], 0)
