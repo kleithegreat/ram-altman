@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import statistics
 import subprocess
 import time
@@ -11,6 +12,16 @@ import time
 
 def digest(ids):
     return hashlib.sha256(json.dumps(ids, separators=(",", ":")).encode()).hexdigest()
+
+
+def cache_counters(log):
+    pattern = (r"llama_moe_cache: ubatch <= 8: hits = (\d+), misses = (\d+) "
+               r"\((\d+) on the CPU\), hit rate = [\d.]+%, uploaded = ([\d.]+) MiB")
+    matches = re.findall(pattern, log)
+    if len(matches) != 1:
+        return None
+    hits, misses, cpu, uploaded = matches[0]
+    return dict(hits=int(hits), misses=int(misses), cpu_misses=int(cpu), uploaded_mib=float(uploaded))
 
 
 def main():
@@ -25,6 +36,7 @@ def main():
     p.add_argument("--greedy", action="store_true")
     p.add_argument("--demand", action="store_true", help="use demand paging for all plans")
     p.add_argument("--prime", type=Path, help="generate once on this prompt before each measured run")
+    p.add_argument("--save-text", action="store_true", help="retain local answers including reasoning")
     p.add_argument("--force", type=Path, help="record logits on matched prefixes instead of timing")
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
@@ -61,16 +73,19 @@ def main():
             flags += ["--force", str(args.force), "--logits", str(path.with_suffix(".bin"))]
         else:
             flags += ["--stats", str(path)]
-        with path.with_suffix(".log").open("wb") as log:
+        destination = path.with_suffix(".txt") if args.save_text else Path("/dev/null")
+        with path.with_suffix(".log").open("wb") as log, destination.open("wb") as output_file:
             start = time.monotonic()
             subprocess.run(cmd + flags, input=prompt,
-                           check=True, stderr=log, stdout=subprocess.DEVNULL)
+                           check=True, stderr=log, stdout=output_file)
             wall = time.monotonic() - start
         if args.force:
             if path.with_suffix(".bin").stat().st_size != args.tokens * 248320 * 4:
                 raise RuntimeError("incomplete teacher-forced output")
             continue
         row = json.loads(path.read_text())
+        if "warmup_s" not in row and args.cache:
+            row["process_ubatch_le8"] = cache_counters(path.with_suffix(".log").read_text())
         if args.prime:
             row["prime_sha256"] = hashlib.sha256(args.prime.read_bytes()).hexdigest()
         output = row.pop("generated_ids")
@@ -83,6 +98,8 @@ def main():
         row.update(plan=plan, index=index, wall_s=wall, prompt_ids_sha256=digest(ids),
                    prompt_sha256=hashlib.sha256(prompt).hexdigest(), generated=len(output),
                    output_sha256=digest(output), close_think=output.count(248069))
+        if row["close_think"] == 1:
+            row["answer_tokens"] = len(output) - output.index(248069) - 1
         if len(gaps) >= 2:
             q = statistics.quantiles(gaps, n=100, method="inclusive")
             row.update(p50_ms=q[49]*1000, p95_ms=q[94]*1000, p99_ms=q[98]*1000)

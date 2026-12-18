@@ -117,3 +117,21 @@ The [Magnitude auto profile](../results/mag-auto-profile.json) confirms 8,192 se
 | New code | Runner DFlash2 3 | 81.24 | 0.606 | 38.9 |
 
 Server TTFT excludes service loading and HTTP. Runner TTFT excludes initialization and priming. SSE delta gaps aren't token timings. Each row is **one** 512-token request. [Proof repeats](../results/resident-proof.jsonl) matched their own warm-up token IDs exactly; the fastest case read only 0.49 MB during decode. This is a favorable cache test. On [new code](../results/resident-code.jsonl) both engines counted 64 input tokens. DFlash2 matched 316/584 proposals, but the longer prefill left little overall advantage: **6.90 s vs 7.08 s** for the runner's measured request. All these generations ended before closing the thinking block. Keep plain as the reference and try DFlash2 for throughput; do not assume the proof speedup on fresh work.
+
+## 5. Longer answers with natural stopping
+
+Fresh processes, no warm-up, 6,144-token cap within 8,192 context, same demand-paged placement and 1,650 MiB cache as section 4. Both [DFlash2 runs](../results/completed.jsonl) reached model EOG, with one closing `</think>` and no EOG ID in the returned tokens. The answer column counts IDs after `</think>`. The process wall column includes load, prefill, decoding, writing the response and exit.
+
+| Prompt | Generated | Answer | Draft matches / proposed | Decode tok/s | Wall s | Wall tok/s |
+|---|---:|---:|---:|---:|---:|---:|
+| Proof | 3,683 | 1,433 | 2,306 / 4,131 | 86.06 | 50.66 | 72.70 |
+| Code | 5,443 | 2,532 | 3,393 / 6,150 | 85.95 | 71.14 | 76.51 |
+
+The proof correctly derives injectivity by cancellation, uses finiteness for surjectivity and takes the preimage of 1. The code sorts nonempty intervals and merges only on strict overlap. After reviewing the first Python block, I tested the function on all 15,625 ordered triples of intervals with endpoints in `{-2,-1,0,1,2}`. The independent reference constructs each integer set, discards empty sets, unions intersecting components and sorts the resulting `(min, max + 1)` pairs. Every result agreed. These are two spot checks, not a quality benchmark.
+
+```sh
+for task in proof code; do
+  python3 bench/paired.py "build/answer-$task" --prompt "bench/$task.txt" \
+    --demand --cache 1650 --tokens 6144 --save-text --dflash2 build/prepared.gguf dflash2:3
+done
+```
