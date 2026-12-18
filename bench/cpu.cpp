@@ -85,7 +85,9 @@ static void projection(const char * path, gguf_context * f, const char * name) {
             ref += term;
             magnitude += std::abs(term);
         }
-        for (float y : {dot(haswell,r),dot(icelake,r),vnni(r)}) {
+        const float stock = dot(icelake,r), candidate = vnni(r);
+        if (stock != candidate) throw std::runtime_error("reduction order changed");
+        for (float y : {dot(haswell,r),stock,candidate}) {
             double error = std::abs(ref-y)/(magnitude+1e-12);
             if (!(error < 1e-6)) throw std::runtime_error("dot differs from dequantized reference");
             worst = std::max(worst,error);
