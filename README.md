@@ -32,7 +32,7 @@ Stop other inference workloads before loading. The model runs from the existing 
 | `--cpu-share F` | Fraction of eligible misses sent to CPU once the cache fills, 0–1. |
 | `--demand` | Skip eager mmap prefetch. Recommended for one-shot runs on the 16 GB host. |
 | `--merge-effort` | Tokenize the rendered effort with its preceding space for Magnitude comparisons. |
-| `--mtp --depth 2` | Experimental built-in head and target verification. |
+| `--mtp --depth 2` | Experimental built-in head and target verification. The tested ISTA snapshot predates the Dec 7 MTP fix. |
 | `--dflash2 FILE --depth 3` | Requires a [prepared draft GGUF](docs/experiments.md) and a smaller expert cache. |
 | `--effort high` | Native template; also `xhigh`, `low`, `off`. `--render` prints rendered text and IDs. `--raw` accepts an already formatted prompt. |
 | `--tokens 32 --ctx 2048 --threads 6 --seed 42` | Defaults. Temperature 1, top-k 20, top-p 0.95, no other penalties. `--greedy` disables sampling. |
@@ -54,7 +54,8 @@ result/bin/qwen --gpu --demand --merge-effort --gpu-expert-layers 10 \
 
 ## Evidence
 
-- [Startup, matched comparisons and speculation](docs/experiments.md)
-- [Benchmarks and next experiments](docs/benchmarks.md)
+- [Optimization decisions and roadmap](docs/roadmap.md)
+- [Startup, matched requests, speculation and long answers](docs/experiments.md)
+- [Hardware, placement and CPU benchmarks](docs/benchmarks.md)
 - [Architecture, source review and model constraints](docs/research.md)
 - [Magnitude streaming client and protocol](docs/chat.md)

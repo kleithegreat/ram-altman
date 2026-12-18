@@ -10,7 +10,7 @@ Local ISTA `97be0ad8caca2bdc547333da095d8551bc8019c2` IQ3_XXS with Q8_0 PLE. `be
 
 Runner: pinned llama.cpp 1.1.1, 6 threads, 2,048 context unless noted, F16 KV, 256 batch/ubatch, fresh process per sample, no prefix reuse or drafter. Decode rate is `(emitted tokens - 1) / elapsed between first and last sample`. TTFT starts **after** model/context initialization. `/proc/self/io` read_bytes counts storage reads attributed to the process, including readahead. It is neither logical expert traffic nor a GPU counter. Peak RSS includes mmap pages and can exceed private resident bytes.
 
-**Longest run:** [4,096 generated tokens](../results/extended.json), 8,192 context, **79.01 tok/s**, p95 gap 16.7 ms. One run; the output reached the length limit after closing the thinking block, with no correctness score. It took 12.17 s to initialize and 2.86 s to first token after initialization, or 66.86 s total through generation. First 512 gaps averaged 56.5 tok/s and subsequent windows 80.9–86.3. GGML logged 92.5% nonstatic cache hits, 74,135 MiB uploaded and the process read 3.34 GB during decode. The 43-token prompt does not test long-prompt prefill or large-context memory pressure.
+**First 4K run:** [4,096 generated tokens](../results/extended.json), 8,192 context, **79.01 tok/s**, p95 gap 16.7 ms. One run; the output reached the length limit after closing the thinking block, with no correctness score. It took 12.17 s to initialize and 2.86 s to first token after initialization, or 66.86 s total through generation. First 512 gaps averaged 56.5 tok/s and subsequent windows 80.9–86.3. GGML logged 92.5% nonstatic cache hits, 74,135 MiB uploaded and the process read 3.34 GB during decode. The 43-token prompt does not test long-prompt prefill or large-context memory pressure.
 
 ```sh
 result/bin/qwen --gpu --gpu-expert-layers 10 --cache-mib 2700 --ctx 8192 \
@@ -43,7 +43,7 @@ Earlier [128-token trials](../results/exploratory.jsonl) overlapped CUDA compila
 
 [Magnitude 0.3.37 data](../results/magnitude.jsonl) came from `tools/chat_bench.py` with the same input bytes and requested sampling, two 128-token runs then one 512-token run. The service reported **42 prompt tokens vs 43**, context **393,216** vs 2,048 and zero cached prompt tokens. DFlash2 was installed at `6205f4e2`. Reported server decode was 15.56, 24.03 and 34.27 tok/s, with 28/64, 60/126 and 374/822 draft tokens accepted. The last run's generation log recorded 135 neural rounds and two plain rounds. Server TTFT on that run was 767 ms. The first request overlapped model loading; the host logged pinned-memory pressure and was also compiling CUDA. These data **do not establish a winner**. The user's 47–63 tok/s long generations were different workloads again.
 
-Next comparison: match prompt IDs (inspect `--render`, including line endings and template boundaries), memory budgets, available physical memory and context; benchmark plain versus plain and separately production defaults. Repeat across prompts and swap run order. Use [the SSE guide](chat.md) for the baseline. Keep a control for changes in logits and stop handling.
+The [resident comparison](experiments.md#4-resident-requests) matches input counts and context with both plain and auto draft settings. Magnitude prompt IDs remain unverified. See [the SSE guide](chat.md) for client measurements.
 
 ## CPU kernel
 
@@ -107,9 +107,4 @@ The final FFN only runs where logits are requested; the simulation begins at the
 
 [Simulation](../results/replay.jsonl), 80 scored positions: at 5,500 MiB, LRU hit 91.34% by byte and the oracle 91.57%. An online previous-layer co-occurrence predictor proposed up to two nonresident experts per layer, scored before updating. It covered only 0.51% of miss bytes, wasting 4.32 MB per position. It never changed routing or filled the simulated cache, so pollution, timeliness and predictor costs are unmeasured. Do not deploy this predictor on this evidence. Repeat on long, diverse traces and real verification batches before extrapolating.
 
-## Next experiments, in order
-
-1. Reproduce the 4K run on math, code and prose, alternating engines after initialization and fixing prompt IDs and context. Score completed answers separately. Collect CPU/GPU/I/O counters and a fresh prompt after warm-up, instead of replaying identical routes.
-2. Profile first touch. The [pinned loader](https://github.com/ggml-org/llama.cpp/blob/v1.1.1/src/llama-mmap.cpp) uses `MAP_POPULATE` for files without lazy ranges. Compare selective expert prefetch against full population, with identical placement. Keep it only if load plus first response improves without moving stalls to p99 decode.
-3. Try the upstream revision in [research](research.md) alongside the pin. Compare fixed-prefix logits, rendered IDs and routes before enabling MTP or DFlash2. Evaluate draft depth by committed tokens per wall second and bytes per accepted token.
-4. For Nano, validate the actual GPU allocation and reference expert math before any whole-model download. Replay disk misses at 16/32 GiB host budgets, reserving room for the OS, state and staging.
+See the [roadmap](roadmap.md) for current priorities.

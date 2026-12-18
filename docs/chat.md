@@ -1,5 +1,7 @@
 # Local streaming chat and benchmarks
 
+For controlled 8K comparisons, use the [isolated Magnitude harness](experiments.md#2-prompt-control). It runs the installed Docker distribution with a temporary bearer key because it binds all interfaces.
+
 `tools/chat_bench.py` uses Python 3.10+ and the standard library. Run it from the
 repository root. To inspect the request **offline**:
 

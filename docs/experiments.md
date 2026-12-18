@@ -23,6 +23,8 @@ The input and all four output ID hashes matched. Some reads moved into prefill a
 
 ## 2. Prompt control
 
+`bench/paired.py` passes `--merge-effort` for both rendering and generation in these experiments.
+
 The template splits the effort variable into a separate part. Tokenizing each part separately encodes ` high` as `[220,11553]`. Magnitude [encodes the rendered string](https://github.com/magnitudedev/magnitude/blob/fec4024a5d158c6f66be1c96cf9d698fe7568926/inference/engine/chat/src/preparation.rs#L120). `--merge-effort` checks the exact single-turn Qwen4 template and encodes the system prefix together, producing `[1496]` and 42 total tokens on `bench/proof.txt`. The user message, including its final LF, is still tokenized with special-token parsing disabled. This matches tokenizing the entire rendered string for this public prompt. The default retains the original 43-token control.
 
 ```sh
@@ -151,6 +153,4 @@ done
 
 `process_ubatch_le8` in the results counts GGML cache activity across all calls with at most eight rows in the process. The long prompts here are 42 and 64 tokens in a single prefill batch, so those counts cover decoding. With a shorter prompt or a small final prefill chunk, they can also include prompt work. The harness omits them on warm runs because GGML aggregates the priming request too.
 
-## Next decision
-
-Before making speculation the default, repeat with several seeds and unfamiliar math, code and prose tasks. Alternate engines, score completed answers, and measure wall time and p95 gaps as well as decode rate. Test DFlash2 depths 1, 3 and 5 at fixed placement, then compare the best against a plain run that spends the unused draft VRAM on experts. Track uploaded bytes per committed token. A larger draft that verifies more experts but rarely matches the extra positions can lose even with higher acceptance per round.
+See the [roadmap](roadmap.md) for the next comparisons and decision criteria.

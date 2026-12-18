@@ -12,7 +12,7 @@
 | Item | Pin | Role |
 |---|---|---|
 | llama.cpp | nixpkgs v1.1.1 / GGML 1.2.0 | Current build and reference |
-| llama.cpp | `858a5fe` | Candidate for DFlash2 and Nano |
+| llama.cpp | `858a5fe` | Candidate for native DFlash2 taps and Nano; the pin uses a [backport](experiments.md#3-native-mtp-and-dflash2) |
 | ISTA GGUF | [`97be0ad8`](https://huggingface.co/api/models/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/tree/97be0ad8caca2bdc547333da095d8551bc8019c2?recursive=true): shard 1 15,537,914,144 B; Q8_0 PLE 21,760,487,616 B | User baseline |
 | ISTA card | [`38e9fe26`](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/README.md) | Five-task evaluation; MTP patch |
 | BF16 PLE | 40,960,917,696 B | Quality reference |
