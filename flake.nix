@@ -12,7 +12,7 @@
         "-I${cuda.cuda_nvml_dev.include}/include" "-I${cuda.libcublas.include}/include"
         "-L${cuda.cuda_cudart}/lib"
       ];
-      backend = pkgs.stdenv.mkDerivation {
+      compiledBackend = pkgs.stdenv.mkDerivation {
         name = "ggml-cuda-sm86-${llama.version}";
         src = ./cuda;
         nativeBuildInputs = [ pkgs.cmake pkgs.ninja cuda.cuda_nvcc ];
@@ -30,6 +30,14 @@
         buildPhase = "cmake --build . --parallel 4 --target ggml-cuda";
         installPhase = "cmake --install . --component plugin";
       };
+      # Replace the sandbox's link-only driver stub with the running NixOS driver.
+      backend = pkgs.runCommand "ram-sm86" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
+        mkdir -p $out/lib
+        plugin=$out/lib/ggml-cuda.so
+        install -m755 ${compiledBackend}/lib/ggml-cuda.so "$plugin"
+        rpath=$(patchelf --print-rpath "$plugin" | tr : '\n' | grep -v '/stubs$' | paste -sd:)
+        patchelf --set-rpath "/run/opengl-driver/lib:$rpath" "$plugin"
+      '';
       hardware = pkgs.runCommandCC "ram-hardware" {
         nativeBuildInputs = [ cuda.cuda_nvcc pkgs.makeWrapper ];
         NVCC_PREPEND_FLAGS = cudaFlags;
