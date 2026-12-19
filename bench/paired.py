@@ -62,8 +62,11 @@ def main():
     for index, label in enumerate(args.plans):
         flags = []
         plan, _, staging = label.partition("@")
+        cache = args.plain_cache if plan == "plain" and args.plain_cache is not None else args.cache
         env = {k: v for k, v in os.environ.items() if k != "RAM_STAGING_MIB"}
-        if staging:
+        if "@" in label:
+            if not staging.isdecimal() or not int(staging) or cache <= 0:
+                p.error("staging requires a positive MiB count and an expert cache")
             env["RAM_STAGING_MIB"] = str(int(staging))
         kind, _, depth = plan.partition(":")
         if plan == "demand":
@@ -83,7 +86,6 @@ def main():
                 flags.append(str(args.dflash2))
         elif plan != "plain":
             p.error(f"unknown plan: {plan}")
-        cache = args.plain_cache if plan == "plain" and args.plain_cache is not None else args.cache
         flags += ["--cache-mib", str(cache)]
         path = args.out / f"{index}.json"
         if args.force:

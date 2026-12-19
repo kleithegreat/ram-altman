@@ -125,7 +125,9 @@ This includes both copy directions and non-expert buffers. API tracing is intrus
 
 ## Pinned staging
 
-The runner links a patched copy of the pinned cache source and exports only `llama_moe_cache::impl::copy`, which libllama reaches through its PLT. With `RAM_STAGING_MIB=N`, [`src/staging.cpp`](../src/staging.cpp) copies each expert and scale upload into one N MiB `CUDA_Host` buffer, then issues the same `ggml_backend_tensor_set_async` from that buffer. The ring is reset just before the cache's ids readback, whose synchronize waits for earlier uploads. A full ring waits on the backend (`wraps`). Without the variable, uploads stay direct and pageable. The `staging` object in `--stats` reports uploaded bytes, copy calls, wraps and host memcpy time for the whole process and for decode. `bench/paired.py` accepts `plan@N`.
+The runner links a patched copy of the pinned cache source and interposes `llama_moe_cache::impl::copy` via libllama's PLT. With `RAM_STAGING_MIB=N`, [`src/staging.cpp`](../src/staging.cpp) copies each cache expert and scale upload into one N MiB `CUDA_Host` buffer, then issues `ggml_backend_tensor_set_async` from that buffer. The ring is reset just before the cache's ids readback, whose synchronize waits for earlier uploads. A full ring waits on the backend (`wraps`). Without the variable, uploads stay direct and pageable. The `staging` object in `--stats` reports allocated MiB, uploaded bytes, copy calls, wraps and host memcpy time for the whole process and for decode. `bench/paired.py` accepts `plan@N`.
+
+**Audit correction:** The original runs below recorded the requested buffer type. GGML can fall back to pageable CPU memory on a failed or disabled pinned allocation. With `GGML_CUDA_NO_PINNED=1` the old runner still printed `64 MiB pinned via CUDA_Host`. The runner now checks the returned buffer type and fails on fallback; without any cache uploads it reports zero allocated MiB. Historical traces are consistent with pinning but cannot certify it.
 
 All runs below are cache-only (zero static routed layers), plain 5,856 MiB or DFlash2 depth 3 at 4,806 MiB, 8K context, the sampling above, one process at a time. Within each plan, every run produced the same output IDs, uploaded the same bytes and made the same number of copy calls. Plain code and letter IDs match `place-0` and `letter`. 64 MiB never wrapped during decode. Peak RSS rose by about 60 MiB. One discarded plain code process warmed the OS cache before the code sweeps; other caches were not controlled.
 
@@ -144,7 +146,7 @@ python3 bench/paired.py build/stage-sql --prompt bench/sql.txt --seed 223 --toke
   --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand --save-text plain@64 plain plain plain@64
 ```
 
-Committed tok/s for each process in run order, with decode storage reads in GB in parentheses. The [math](../bench/math.txt) and [SQL](../bench/sql.txt) prompts were new to this host, and their first process ran cold. Math reached EOG with the correct 7/22, checked by the complement. Letters reached EOG; SQL and code stopped at the token limit.
+Committed tok/s in order within each path, with decode storage reads in GB in parentheses. [Math](../bench/math.txt) and [SQL](../bench/sql.txt) were new prompts; their first runs had more reads, without deliberate cache eviction. Math reached EOG with the correct 7/22, checked by the complement. Letters reached EOG; SQL and code stopped at the token limit.
 
 | Workload | Plan | Direct | Staged 64 MiB | Host memcpy s, staged |
 |---|---|---|---|---:|
@@ -152,12 +154,12 @@ Committed tok/s for each process in run order, with decode storage reads in GB i
 | [Code, 768](../results/stage-code-d3.jsonl) | Depth 3 | 94.84 (0.84), 118.27 (0), 118.76 (0) | 104.98 (0.12), 112.05 (0.04), 107.24 (0.06) | 1.58–1.97 |
 | [Letter, EOG](../results/stage-letter.jsonl) | Plain | 93.83 (0.10), 97.01 (0.01) | 84.00 (1.00), 93.38 (0.14) | 1.37–2.45 |
 | [Letter, EOG](../results/stage-letter.jsonl) | Depth 3 | 88.41 (0.75), 91.07 (0.58) | 80.68 (1.07), 92.09 (0.22) | 2.50–3.75 |
-| [Math, EOG](../results/stage-math.jsonl) | Plain | 83.80 (0.57, cold), 93.66 (0) | 82.99 (0.50), 92.05 (0.01) | 1.18–2.17 |
-| [SQL, 1024](../results/stage-sql.jsonl) | Plain | 94.12 (0), 94.41 (0) | 80.44 (0.78, cold), 92.92 (0) | 1.11–2.26 |
+| [Math, EOG](../results/stage-math.jsonl) | Plain | 83.80 (0.57), 93.66 (0) | 82.99 (0.50), 92.05 (0.01) | 1.18–2.17 |
+| [SQL, 1024](../results/stage-sql.jsonl) | Plain | 94.12 (0), 94.41 (0) | 80.44 (0.78), 92.92 (0) | 1.11–2.26 |
 
-Staging did not help. Comparing runs that read at most 0.06 GB during decode, it was always slower: plain by 1–2% on code, math and SQL, code depth 3 by 5–10% (p95 26.2–29.7 ms versus 24.5–24.7 ms). In warm runs the extra memcpy ran at about 13 GB/s, roughly 1 ms per 13 MiB uploaded. Decode reads and major faults moved throughput by more than the upload path did. The cold first process on each new prompt lost about 10 tok/s either way. A warm OS cache also explains why depth 3 here exceeds the earlier 99.94 tok/s `place-0` run, which read 0.61 GB.
+In the low-read subset (at most 0.06 GB **after rounding** to two decimals), staging was slower on plain code, math and SQL by 1–2%. Code depth 3 had zero decode reads direct versus 42.2 and 62.1 MB staged; the staged runs were 5–10% slower (p95 26.2–27.4 ms versus 24.5–24.7 ms). The 29.7 ms p95 belongs to the 118 MB run. No letter pair met this filter. In warm runs the extra memcpy ran at about 13 GB/s. The differences in reads confound the cost of staging. Across **all three** depth-3 code runs per path, mean committed tok/s was 110.62 direct versus 108.09 staged. An initial smoke pair outside the sweep had the opposite ordering (63.85 direct vs 66.53 staged, 3.10 vs 2.95 GB read). These are small samples with uncontrolled page residency.
 
-**Traces.** Same CUPTI build and API tracing as above, 128 code tokens. All runs matched the first 128 IDs of the uninstrumented runs. The staged depth-3 trace in the first pass read 0.49 GB during decode, so the depth-3 pair was repeated. Figures below are from the processes with ≤0.03 GB decode reads ([traces](../results/stage-cupti.jsonl)).
+**Traces.** Same CUPTI build and API tracing as above, 128 code tokens. All runs matched the first 128 IDs of the uninstrumented runs. The staged depth-3 trace in the first pass read 0.49 GB during decode, so the depth-3 pair was repeated. The table uses the plain pair and the last direct/staged depth-3 pair (rows 1, 2, 6 and 7 of the [traces](../results/stage-cupti.jsonl), respectively 32.6, 3.1, 21.8 and 0 MB decode reads). Row 5 was another low-read staged depth-3 trace: 1,679 ms window, 353 ms H2D.
 
 ```sh
 RAM_CUPTI_API=1 python3 bench/paired.py build/stage-cupti --profile --prompt bench/code.txt --tokens 128 \
@@ -175,11 +177,11 @@ RAM_CUPTI_API=1 python3 bench/paired.py build/stage-cupti-d3 --profile --prompt 
 | Depth 3 | Direct | 1,548 | 544 | 567 | – | 303 | 21.03 |
 | Depth 3 | Staged | 1,556 | 509 | 75 | 494 | 345 | 18.46 |
 
-Staging moved about 440–490 ms out of `cudaMemcpyAsync` and spent about the same time in the host memcpy. Most of the call time attributed to pageable copies is the copy from pageable memory itself, not driver overhead that a pinned source avoids. Device H2D time rose by 14–18%, with the same bytes and record count. One possible cause is DMA competing with the next piece's memcpy for host memory bandwidth; this is untested. Kernel/H2D overlap stayed at zero, as expected: the cache uploads while the stream is idle after its ids readback.
+`cudaMemcpyAsync` duration fell by 438–492 ms, close to the measured host memcpy time. This is consistent with moving a host copy out of the driver. Runtime totals include both directions and non-expert transfers and can overlap device work; they do not isolate driver overhead. Device H2D time rose by 14–18%, with the same bytes and record count. One possible cause is DMA competing with the next piece's memcpy for host memory bandwidth; this is untested. Kernel/H2D overlap stayed at zero.
 
 ## Memory-limited host
 
-To simulate a host with less free memory, run each condition inside one user systemd scope with `MemoryMax` and `MemorySwapMax=0`. The limit covers this process tree's anonymous memory, pinned buffers and the page cache it faults in; zram is excluded. Page cache stays charged to the cgroup that first read it, so [`bench/evict.py`](../bench/evict.py) first drops clean, unmapped pages of the model and PLE files with `posix_fadvise(DONTNEED)` (read-only; `fincore` then reported 0 B resident). [`bench/budget.sh`](../bench/budget.sh) discards one warm-up per placement, then runs cache-only (zero static layers, 5,856 MiB) and ten fixed layers (2,700 MiB) in ABBA order. All runs are plain, direct uploads, 8K context and the sampling above. Each limited scope reached its limit (`memory.peak` equals `memory.max`) without OOM kills; the unlimited scope peaked at 13.4 GiB. Every run matched the plain IDs of the earlier code and letter runs; letters reached EOG.
+To simulate a host with less free memory, run each condition inside one user systemd scope with `MemoryMax` and `MemorySwapMax=0`. This constrains memory charged to the process tree, not total physical host RAM. Page cache stays charged to the cgroup that first read it, so [`bench/evict.py`](../bench/evict.py) requests eviction of clean, unmapped pages of the model and PLE files with `posix_fadvise(DONTNEED)` (read-only; `fincore` then reported 0 B resident for the **main shard only**). [`bench/budget.sh`](../bench/budget.sh) discards one warm-up per placement, then runs cache-only (zero static layers, 5,856 MiB) and ten fixed layers (2,700 MiB) in ABBA order. All runs are plain, direct uploads, 8K context and the sampling above. Each limited scope reached its limit (`memory.peak` equals `memory.max`) without OOM kills; the unlimited scope peaked at 13.4 GiB. Every run matched the plain IDs of the earlier code and letter runs; letters reached EOG.
 
 ```sh
 M=$(ls ~/.magnitude/models/hub/models--ISTA-DASLab--Qwen4-35B-A3B-GSQ-RCO-GGUF/snapshots/*/*IQ3_XXS-00001*.gguf)
@@ -205,7 +207,7 @@ Two processes per cell, in run order. Reads are `/proc/self/io` GB: initializati
 | [Letter, EOG](../results/budget-letter.jsonl) | 10 GiB | 0 | 65.47, 65.54 | 27.79, 27.20 | 29.2–29.5 / 63.6–63.7 | 5.09–5.64 / 5.09–5.21 |
 | | | 10 | 74.84, 70.96 | 26.16, 26.84 | 21.6–25.3 / 33.8–43.4 | 5.82–6.48 / 2.65–3.45 |
 
-Without a limit, cache-only led by about 2% in committed throughput and 0.5 s in wall time. At 10 GiB the ten-layer split committed 15–19% more tokens per second and had lower tail gaps; wall time was about equal on 768 code tokens and 0.4–1.6 s shorter on the complete letter. At 8 GiB it led by 29–37% in throughput and 1.3–3.5 s in wall time. The ten-layer split moves reads into initialization (its static suffix is uploaded once) and cut decode reads by 37–55%, so longer answers favor it more under pressure. Single scopes, two processes per cell, unlocked clocks.
+Without a limit, cache-only led by about 2% in committed throughput and 0.5 s in wall time. At 10 GiB the ten-layer split committed 15–19% more tokens per second on code and 8–14% more on the letter, with lower tail gaps. Wall time was about equal on 768 code tokens and 0.4–1.6 s shorter on the complete letter. At 8 GiB it led by 29–37% in code throughput and 1.3–3.5 s in wall time. The ten-layer split moves reads into initialization (its static suffix is uploaded once). Mean decode reads fell by 37% on code at 10 GiB, 55% at 8 GiB and 41% on the letter at 10 GiB. Single scopes, two processes per cell, unlocked clocks.
 
 ## Correctness: 64 coding prefixes
 

@@ -1,6 +1,7 @@
 #include "staging.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -8,31 +9,41 @@
 
 namespace {
 
-const uint64_t capacity = [] {
+[[noreturn]] void fail(const char * msg) {
+    std::fprintf(stderr, "ram_staging: %s\n", msg);
+    std::exit(EXIT_FAILURE);
+}
+
+const uint64_t capacity = []() -> uint64_t {
     const char * value = std::getenv("RAM_STAGING_MIB");
-    return value ? uint64_t(std::strtoull(value, nullptr, 10)) << 20 : 0;
+    if (!value) return 0;
+    const auto end = value + std::strlen(value);
+    uint64_t mib = 0;
+    const auto parsed = std::from_chars(value, end, mib);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || mib > (SIZE_MAX >> 20))
+        fail("invalid RAM_STAGING_MIB");
+    return mib << 20;
 }();
 ggml_backend_t owner = nullptr;
 uint8_t * base = nullptr;
 uint64_t used = 0;
-ram_staging_stats totals{capacity, 0, 0, 0, 0, 0, 0};
-
-[[noreturn]] void fail(const char * msg) {
-    std::fprintf(stderr, "ram_staging: %s\n", msg);
-    std::abort();
-}
+ram_staging_stats totals{};
 
 uint8_t * ring(ggml_backend_t backend) {
     if (owner == backend) return base;
     if (owner) fail("one cache device is supported");
     ggml_backend_dev_t dev = ggml_backend_get_device(backend);
     ggml_backend_buffer_type_t buft = dev ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
-    ggml_backend_buffer_t buf = buft ? ggml_backend_buft_alloc_buffer(buft, capacity) : nullptr;
-    if (!buf || !ggml_backend_buffer_is_host(buf)) fail("no pinned host buffer for the cache device");
+    if (!buft || capacity > ggml_backend_buft_get_max_size(buft)) fail("unsupported staging buffer size or device");
+    ggml_backend_buffer_t buf = ggml_backend_buft_alloc_buffer(buft, capacity);
+    // GGML can silently return an ordinary CPU buffer when cudaMallocHost fails.
+    if (!buf || !ggml_backend_buffer_is_host(buf) || ggml_backend_buffer_get_type(buf) != buft)
+        fail("no pinned host buffer for the cache device");
     owner = backend;
     base = static_cast<uint8_t *>(ggml_backend_buffer_get_base(buf));
+    totals.capacity = capacity;
     std::fprintf(stderr, "ram_staging: %llu MiB pinned via %s\n",
-                 (unsigned long long) (capacity >> 20), ggml_backend_buft_name(buft));
+                 (unsigned long long) (capacity >> 20), ggml_backend_buffer_name(buf));
     return base;
 }
 
