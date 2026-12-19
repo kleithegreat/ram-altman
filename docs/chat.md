@@ -89,10 +89,10 @@ even when `content` is empty; check actual lengths before comparing rates.
 * **Client clock:** `perf_counter_ns()` from just before sending the request on
   a fresh connection through receipt of `[DONE]`. `headers_ms` includes connection
   setup. `first_data_ms` may be progress or just a role. `first_output_ms` is
-  the first nonempty reasoning or content delta; `first_content_ms` is the first
+  the first reasoning, content or tool-call delta; `first_content_ms` is the first
   answer text. `elapsed_ms` includes queueing, loading, prefill and final usage.
 * **Client chunk gaps:** `runs[].client.output_gap_ms` measures successive
-  text-bearing SSE events in milliseconds, timestamped at the blank line before
+  output-bearing SSE events in milliseconds, timestamped at the blank line before
   JSON decoding. A mixed event counts once. `reasoning_gap_ms` and
   `content_gap_ms` use their own event subsets. Empty, role-only, progress,
   usage and finish-only events don't create gaps. Whitespace counts. The trace

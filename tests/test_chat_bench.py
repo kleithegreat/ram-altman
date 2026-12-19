@@ -25,6 +25,21 @@ def stream(*events):
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_interleaved_tool_stream_without_visible_text(self):
+        body = stream(
+            chunk({"tool_calls": [{"index": 0, "id": "a", "function": {"name": "read", "arguments": '{"p":'}},
+                                  {"index": 1, "id": "b", "function": {"name": "list"}}]}),
+            chunk({"tool_calls": [{"index": 1, "function": {"arguments": "{}"}}]}),
+            chunk({"tool_calls": [{"index": 0, "function": {"name": "_file", "arguments": '"x"}'}}]}),
+            {"choices": [{"finish_reason": "tool_calls", "delta": {}}]})
+        result = bench.read_stream(io.BytesIO(body), iter([2, 4, 6, 8, 9]).__next__)
+        a, b = result["tool_calls"]
+        self.assertEqual((a["id"], b["id"]), ("a", "b"))
+        self.assertEqual(a["function"], {"name": "read_file", "arguments": '{"p":"x"}'})
+        self.assertEqual(b["function"], {"name": "list", "arguments": "{}"})
+        self.assertEqual(result["client"]["first_output_ms"], 2)
+        self.assertIsNone(result["client"]["first_content_ms"])
+
     def test_reasoning_content_and_metadata_have_distinct_clocks(self):
         usage = {"prompt_tokens": 50, "completion_tokens": 17,
                  "completion_tokens_details": {"reasoning_tokens": 11}}

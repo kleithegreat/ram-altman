@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Run one local coding conversation on a fresh single-slot server. See docs/agent.md."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from bench.serve_memory import delta, snapshot
+from tools import chat_bench
+
+SOURCE = "tools/chat_bench.py"
+TOOL = {"type": "function", "function": {
+    "name": "read_file", "description": "Read a repository file as UTF-8 text.",
+    "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def free_mib():
+    return int(subprocess.check_output(["nvidia-smi", "-i", "0", "--query-gpu=memory.free",
+                                        "--format=csv,noheader,nounits"]))
+
+
+def request(args, pid, label, messages):
+    payload = dict(model="qwen4", messages=messages, stream=True, stream_options={"include_usage": True},
+                   tools=[TOOL], seed=args.seed, max_tokens=1024, reasoning_effort="high",
+                   temperature=1.0, top_p=.95, top_k=20, min_p=0.0)
+    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    before = snapshot(pid)
+    run = chat_bench.fetch(args, data, {"Content-Type": "application/json", "Accept": "text/event-stream"})
+    after = snapshot(pid)
+    raw = dict(request=payload, response=run, before=before, after=after, free_mib=free_mib())
+    (args.out / f"{label}.json").write_text(json.dumps(raw))
+    t, u, c = run["server_timings"], run["usage"], run["client"]
+    if (t["predicted_n"] != u["completion_tokens"] or t["prompt_n"] + t["cache_n"] != u["prompt_tokens"]
+            or t["cache_n"] != u["prompt_tokens_details"]["cached_tokens"]):
+        raise ValueError(f"{label}: inconsistent usage and timings")
+    msg = dict(role="assistant", content=run["content"], reasoning_content=run["reasoning"])
+    if run["tool_calls"]:
+        msg["tool_calls"] = run["tool_calls"]
+    summary = dict(turn=label, request_sha256=digest(data), finish=run["finish_reason"],
+                   reasoning_chars=len(run["reasoning"]), content_chars=len(run["content"]),
+                   text_sha256=digest(json.dumps([run["reasoning"], run["content"]]).encode()),
+                   timings=t, first_output_ms=c["first_output_ms"], first_content_ms=c["first_content_ms"],
+                   elapsed_ms=c["elapsed_ms"], gaps_ms=c["output_gap_ms"], free_mib=raw["free_mib"],
+                   **delta(before, after), **{k: v for k, v in after.items() if k.endswith("_kib")})
+    with (args.out / "turns.jsonl").open("a") as f:
+        print(json.dumps(summary, separators=(",", ":")), file=f)
+    print(f"{label}: cached={t['cache_n']} evaluated={t['prompt_n']} generated={t['predicted_n']} "
+          f"first={c['first_output_ms']:.0f}ms elapsed={c['elapsed_ms']:.0f}ms "
+          f"reads={summary['read_bytes']/2**20:.1f}MiB finish={run['finish_reason']}", flush=True)
+    return msg, run["finish_reason"]
+
+
+def conversation(args, pid, source):
+    history = [dict(role="user", content=f"Use read_file to inspect {SOURCE}. What is the default "
+                    "for --max-tokens? Reply with only the integer. Keep the file for follow-up questions.")]
+    assistant, finish = request(args, pid, "lookup", history)
+    calls = assistant.get("tool_calls", [])
+    if finish != "tool_calls" or len(calls) != 1:
+        raise ValueError("expected a single tool request")
+    fn = calls[0]["function"]
+    if fn["name"] != "read_file" or json.loads(fn["arguments"]) != {"path": SOURCE}:
+        raise ValueError("unexpected tool or file")
+    history += [assistant, dict(role="tool", tool_call_id=calls[0]["id"], content=source)]
+    answer, finish = request(args, pid, "file", history)
+    if finish != "stop" or "tool_calls" in answer or answer["content"].strip() != "2048":
+        raise ValueError("incorrect max-tokens or incomplete reply")
+    history.append(answer)
+    for label, option, expected in [("append", "--timeout", "600"), ("edit", "--warmup", "0"),
+                                    ("repeat", "--warmup", "0")]:
+        question = dict(role="user", content=f"From the same file, what is the default for {option}? "
+                        "Do not call a tool again. Reply with only the integer.")
+        answer, finish = request(args, pid, label, history + [question])
+        if finish != "stop" or "tool_calls" in answer or answer["content"].strip() != expected:
+            raise ValueError(f"{label}: incorrect default or incomplete reply")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--port", type=int, default=18081)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--server", default="build/server/bin/ram-server")
+    p.add_argument("out", type=Path)
+    p.add_argument("options", nargs=argparse.REMAINDER)
+    args = p.parse_args()
+    args.chat, args.timeout = False, 900
+    root = f"http://127.0.0.1:{args.port}"
+    args.base_url = root + "/v1"
+    source = Path(SOURCE).read_text()
+    args.out.mkdir(parents=True, exist_ok=False)
+    cmd = [args.server, *args.options, "--port", str(args.port)]
+    started = time.perf_counter()
+    with (args.out / "server.log").open("w") as log:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        ready = threading.Event()
+        listening = False
+
+        def drain():
+            nonlocal listening
+            try:
+                for line in proc.stdout:
+                    log.write(line)
+                    if line.rstrip().endswith("listening on " + root):
+                        listening = True
+                        ready.set()
+            finally:
+                ready.set()
+
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        try:
+            if not ready.wait(120) or not listening or proc.poll() is not None:
+                raise RuntimeError(f"server failed to start; see {args.out}/server.log")
+            with urllib.request.urlopen(root + "/props", timeout=10) as f:
+                props = json.load(f)
+            settings = props["default_generation_settings"]
+            if (props["total_slots"] != 1 or "IQ3_XXS" not in props["model_path"]
+                    or settings["params"]["speculative.types"] != "none"):
+                raise ValueError("expected one plain IQ3_XXS slot")
+            meta = dict(ready_s=time.perf_counter()-started, command=cmd, source_sha256=digest(source.encode()),
+                        props=props, seed=args.seed, initial=snapshot(proc.pid), free_mib=free_mib())
+            (args.out / "meta.json").write_text(json.dumps(meta))
+            conversation(args, proc.pid, source)
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(20)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            reader.join()
+            proc.stdout.close()
+        if proc.returncode:
+            raise RuntimeError(f"server exited with {proc.returncode}")
+    if (args.out / "server.log").read_text().count("truncated = 0") != 5:
+        raise RuntimeError("expected five untruncated requests")
+
+
+if __name__ == "__main__":
+    main()

@@ -65,6 +65,7 @@ def delta_text(delta, key):
 
 def read_stream(lines, elapsed_ms, emit=None):
     content, reasoning, trace = [], [], []
+    calls = {}
     response = {}
     usage = timings = first_data = finish = None
     for raw in sse_events(lines):
@@ -108,6 +109,18 @@ def read_stream(lines, elapsed_ms, emit=None):
         delta = choice.get("delta") or {}
         if not isinstance(delta, dict):
             raise ValueError("invalid SSE delta")
+        for fragment in delta.get("tool_calls") or []:
+            index = fragment["index"]
+            if type(index) is not int or index < 0:
+                raise ValueError("invalid streamed tool index")
+            call = calls.setdefault(index, {"id": "", "type": "function",
+                                            "function": {"name": "", "arguments": ""}})
+            if fragment.get("type", "function") != "function":
+                raise ValueError("unsupported streamed tool type")
+            call["id"] += delta_text(fragment, "id")
+            for key in ("name", "arguments"):
+                call["function"][key] += delta_text(fragment.get("function") or {}, key)
+            sample["tool_delta"] = True
         thought = delta_text(delta, "reasoning_content") or delta_text(delta, "reasoning")
         text = delta_text(delta, "content")
         if thought:
@@ -119,9 +132,12 @@ def read_stream(lines, elapsed_ms, emit=None):
             if emit:
                 emit(text)
 
-    output = [s["at_ms"] for s in trace if "content_chars" in s or "reasoning_chars" in s]
+    output = [s["at_ms"] for s in trace if "content_chars" in s or "reasoning_chars" in s or "tool_delta" in s]
     if not output:
-        raise ValueError("stream contained no reasoning or content deltas")
+        raise ValueError("stream contained no output deltas")
+    if calls and (sorted(calls) != list(range(len(calls))) or
+                  any(not c["id"] or not c["function"]["name"] for c in calls.values())):
+        raise ValueError("incomplete streamed tool calls")
     client = {"first_data_ms": first_data, "elapsed_ms": at, "last_output_ms": output[-1]}
     for name, times in (
         ("output", output),
@@ -139,6 +155,7 @@ def read_stream(lines, elapsed_ms, emit=None):
         "response": response, "finish_reason": finish, "usage": usage,
         "server_timings": timings, "client": client, "trace": trace,
         "content": "".join(content), "reasoning": "".join(reasoning),
+        "tool_calls": [calls[i] for i in sorted(calls)],
     }
 
 
