@@ -32,8 +32,7 @@ def check(ok, message):
 
 
 def has_number(text, n):
-    # Whole-number match so "17" does not pass for "170"; "-3" still matches 3.
-    return re.search(rf"(?<!\d){n}(?!\d)", text) is not None
+    return re.search(rf"(?<![\d-]){n}(?!\d)", text.replace("−", "-")) is not None
 
 
 def open_request(a, method, path, body=None, timeout=None):
@@ -91,6 +90,7 @@ def check_chat_stream(a):
     text = "".join(content)
     check(done, "stream ended without [DONE]")
     check(finish == "stop", f"unexpected finish reason: {finish}")
+    check(reasoning_chars > 0, "no reasoning_content in the stream")
     check(text.strip(), f"empty content (reasoning_content {reasoning_chars} chars)")
     check(has_number(text, 17), f"content lacks 17: {text[:120]!r}")
     return f"content {len(text)} chars, reasoning_content {reasoning_chars} chars"
@@ -125,7 +125,9 @@ def check_tools(a):
     messages = ask("What is the weather in Oslo right now? Use the get_weather tool.")
     body = {"model": a.model, "messages": messages, "tools": [WEATHER_TOOL], "tool_choice": "auto",
             "seed": a.seed, "max_tokens": a.max_tokens}
-    msg = call(a, "POST", "/v1/chat/completions", body)["choices"][0]["message"]
+    choice = call(a, "POST", "/v1/chat/completions", body)["choices"][0]
+    check(choice["finish_reason"] == "tool_calls", "expected tool_calls finish reason")
+    msg = choice["message"]
     calls = msg.get("tool_calls") or []
     check(len(calls) == 1 and calls[0].get("id"), "expected one identified tool call")
     fn = calls[0]["function"]
@@ -139,10 +141,13 @@ def check_tools(a):
     result = {"role": "tool", "tool_call_id": calls[0].get("id", ""),
               "content": json.dumps(get_weather(args["city"]))}
     body["messages"] = messages + [assistant, result]
-    final = call(a, "POST", "/v1/chat/completions", body)["choices"][0]["message"]
-    text = final.get("content") or ""
-    check(has_number(text.replace("−", "-"), -3), f"final answer lacks -3: {text[:120]!r}")
-    return f"called get_weather({args['city']!r}), final {len(text)} chars"
+    reply = call(a, "POST", "/v1/chat/completions", body)
+    final = reply["choices"][0]
+    check(final["finish_reason"] == "stop", "tool reply did not finish")
+    text = final["message"].get("content") or ""
+    check(has_number(text, -3), f"final answer lacks -3: {text[:120]!r}")
+    cached = reply.get("usage", {}).get("prompt_tokens_details", {}).get("cached_tokens")
+    return f"called get_weather({args['city']!r}), final {len(text)} chars, cached_tokens {cached}"
 
 
 CHECKS = [
