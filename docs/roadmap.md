@@ -39,7 +39,7 @@ Report first visible content separately from reasoning, p95/p99 stream gaps (p95
 
 ## Resume here
 
-The [multi-file workload](agent.md#repository-results) now covers 50K prefill, tool returns, retries and edits. Keep `--agent` opt-in. Next isolate the 33-position follow-up: measure checkpoint restore, model evaluation and storage separately around the 32-token expert-cache boundary. Test a longer code change with executable checks and preserved reasoning across several prompts and seeds. Compare sustained generation and older rewinds before changing defaults. Keep lifecycle and routing outside inference.
+The [50K code and routing tests](agent.md#short-turns-and-sustained-code) split the 33-position follow-up into 2 + 27 + 4. Earlier CUDA offload helped the middle batch; sustained coding decode stayed near 68 committed tok/s with automatic placement. Keep the thresholds experimental. Next sweep actual batch widths around 8, 16 and 32 on more histories, including older rewinds. Measure time to a passing change after returning failed tests to the model, preserving reasoning and checking raw tool format. Then repeat on larger real histories with the long profile. Keep lifecycle and routing outside inference.
 
 On the measurement host use the [agent report check](agent.md#reproduce-and-check), `python3 bench/audit_server.py` for [HTTP evidence](serving.md#hardware-results) and `python3 bench/audit.py` for [runner controls](tuning.md#checking-the-original-run-records).
 

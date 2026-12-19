@@ -103,6 +103,77 @@ python3 bench/agent_report.py --detailed --token-root http://127.0.0.1:18080 \
 diff -u results/repo-agent.jsonl build/repo-report.jsonl
 ```
 
+## Short turns and sustained code
+
+**Two different thresholds matter.** `GGML_OP_OFFLOAD_MIN_BATCH` is the minimum batch size for the CUDA scheduler to prefer offloading eligible operations on host weights. `RAM_CACHE_MAX_BATCH` limits the server's expert slot-map lookups to batches of at most that many positions (1–32). The group must also have enough slots. Above the lookup cutoff the bulk path can still copy resident experts without admitting new ones. Both settings default to 32.
+
+On this 50K history, using **16 / 8** respectively shortened the 33-position follow-up to 336 ms from 470 ms with automatic placement. The coding turn ran at **67.6 committed tokens/s** either way. Keep the pair experimental: shorter histories varied considerably, and a low cache cutoff alone made latency worse.
+
+```sh
+GGML_OP_OFFLOAD_MIN_BATCH=16 RAM_CACHE_MAX_BATCH=8 nix run .#server -- --agent
+```
+
+### What the server did
+
+Two diagnostic runs used `--agent --n-cpu-moe 34 --moe-cache-mib 1664 -lv 5` with `LLAMA_MOE_CACHE_TRACE` pointing to a fresh file under `build/`. The verbose log can include whole requests; keep it local. These traces are separate from the timings below.
+
+* The follow-up appended to a live slot without restoring a checkpoint. Its cached-position log advanced **50,463 → 50,465 → 50,492 → 50,496**, so 33 positions ran as **2 + 27 + 4**. Three checkpoint saves took about 48 ms combined (`main/do_checkpoint` to `created context checkpoint`). The middle batch occupied 271 ms from `srv decode` to `done yielding to queue`, including scheduling and transfers. These are host log intervals, not kernel timings.
+* At 32 / 32 the middle batch logged 19 slot lookups across 34 host layers. At 32 / 8 there were none and its interval rose to 398 ms. To verify, read the `MCT1` header per pinned `src/llama-moe-cache.cpp::write_trace_header`, then count records where `n_ids / n_used == 27`. The full traces had 1,413 and 1,394 records respectively, matching shutdown `layers`. The edit instead restored position 50,465 and split into 34 + 4. A request's `prompt_n` alone cannot identify the transfer path.
+
+### Hardware results
+
+[16 routing sessions](../results/agent-routing.jsonl) and [17 coding sessions](../results/agent-code.jsonl), 19 December 2026. Same i5-11400, RTX 3080 10 GB, 16 GB RAM, IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2`, Q8_0 PLE `537fac73…`, embedded Jinja `32f281fe…`, `b12977-1579b02`. One fresh process per session, one persistent slot, `--agent` (65,536 F16, batch/ubatch 1,024, eight checkpoints, minimum step zero), high effort, plain decoding, temperature 1, top-k 20, top-p .95, min-p 0. Demand paging, adaptive readahead, direct uploads, uncontrolled Linux page cache. All 199 timed requests stopped naturally without truncation. Exact answers passed on the retrieval turns. Code quality is scored separately below.
+
+The first eight routing sessions used seed 42, six static layers and 1,664 MiB of expert cache. Each offload threshold ran lookup cutoffs 32/8/8/32 in order. The first four predate logging the offload threshold (`null` = upstream 32 here). The six request and response-text hashes matched across all eight sessions. Means for the follow-up:
+
+| CUDA minimum / cache maximum | Prompt evaluation ms | First output ms | Process reads MB |
+|---|---:|---:|---:|
+| 32 / 32 | 391 | 435 | 3.87 |
+| 32 / 8 | 505 | 547 | 3.98 |
+| 16 / 32 | 327 | 376 | 3.30 |
+| 16 / 8 | 307 | 349 | 3.82 |
+
+For `--repo-code` the harness continues the rewound branch with a request for a Python benchmark summarizer. It retains the actual preceding answers and reasoning, evaluates 275 positions after reusing 50,464–50,489, and allows 8,192 generated tokens instead of the retrieval cap of 1,024. The first nine coding sessions used the same fixed placement, three configurations per seed. All seven request hashes, response hashes (reasoning plus answer) and counts matched **within each seed** across fixed and automatic placement. This is not a token-ID or logit comparison.
+
+| Fixed placement, seeds 42/43/44 | Mean follow-up first output ms | Pooled coding tok/s | Mean coding request s |
+|---|---:|---:|---:|
+| 32 / 32 | 443 | 65.03 | 20.50 |
+| 16 / 32 | 359 | 65.20 | 20.45 |
+| 16 / 8 | 339 | 65.01 | 20.51 |
+
+The remaining eight coding sessions used automatic placement (six static layers, 1,935 MiB cache). Each comparison used seeds 42 and 43 once per configuration. `auto-route` tested 32/32, 16/32, 16/32, 32/32. `auto-both` tested 16/8, 32/32, 32/32, 16/8. With just the offload change, first output improved from 436 to 355 ms, but total request time after the initial turn averaged 21.11 s in both arms. With both changes, it improved from 470 to 336 ms and post-import requests totaled 21.10 versus 20.96 s. Other turns can move in the opposite direction: rewind averaged 795 versus 835 ms in that comparison.
+
+The last eight routing sessions (`brief-*`) repeated those orders with a fixed [single-file lookup](#placement-comparison), seed 42 and automatic placement. Mean append latency went from 443 to 499 ms for the offload change alone and 673 to 489 ms in the combined comparison. A single 939 ms reference observation strongly affects the latter result. Append reads spanned 2–42 MiB. The small samples don't support a general default change.
+
+### Functional checks
+
+Across 17 coding turns, three distinct solutions generated 1,031–1,480 tokens each including reasoning. Pool committed decode as `1000 * sum(predicted_n - 1) / sum(predicted_ms)` over coding turns only. First **visible content** took 1.87–2.68 s; client p95 output-event gaps were 27–29 ms. These gaps are not token counts.
+
+The [checker](../bench/check_turns.py) strips one enclosing Python fence if present and scores the extracted function against [seven cases](../bench/turn_cases.py). The first six cover empty and warmup-only inputs, singletons, pooled rates, null versus zero, and interleaved groups. All three solutions passed those. After inspecting seed 42 we added a valid empty-string session key; **seeds 42 and 44 rejected it**. Seed 43 passed all seven. Seeds 42 and 43 used Markdown fences against instructions. No seed met both the raw format and all seven functional checks. Repeated runs of one solution are not independent quality samples.
+
+### Reproducing the routing and code runs
+
+```sh
+GGML_OP_OFFLOAD_MIN_BATCH=16 RAM_CACHE_MAX_BATCH=8 \
+  python3 bench/serve_agent.py --repo-code --seed 43 build/new-code --agent
+python3 bench/agent_report.py --detailed build/new-code
+nix develop -c python3 bench/check_turns.py build/new-code
+```
+
+Only the last command executes generated code. It uses Bubblewrap with isolated namespaces, a read-only Nix Python runtime closure, cleared environment, resource limits and a timeout. The host compares returned values against the expected dictionaries. `cases` records each outcome; inspect it and `fenced` even when the checker exits successfully. A sandbox failure aborts the report.
+
+For fixed placement append `--n-cpu-moe 34 --moe-cache-mib 1664`. Substitute `--repo` for the six-turn comparison, or `--lookup build/agent-abba-0/lookup.json` for the short control. Rebuild the published rows from original local artifacts in Bash:
+
+```bash
+python3 bench/agent_report.py --detailed build/cut-{32a,8a,8b,32b} \
+  build/gpu-{16a,16low,16lowb,16b} build/brief-{route,both}-{0..3} > build/routing.jsonl
+diff -u results/agent-routing.jsonl build/routing.jsonl
+nix develop -c python3 bench/check_turns.py build/code-42-{32-32,16-32,16-8} \
+  build/code-43-{16-8,16-32,32-32} build/code-44-{16-32,32-32,16-8} \
+  build/auto-{route,both}-{0..3} > build/coding.jsonl
+diff -u results/agent-code.jsonl build/coding.jsonl
+```
+
 ## Placement comparison
 
 **Keep the default planner.** The finer `--lean-host` search reduced sampled RSS in this test, but the timing advantage disappeared with matched histories. This is an opt-in placement at startup, not a cache that resizes during inference.
@@ -129,7 +200,7 @@ Means of two sessions per row. Ready measures launch through `/props`; requests 
 | edit | 4,402 | 36 | 3 |
 | repeat | 4,434 | 4 | 3 |
 
-Only exact repeats consistently met the 200 ms first-output goal. Even with 4,400 positions reused, a short follow-up took 486–729 ms to first output. Next, measure storage reads and checkpoint replay on longer, multi-file tool histories. These answers are too short for a sustained decode comparison.
+Only exact repeats consistently met the 200 ms first-output goal. Even with 4,400 positions reused, a short follow-up took 486–729 ms to first output. See the [longer coding turns](#short-turns-and-sustained-code) for sustained decode.
 
 ## Reproduce and check
 
