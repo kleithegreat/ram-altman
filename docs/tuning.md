@@ -88,6 +88,7 @@ python3 bench/paired.py build/letter-10 --prompt bench/prose.txt --seed 101 --to
 - `window_ns`: after synchronized prompt evaluation through the end of generation, before flushing the trace. Includes the first draw, unlike the committed gap timer.
 - `kernel`, `h2d`, `d2h`, `other_copy`: counts, bytes and union duration per activity class. An operation crossing the measurement boundary contributes its full bytes and clipped duration.
 - `busy_ns`: union of recorded kernel and copy spans across streams. `kernel_h2d_ns` is the intersection of kernel and H2D spans. Summing class times can double-count. A gap in recorded activity is not proof of a particular stall: CPU work, paging, synchronization, untraced GPU operations and tracing overhead can all contribute.
+- `top_kernels` (new traces): twelve kernel specializations with the greatest summed duration inside the decode window. Each entry includes the demangled name, call count and clipped nanoseconds. Divide by `kernel_sum_ns` for a share of **summed** kernel time. Simultaneous calls count separately here, unlike `kernel.ns`.
 
 The [pinned cache](https://github.com/ggml-org/llama.cpp/blob/v1.1.1/src/llama-moe-cache.cpp#L905-L968) reads selected IDs and synchronizes before planning each dynamic layer. It uploads contiguous runs of misses and then the slot map. The [CUDA path](https://github.com/ggml-org/llama.cpp/blob/v1.1.1/ggml/src/ggml-cuda/ggml-cuda.cu#L2978-L2994) uses the backend stream for both directions. An asynchronous API alone does not establish concurrent execution.
 
@@ -105,6 +106,23 @@ python3 bench/paired.py build/cupti-code --profile --prompt bench/code.txt --tok
 | Depth 3 | 37.1% | 21.2% | 0.5% | 40.8% | 0 ns | 21.00 |
 
 H2D exceeded GGML's reported expert upload bytes by just under 6 MiB per run. At ~21 GB/s while copying, bandwidth is already close to the [24.45 GB/s pinned reference](benchmarks.md#gpu-and-nvme). Reducing transferred bytes and the gaps surrounding each copy is more promising than optimizing peak copy speed.
+
+### Kernel ranking on SM86
+
+```sh
+python3 bench/paired.py build/kernel-rank --profile --prompt bench/code.txt --tokens 128 \
+  --gpu-expert-layers 0 --cache 3500 --plain-cache 4550 --demand \
+  --dflash2 build/prepared.gguf plain dflash2:3
+```
+
+[128-token traces](../results/kernel-rank.jsonl) on the active desktop, fresh processes with no explicit OS cache control or CPU miss share. Same prompt and sampling as the code sweep. Both matched the respective earlier ID prefixes. Aggregate kernel times were 1,136 ms plain and 689 ms depth 3; these are diagnostic runs, with 1.51 and 1.28 GB of decode reads and zero measured kernel/H2D overlap.
+
+| Plan | Largest specialization | Calls | Total ms | Share of kernel sum | Next two shares |
+|---|---|---:|---:|---:|---|
+| Plain | IQ3_S `mul_mat_vec_q` | 8,382 | 166.7 | 14.68% | Q6_K 7.89%, Q5_K 7.27% |
+| Depth 3 | IQ3_S `mul_mat_vec_q_moe` | 3,102 | 105.8 | 15.36% | Q8_0 11.92%, Q6_K 9.05% |
+
+The two leading kernels are different implementations. The plain one accounts for only 3.82% of the instrumented wall window, the depth-3 one for 2.73%. Repeat with resident weights before committing to a rewrite. Classifying a template by `ggml_type` identifies the format, not the contributing tensor names.
 
 ### Where were the gaps?
 
@@ -240,6 +258,34 @@ Without a limit, cache-only led by about 2% in committed throughput and 0.5 s in
 `expert_readahead.decode_bytes` counts requested tensor bytes before page rounding, including resident pages. Compare against actual `read_bytes.decode` and `decode_major_faults`; neither is a direct measure of overlap. `expert_readahead.decode_s` includes time spent inside the hints, which can block under pressure. A warm process may pay for thousands of unnecessary system calls.
 
 [`bench/pressure.sh`](../bench/pressure.sh) requests eviction of the two read-only files once, runs the entire sequence of fresh processes in a swap-disabled systemd scope and saves its cgroup counters. The first process conditions the file cache; it stays visible in the results. [`bench/pairs_report.py`](../bench/pairs_report.py) checks matching prompts, output IDs, placement and generation settings before tabulating one or more such directories. It does not authenticate model files or enforce equal OS cache residency.
+
+```sh
+bench/pressure.sh 8G build/read-code --prompt bench/code.txt --seed 42 --tokens 768 \
+  --gpu-expert-layers 10 --cache 1550 --demand plain plain plain+read plain+read plain
+bench/pressure.sh 8G build/read-math --prompt bench/math.txt --seed 211 --tokens 1024 \
+  --gpu-expert-layers 10 --cache 1550 --demand plain plain+read plain plain plain+read
+```
+
+On the active desktop, reserve more VRAM headroom than in the earlier placement sweep: ten static layers and 1,550 MiB requested cache, direct pageable uploads, plain target, 8K context and the same high-effort sampling as above. Each scope starts with one unscored plain process, then two observations per path in opposite orders across prompts. TTFT in the runner excludes initialization. Wall time includes it and process exit.
+
+| Workload | Hints | Mean committed tok/s | Wall s | Mean p95 / p99 gap ms | Decode reads GB | Decode major faults |
+|---|---|---:|---:|---:|---:|---:|
+| [Code, 768](../results/read-code.jsonl) | Off | 54.98 | 22.41 | 30.7 / 51.6 | 2.57 | 5,688 |
+| Code | On | 60.25 | 21.55 | 25.5 / 40.3 | 2.15 | 3,447 |
+| [Math, 1,018](../results/read-math.jsonl) | Off | 54.15 | 28.29 | 28.6 / 41.2 | 2.99 | 8,066 |
+| Math | On | 58.51 | 26.58 | 25.2 / 32.0 | 2.43 | 4,428 |
+
+All runs matched the earlier plain IDs and upload counts within workload. Code gained 9.6% in mean decode throughput but only 3.8% in wall time, with a 0.35 s higher mean post-init TTFT. Math gained 8.1% in throughput and saved 1.70 s through EOG, retaining the checked 7/22 answer. Hints cost 0.45 s on code and 0.62 s on math. Each 8 GiB scope hit its limit without OOM kills. Different reads, cache carryover, unlocked clocks and only two observations per condition limit attribution.
+
+```sh
+python3 bench/paired.py build/read-logits --prompt bench/code.txt --tokens 64 --demand \
+  --gpu-expert-layers 10 --cache 1550 --force build/depth-code/0.json plain plain+read
+cmp build/read-logits/0.bin build/read-logits/1.bin
+python3 bench/paired.py build/read-warm --prompt bench/code.txt --tokens 384 --demand \
+  --gpu-expert-layers 10 --cache 1550 warm+read warm warm warm+read
+```
+
+Both forced dumps matched the original `97c8e8f9…` plain hash across 15,892,480 logits. In the [same-process repeats](../results/read-warm.jsonl), each process generated once before resetting the sequence and sampler and repeating the prompt. No explicit memory limit or page eviction. All repeated IDs matched. With less than 4 MB of decode reads per run, hints averaged **73.20 vs 75.60 tok/s** without, and p99 was 20.3 vs 18.6 ms. The 45,903 hint calls took 68–74 ms in total per measured decode. Process wall time here includes the variable first generation.
 
 ## Checking the original run records
 

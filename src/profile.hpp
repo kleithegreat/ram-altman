@@ -5,9 +5,13 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cxxabi.h>
 #include <cstdlib>
+#include <map>
 #include <mutex>
+#include <set>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace profile {
@@ -17,8 +21,10 @@ static const bool trace_api = std::getenv("RAM_CUPTI_API") != nullptr;
 struct Span {
     uint64_t start, end, bytes;
     Kind kind;
+    const std::string * name = nullptr;
 };
 static std::vector<Span> spans;
+static std::set<std::string, std::less<>> names;
 static std::mutex lock;
 static bool invalid = false;
 
@@ -42,7 +48,10 @@ static void CUPTIAPI complete(CUcontext, uint32_t, uint8_t * buffer, size_t, siz
     while ((result = cuptiActivityGetNextRecord(buffer,used,&record)) == CUPTI_SUCCESS) {
         if (record->kind == CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL) {
             auto * k = reinterpret_cast<CUpti_ActivityKernel13 *>(record);
-            spans.push_back({k->start,k->end,0,kernel});
+            const char * name = k->name ? k->name : "(unnamed)";
+            auto it = names.find(name);
+            if (it == names.end()) it = names.emplace(name).first;
+            spans.push_back({k->start,k->end,0,kernel,&*it});
         } else if (record->kind == CUPTI_ACTIVITY_KIND_MEMCPY) {
             auto * m = reinterpret_cast<CUpti_ActivityMemcpy7 *>(record);
             Kind type = m->copyKind == CUPTI_ACTIVITY_MEMCPY_KIND_HTOD ? h2d :
@@ -93,6 +102,8 @@ static nlohmann::json summary(uint64_t start) {
     // Sweep interval boundaries so concurrent kernels or copies count only once.
     struct Event { uint64_t t; Kind kind; int delta; };
     std::vector<Event> events;
+    struct KernelTime { uint64_t ns = 0, calls = 0; };
+    std::map<const std::string *, KernelTime> totals;
     uint64_t bytes[kinds]{}, count[kinds]{}, duration[kinds]{};
     for (auto s : spans) {
         if (!s.start || s.end < s.start) throw std::runtime_error("bad CUPTI timestamp");
@@ -101,6 +112,11 @@ static nlohmann::json summary(uint64_t start) {
         events.push_back({std::min(end,s.end),s.kind,-1});
         bytes[s.kind] += s.bytes;
         ++count[s.kind];
+        if (s.name) {
+            auto & total = totals[s.name];
+            total.ns += std::min(end,s.end)-std::max(start,s.start);
+            ++total.calls;
+        }
     }
     if (!count[kernel]) throw std::runtime_error("missing CUPTI kernels");
     std::sort(events.begin(),events.end(),[](auto a, auto b){ return a.t < b.t; });
@@ -122,6 +138,20 @@ static nlohmann::json summary(uint64_t start) {
         active[e.kind] += e.delta;
     }
     nlohmann::json result = {{"window_ns",end-start},{"busy_ns",busy},{"kernel_h2d_ns",overlap}};
+    std::vector<std::pair<const std::string *, KernelTime>> ranked(totals.begin(),totals.end());
+    std::sort(ranked.begin(),ranked.end(),[](const auto & a, const auto & b) {
+        return a.second.ns != b.second.ns ? a.second.ns > b.second.ns : *a.first < *b.first;
+    });
+    uint64_t sum_ns = 0;
+    for (const auto & [name,t] : ranked) {
+        sum_ns += t.ns;
+        if (result["top_kernels"].size() >= 12) continue;
+        int status;
+        char * pretty = abi::__cxa_demangle(name->c_str(),nullptr,nullptr,&status);
+        result["top_kernels"].push_back({{"name",pretty ? pretty : name->c_str()},{"calls",t.calls},{"ns",t.ns}});
+        std::free(pretty);
+    }
+    result["kernel_sum_ns"] = sum_ns;
     const char * names[] = {"kernel","h2d","d2h","other_copy","memcpy_async","stream_sync","graph_launch","other"};
     for (int i=0; i<copy_api; ++i)
         result[names[i]] = {{"ns",duration[i]},{"count",count[i]},{"bytes",bytes[i]}};
