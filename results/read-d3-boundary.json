@@ -1,0 +1,62 @@
+{
+  "runner_revision": "7e8ad93",
+  "reference": "build/place-0/2.json",
+  "reference_prefix_384": "e133057715956dc02cd3be6408bcfc002668ca7628156ca82cc2968b4fafe689",
+  "runs": [
+    {
+      "ctx": 8192,
+      "gpu_expert_layers": 0,
+      "cache_mib": 3500,
+      "merge_effort": true,
+      "effort": "high",
+      "demand": true,
+      "seed": 42,
+      "depth": 3,
+      "draft": "dflash2",
+      "proposed": 452,
+      "accepted": 231,
+      "rollbacks": 98,
+      "rounds": 151,
+      "matched_prefix": [
+        48,
+        28,
+        22,
+        53
+      ],
+      "finish_reason": "length",
+      "generated": 384,
+      "output_sha256": "1a8554438d464a651158049502ea800ffde1993f030e66849f8dde4f9a8e9389",
+      "prefix_384": "1a8554438d464a651158049502ea800ffde1993f030e66849f8dde4f9a8e9389",
+      "differences_from_reference": [
+        382,
+        383
+      ]
+    },
+    {
+      "ctx": 8192,
+      "gpu_expert_layers": 0,
+      "cache_mib": 3500,
+      "merge_effort": true,
+      "effort": "high",
+      "demand": true,
+      "seed": 42,
+      "depth": 3,
+      "draft": "dflash2",
+      "proposed": 458,
+      "accepted": 233,
+      "rollbacks": 99,
+      "rounds": 153,
+      "matched_prefix": [
+        49,
+        28,
+        23,
+        53
+      ],
+      "finish_reason": "length",
+      "generated": 387,
+      "output_sha256": "687c3a109278da7f0a7b0f8548310b7e7e4e407b6fdc7415101b32d8d24f2177",
+      "prefix_384": "e133057715956dc02cd3be6408bcfc002668ca7628156ca82cc2968b4fafe689",
+      "differences_from_reference": []
+    }
+  ]
+}

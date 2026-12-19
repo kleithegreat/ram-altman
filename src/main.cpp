@@ -116,7 +116,7 @@ struct Options {
     float share = 0;
     std::string effort = "high", trace, logits, stats, force, prime;
     bool greedy = false, gpu = false, raw = false, render = false, warmup = false, merged = false;
-    bool rebuild = false;
+    bool rebuild = false, auto_read = false;
 
     Options(int argc, char ** argv) {
         for (int i = 3; i < argc; ++i) {
@@ -148,6 +148,7 @@ struct Options {
             }
             else if (key == "--demand") demand = true;
             else if (key == "--expert-readahead") ram_read_ahead.enabled = true;
+            else if (key == "--expert-readahead-auto") auto_read = true;
             else if (key == "--merge-effort") merged = true;
             else if (key == "--mtp") mtp = true;
             else if (key == "--dflash2") dflash = value();
@@ -167,8 +168,9 @@ struct Options {
         if (effort != "high" && effort != "xhigh" && effort != "low" && effort != "off")
             throw std::runtime_error("invalid Qwen4 reasoning effort");
         if (warmup && !trace.empty()) throw std::runtime_error("trace and warmup are separate runs");
-        if (ram_read_ahead.enabled && (!cache || render))
-            throw std::runtime_error("--expert-readahead requires an expert cache");
+        if (auto_read && ram_read_ahead.enabled) throw std::runtime_error("select one readahead policy");
+        if ((ram_read_ahead.enabled || auto_read) && (!cache || render))
+            throw std::runtime_error("expert readahead requires an expert cache");
         if (raw && merged) throw std::runtime_error("--merge-effort requires chat mode");
         if (mtp && !dflash.empty()) throw std::runtime_error("select one draft method");
         if ((probe >= 0 || rebuild) && (force.empty() || mtp || !dflash.empty()))
@@ -430,6 +432,8 @@ int main(int argc, char ** argv) try {
     prefill(ids);
     stats["prefill_s"] = seconds(start);
     const auto before_decode = disk_reads();
+    auto last_reads = before_decode;
+    int switches = 0;
     const auto read_prompt = ram_read_ahead;
     rusage before_usage{};
     if (getrusage(RUSAGE_SELF,&before_usage)) throw std::runtime_error("getrusage failed");
@@ -442,6 +446,15 @@ int main(int argc, char ** argv) try {
         else {
             gaps.push_back(std::chrono::duration<double>(now-prev).count());
             decode_s += gaps.back();
+            if (o.auto_read && gaps.size() % 16 == 0) {
+                // Decode-only storage pressure with hysteresis (docs/tuning.md#adaptive-readahead).
+                const auto reads = disk_reads();
+                const auto delta = reads-last_reads;
+                last_reads = reads;
+                const bool active = delta >= (4 << 20) || (ram_read_ahead.enabled && delta > (512 << 10));
+                switches += active != ram_read_ahead.enabled;
+                ram_read_ahead.enabled = active;
+            }
         }
         prev = now;
         stats["generated_ids"].push_back(token);
@@ -473,7 +486,8 @@ int main(int argc, char ** argv) try {
         staging.wraps-staging_prompt.wraps,staging.layers-staging_prompt.layers,
         staging.memcpy_ns-staging_prompt.memcpy_ns};
     stats["staging"] = {{"mib",staging.capacity>>20},{"total",staged(staging)},{"decode",staged(decode_staging)}};
-    stats["expert_readahead"] = {{"enabled",ram_read_ahead.enabled},
+    stats["expert_readahead"] = {{"enabled",o.auto_read || ram_read_ahead.enabled},
+        {"auto",o.auto_read},{"switches",switches},
         {"decode_calls",ram_read_ahead.calls-read_prompt.calls},
         {"decode_bytes",ram_read_ahead.bytes-read_prompt.bytes},
         {"decode_s",(ram_read_ahead.ns-read_prompt.ns)*1e-9}};

@@ -287,6 +287,33 @@ python3 bench/paired.py build/read-warm --prompt bench/code.txt --tokens 384 --d
 
 Both forced dumps matched the original `97c8e8f9…` plain hash across 15,892,480 logits. In the [same-process repeats](../results/read-warm.jsonl), each process generated once before resetting the sequence and sampler and repeating the prompt. No explicit memory limit or page eviction. All repeated IDs matched. With less than 4 MB of decode reads per run, hints averaged **73.20 vs 75.60 tok/s** without, and p99 was 20.3 vs 18.6 ms. The 45,903 hint calls took 68–74 ms in total per measured decode. Process wall time here includes the variable first generation.
 
+### DFlash2 under storage pressure
+
+```sh
+bench/pressure.sh 8G build/read-d3 --prompt bench/code.txt --seed 42 --tokens 384 \
+  --gpu-expert-layers 0 --cache 3500 --demand --dflash2 build/prepared.gguf \
+  dflash2:3 dflash2:3+read dflash2:3 dflash2:3 dflash2:3+read
+```
+
+In a separate [depth-3 screen](../results/read-d3.jsonl), use zero static layers and a 3,500 MiB cache. After the conditioning request, mean committed throughput rose from 29.03 to 37.06 tok/s (+27.6%), wall time fell from 22.11 to 19.33 s and mean p99 fell from 223.1 to 184.9 ms. Decode reads fell from 7.08 to 5.33 GB. These are still severe stalls. The configuration, token budget and sampled path differ from the plain tests. This is not a speedup over plain decoding.
+
+All five runs matched each other: 384 committed IDs, 231 accepted out of 452 proposals, and 18,954,092,544 bytes uploaded during decode. Relative to the earlier 768-token depth-3 trajectory, IDs at zero-based indices 382 and 383 differed. The runner shortens the last speculative block to leave space for a correction or bonus within the requested limit. A different batch width can change logits even on an identical prefix; compare equal limits when checking optimizations.
+
+[Output-limit control](../results/read-d3-boundary.json): running pre-readahead `7e8ad93` on this same 3,500 MiB placement reproduced every 384-token ID, including the two differences. Changing only its cap to 387 produced the first 387 IDs of the 768-token reference. This sensitivity predates the I/O changes. It warrants testing fixed verification widths near the limit and checking how many proposals are actually consumed.
+
+### Adaptive readahead
+
+`--expert-readahead-auto` (`+auto` in the paired harness) starts without hints. After every 16 committed decode gaps, the runner checks the increase in `/proc/self/io` `read_bytes`. At least 4 MiB switches hints on; at most 512 KiB switches them off. These initial thresholds separate the page-resident and heavily faulting cases above, not a fitted optimum. The counter includes non-expert I/O such as PLE reads; the policy cannot attribute reads to particular tensors. It never changes placement, routing, sampling or draft depth. Hinting only starts during measured generation, not prefill or priming. The stats report policy selection, switches and actual hint calls and bytes.
+
+```sh
+bench/pressure.sh 8G build/read-letter --prompt bench/prose.txt --seed 101 --tokens 6144 \
+  --gpu-expert-layers 10 --cache 1550 --demand plain plain plain+auto plain+auto plain
+python3 bench/paired.py build/auto-warm --prompt bench/code.txt --tokens 384 --seed 42 \
+  --gpu-expert-layers 10 --cache 1550 --demand warm warm+auto warm+auto warm
+```
+
+On the [8 GiB letter](../results/read-letter.jsonl), both adaptive runs switched on once and issued hints for 97.4% of uploaded bytes. All five outputs matched the original 1,448 plain IDs through EOG. After the first conditioning run, mean throughput was **59.91 adaptive vs 58.09 direct**, wall time 32.75 vs 33.89 s and p99 32.8 vs 37.8 ms. The individual times overlap. On the [repeated code control](../results/auto-warm.jsonl), neither adaptive run issued any hints. Mean rates were 72.47 adaptive vs 72.97 direct, within the observed run-to-run spread. The two controls demonstrate policy selection, not superiority over fixed hints. Keep it opt-in.
+
 ## Checking the original run records
 
 From the repository root, `python3 bench/audit.py` checks the eight `stage-*` and `budget-*` result files and `forced-rebuild.json`. It needs the original ignored `build/` directories and a working `result/bin/qwen --render`. It reads the existing evidence without rerunning GPU inference. A different machine can repeat the commands in each section, but cannot recover the original raw logs from Git.
