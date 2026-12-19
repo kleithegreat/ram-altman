@@ -1,5 +1,5 @@
 {
-  description = "Qwen4 inference experiments for Rocket Lake and GA102";
+  description = "Local Qwen4 serving and inference benchmarks for Rocket Lake and GA102";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   outputs = { nixpkgs, ... }:
     let
@@ -93,6 +93,7 @@
             "''${libs[@]}" -o $out/bin/ram-http
         ''}
         install -m755 ${./tools/qwen} $out/bin/qwen
+        install -m644 ${./tools/model-paths.sh} $out/bin/model-paths.sh
         install -Dm644 ${llama.src}/LICENSE $out/share/licenses/ggml/LICENSE
       '';
       runner = mkRunner false;
@@ -102,6 +103,7 @@
       } ''
         mkdir -p $out/bin
         ln -s ${runner}/bin/ram-http $out/bin/ram-http
+        ln -s ${runner}/bin/model-paths.sh $out/bin/model-paths.sh
         install -m755 ${./tools/serve} $out/bin/ram-server
         wrapProgram $out/bin/ram-server --set-default GGML_BACKEND_PATH ${backend}/lib/ggml-cuda.so
       '';

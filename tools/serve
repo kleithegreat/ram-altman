@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-shopt -s nullglob
-root="$HOME/.magnitude/models/hub/models--ISTA-DASLab--Qwen4-35B-A3B-GSQ-RCO-GGUF/snapshots"
-model=${MODEL:-}
-ple=${PLE:-}
+source "$(dirname "$0")/model-paths.sh"
+quant=iq
 while (( $# )); do
     case "$1" in
         --plan) export RAM_PLAN_ONLY=1 ;;
@@ -20,28 +18,13 @@ while (( $# )); do
             echo "Local Qwen4 + PLE, one slot, no speculation. Upstream option reference:"
             exec "$(dirname "$0")/ram-http" --help
             ;;
-        --q3-xl)
-            if [[ ${MODEL:-} ]]; then
-                echo "Use either --q3-xl or MODEL, not both" >&2
-                exit 1
-            fi
-            model=${XDG_CACHE_HOME:-$HOME/.cache}/ram-altman/Qwen4-35B-A3B-GSQ-RCO-Q3_K_XL-00001-of-00002.gguf
-            [[ -r $model ]] || { echo "Run tools/fetch-q3-xl first" >&2; exit 1; }
-            tables=("$root"/*/ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf)
-            if [[ ! $ple && ${#tables[@]} == 1 ]]; then ple=${tables[0]}; fi
-            ;;
+        --q3-xl) quant=xl ;;
         *) break ;;
     esac
     shift
 done
-if [[ ! $model ]]; then
-    files=("$root"/*/*-IQ3_XXS-00001-of-00002.gguf)
-    (( ${#files[@]} == 1 )) || { echo "Set MODEL to the first GGUF shard" >&2; exit 1; }
-    model=${files[0]}
-fi
-ple=${ple:-$(dirname "$model")/ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf}
-[[ -r $model && -r $ple ]] || { echo "Check MODEL and PLE paths: $model, $ple" >&2; exit 1; }
-exec "$(dirname "$0")/ram-http" -m "$model" --ple "$ple" \
+resolve_weights "$quant"
+exec "$(dirname "$0")/ram-http" -m "$MODEL" --ple "$PLE" \
     --alias qwen4 --host 127.0.0.1 --parallel 1 \
     --load-mode mmap --lazy-mode on --no-repack -ngl 99 -fa on -t 6 \
     --cache-ram 0 --no-cache-idle-slots --no-context-shift \
