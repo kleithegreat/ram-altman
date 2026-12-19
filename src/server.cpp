@@ -190,7 +190,9 @@ int main(int argc, char ** argv) try {
     plan(p);
     std::fprintf(stderr, "ram: batch=%d ubatch=%d checkpoints=%d min_step=%d readahead=%s\n",
                  p.n_batch, p.n_ubatch, p.n_ctx_checkpoints, p.checkpoint_min_step, policy.data());
-    std::fprintf(stderr, "ram: cache_max_batch=%ld\n", ram_cache_max_batch);
+    const char * offload = std::getenv("GGML_OP_OFFLOAD_MIN_BATCH");
+    std::fprintf(stderr, "ram: cache_max_batch=%ld offload_min_batch=%d\n",
+                 ram_cache_max_batch, offload ? std::atoi(offload) : 32);
     if (std::getenv("RAM_PLAN_ONLY")) return 0;
     const int rc = serve(p, argc, argv);
     const auto stats = ram_staging_snapshot();

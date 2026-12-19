@@ -9,8 +9,12 @@ import subprocess
 import sys
 import tempfile
 
-from agent_report import report
-from turn_cases import CASES
+if __package__:
+    from .agent_report import report
+    from .turn_cases import CASES
+else:
+    from agent_report import report
+    from turn_cases import CASES
 
 WORKER = """
 import json, resource, sys, types

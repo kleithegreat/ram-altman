@@ -151,8 +151,9 @@ def main():
             if args.repo:
                 meta["repo_revision"] = repo_session.REVISION
                 meta["repo_code"] = args.repo_code
-                meta["cache_max_batch"] = int(os.getenv("RAM_CACHE_MAX_BATCH", 32))
-                meta["offload_min_batch"] = int(os.getenv("GGML_OP_OFFLOAD_MIN_BATCH", 32))
+            meta["cache_max_batch"] = int(os.getenv("RAM_CACHE_MAX_BATCH", 32))
+            if os.getenv("GGML_OP_OFFLOAD_MIN_BATCH"):
+                meta["offload_min_batch"] = int(os.environ["GGML_OP_OFFLOAD_MIN_BATCH"])
             (args.out / "meta.json").write_text(json.dumps(meta))
             if args.repo:
                 repo_session.conversation(source, lambda label, messages: request(args, proc.pid, label, messages),

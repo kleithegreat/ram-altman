@@ -164,13 +164,16 @@ def report(path, detailed=False, token_root=None):
             for i, key in enumerate(("batch", "ubatch", "checkpoints", "min_step"), 1):
                 check(row[key] in (None, int(effective[i])), key)
                 row[key] = int(effective[i])
-        limits = re.findall(r"^ram: cache_max_batch=(\d+)$", log, re.M)
-        if limits or "cache_max_batch" in meta:
-            check(limits == [str(meta.get("cache_max_batch"))], "cache lookup cutoff")
-            row["cache_max_batch"] = meta["cache_max_batch"]
-            row["offload_min_batch"] = meta.get("offload_min_batch", 32)
         if token_root:
             row.update(prompt_prefixes(token_root, props, raw_turns, check))
+    limits = re.findall(r"^ram: cache_max_batch=(\d+)(?: offload_min_batch=(\d+))?$", log, re.M)
+    if limits or "cache_max_batch" in meta or "offload_min_batch" in meta:
+        check(len(limits) == 1, "batch thresholds")
+        (cache, offload), = limits
+        check(int(cache) == meta.get("cache_max_batch", 32), "cache lookup cutoff")
+        if offload:
+            check(meta.get("offload_min_batch", int(offload)) == int(offload), "offload threshold")
+        row.update(cache_max_batch=int(cache), offload_min_batch=int(offload) if offload else meta.get("offload_min_batch"))
     if detailed:
         shutdown = re.findall(r"^ram: demand=1 layers=\d+ uploads=(\d+) bytes hints=(\d+)$", log, re.M)
         check(len(shutdown) == len(re.findall(r"^ram: demand=", log, re.M)) == 1, "shutdown totals")
