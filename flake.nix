@@ -76,7 +76,7 @@
         g++ "''${flags[@]}" -include cstddef -include prefetch.h -I${llama.src}/src -c mmap.cpp
         patch -F0 -o graph.cpp ${llama.src}/src/models/qwen4exp.cpp < ${./src/dflash.patch}
         g++ "''${flags[@]}" -I${llama.src}/src -I${llama.src}/src/models -c graph.cpp
-        # Route expert uploads through src/staging.cpp; only impl::copy is interposed.
+        # Route expert uploads through src/staging.cpp; only the server also overrides lookup eligibility.
         patch -F0 -o moecache.cpp ${llama.src}/src/llama-moe-cache.cpp < ${./src/moe.patch}
         g++ "''${flags[@]}" -DNDEBUG -include ${./src}/staging.hpp -I${llama.src}/src -c moecache.cpp
         g++ "''${flags[@]}" -c ${./src}/staging.cpp -o staging.o
@@ -88,6 +88,7 @@
         g++ main.o "''${libs[@]}" -o $out/bin/ram
         g++ main.o dot.o "''${libs[@]}" -Wl,--export-dynamic-symbol=ggml_vec_dot_iq3_s_q8_K -o $out/bin/ram-vnni
         ${pkgs.lib.optionalString (!profile) ''
+          sed -i 's/local: /_ZNK15llama_moe_cache12build_lookupE*; local: /' exports.map
           g++ "''${flags[@]}" -isystem ${llama.src}/common -isystem ${llama.src}/vendor \
             -DLLAMA_PLUGINS='"${llama}/bin"' ${./src}/server.cpp -lllama-server-impl \
             "''${libs[@]}" -o $out/bin/ram-http

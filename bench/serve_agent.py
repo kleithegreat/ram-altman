@@ -13,6 +13,7 @@ import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bench import repo_session
+from bench.agent_report import untruncated
 from bench.serve_memory import delta, snapshot
 from tools import chat_bench
 
@@ -146,6 +147,8 @@ def main():
                         props=props, seed=args.seed, initial=snapshot(proc.pid), free_mib=free_mib())
             if args.repo:
                 meta["repo_revision"] = repo_session.REVISION
+                meta["cache_max_batch"] = int(os.getenv("RAM_CACHE_MAX_BATCH", 32))
+                meta["offload_min_batch"] = int(os.getenv("GGML_OP_OFFLOAD_MIN_BATCH", 32))
             (args.out / "meta.json").write_text(json.dumps(meta))
             if args.repo:
                 repo_session.conversation(source, lambda label, messages: request(args, proc.pid, label, messages))
@@ -163,7 +166,7 @@ def main():
         if proc.returncode:
             raise RuntimeError(f"server exited with {proc.returncode}")
     expected = len(repo_session.ANSWERS) if args.repo else (4 if args.lookup else 5)
-    if (args.out / "server.log").read_text().count("truncated = 0") != expected:
+    if not untruncated((args.out / "server.log").read_text(), expected):
         raise RuntimeError(f"expected {expected} untruncated requests")
 
 

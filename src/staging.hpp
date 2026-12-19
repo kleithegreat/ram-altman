@@ -17,6 +17,7 @@ struct ram_read_stats {
 };
 
 extern ram_read_stats ram_read_ahead;
+extern int64_t ram_cache_max_batch;
 long long disk_reads();
 bool ram_read_pressure(long long delta, bool active);
 void ram_advise(const uint8_t * src, size_t bytes);

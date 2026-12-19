@@ -179,11 +179,18 @@ int main(int argc, char ** argv) try {
         throw std::runtime_error("RAM_READAHEAD must be auto, on or off");
     ram_read_ahead.adaptive = policy == "auto";
     ram_read_ahead.enabled = policy == "on";
+    if (const char * value = std::getenv("RAM_CACHE_MAX_BATCH")) {
+        size_t parsed;
+        ram_cache_max_batch = std::stoll(value, &parsed);
+        if (parsed != std::string_view(value).size() || ram_cache_max_batch < 1 || ram_cache_max_batch > 32)
+            throw std::runtime_error("RAM_CACHE_MAX_BATCH must be in [1,32]");
+    }
     llama_backend_init();
     llama_numa_init(p.numa);
     plan(p);
     std::fprintf(stderr, "ram: batch=%d ubatch=%d checkpoints=%d min_step=%d readahead=%s\n",
                  p.n_batch, p.n_ubatch, p.n_ctx_checkpoints, p.checkpoint_min_step, policy.data());
+    std::fprintf(stderr, "ram: cache_max_batch=%ld\n", ram_cache_max_batch);
     if (std::getenv("RAM_PLAN_ONLY")) return 0;
     const int rc = serve(p, argc, argv);
     const auto stats = ram_staging_snapshot();

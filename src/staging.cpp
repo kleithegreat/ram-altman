@@ -11,6 +11,8 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+int64_t ram_cache_max_batch = 32;
+
 namespace {
 
 [[noreturn]] void fail(const char * msg) {

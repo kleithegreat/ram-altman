@@ -13,6 +13,12 @@ else:
     import repo_session
 
 
+def untruncated(log, expected):
+    releases = re.findall(r"^[\d.]+ I slot +release: id +\d+ \| task \d+ \| "
+                          r"stop processing: n_tokens = \d+, truncated = (\d+)$", log, re.M)
+    return releases == ["0"] * expected
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -84,7 +90,7 @@ def report(path, detailed=False, token_root=None):
     else:
         expected = ["file", "append", "edit", "repeat"]
         check(labels in (expected, ["lookup", *expected]), "turn order")
-    check(re.findall(r"truncated = (\d+)", log) == ["0"] * len(turns), "truncation")
+    check(untruncated(log, len(turns)), "truncation")
     evals = re.findall(r"\|\s+(?:prompt )?eval time =\s+([\d.]+) ms /\s+(\d+) tokens", log)
     check(len(evals) == 2 * len(turns), "evaluation count")
     check(turns[labels.index("repeat")]["request_sha256"] == turns[labels.index("edit")]["request_sha256"], "repeat")
@@ -155,11 +161,16 @@ def report(path, detailed=False, token_root=None):
             for i, key in enumerate(("batch", "ubatch", "checkpoints", "min_step"), 1):
                 check(row[key] in (None, int(effective[i])), key)
                 row[key] = int(effective[i])
+        limits = re.findall(r"^ram: cache_max_batch=(\d+)$", log, re.M)
+        if limits or "cache_max_batch" in meta:
+            check(limits == [str(meta.get("cache_max_batch"))], "cache lookup cutoff")
+            row["cache_max_batch"] = meta["cache_max_batch"]
+            row["offload_min_batch"] = meta.get("offload_min_batch", 32)
         if token_root:
             row.update(prompt_prefixes(token_root, props, raw_turns, check))
     if detailed:
         shutdown = re.findall(r"^ram: demand=1 layers=\d+ uploads=(\d+) bytes hints=(\d+)$", log, re.M)
-        check(len(shutdown) == log.count("ram: demand=") == 1, "shutdown totals")
+        check(len(shutdown) == len(re.findall(r"^ram: demand=", log, re.M)) == 1, "shutdown totals")
         (uploads, hints), = shutdown
         row.update(read_bytes=[t["read_bytes"] for t in turns],
                    major_faults_delta=[t["major_faults"] for t in turns],

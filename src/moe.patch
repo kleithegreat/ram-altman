@@ -1,5 +1,11 @@
 --- llama-moe-cache.cpp
 +++ moecache.cpp
+@@ -791,3 +791,4 @@
+-        if (n_tokens == 0 || n_tokens > max_batch || std::min(n_tokens*n_expert_used, l.slot_map->ne[1]) > groups[l.ig].n_slots) {
++        if (n_tokens == 0 || n_tokens > std::min(max_batch, ram_cache_max_batch) ||
++            std::min(n_tokens*n_expert_used, l.slot_map->ne[1]) > groups[l.ig].n_slots) {
+             return nullptr;
+         }
 @@ -909,3 +909,4 @@
 +        ram_stage_reset(backend, il, n_tokens);
          if (trace != nullptr) {
