@@ -1,7 +1,7 @@
 --- llama-moe-cache.cpp
 +++ moecache.cpp
 @@ -909,3 +909,4 @@
-+        ram_stage_reset(backend);
++        ram_stage_reset(backend, il, n_tokens);
          if (trace != nullptr) {
              write_trace(il, n_used);
          }

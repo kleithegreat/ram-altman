@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <stdexcept>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -53,6 +55,19 @@ uint8_t * ring(ggml_backend_t backend) {
 
 ram_read_stats ram_read_ahead{};
 
+long long disk_reads() {
+    std::ifstream io("/proc/self/io");
+    std::string key;
+    long long value;
+    while (io >> key >> value)
+        if (key == "read_bytes:") return value;
+    throw std::runtime_error("cannot read /proc/self/io");
+}
+
+bool ram_read_pressure(long long delta, bool active) {
+    return delta >= (4 << 20) || (active && delta > (512 << 10));
+}
+
 void ram_advise(const uint8_t * src, size_t bytes) {
     static const long page = sysconf(_SC_PAGESIZE);
     if (page <= 0) fail("unknown page size");
@@ -71,9 +86,18 @@ void ram_advise(const uint8_t * src, size_t bytes) {
 
 ram_staging_stats ram_staging_snapshot() { return totals; }
 
-void ram_stage_reset(ggml_backend_t backend) {
+void ram_stage_reset(ggml_backend_t backend, int layer, int64_t tokens) {
     if (owner == backend) used = 0;
     totals.layers++;
+    if (ram_read_ahead.adaptive && layer == 0 && tokens == 1) {
+        static long long last = disk_reads();
+        static unsigned steps = 0;
+        if (++steps % 16 == 0) {
+            const auto now = disk_reads();
+            ram_read_ahead.enabled = ram_read_pressure(now-last, ram_read_ahead.enabled);
+            last = now;
+        }
+    }
 }
 
 void ram_stage(ggml_backend_t backend, ggml_tensor * dst, const void * src, size_t offset, size_t size) {

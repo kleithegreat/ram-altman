@@ -34,15 +34,6 @@ static double seconds(Clock::time_point start) {
     return std::chrono::duration<double>(Clock::now() - start).count();
 }
 
-static long long disk_reads() {
-    std::ifstream io("/proc/self/io");
-    std::string key;
-    long long value;
-    while (io >> key >> value)
-        if (key == "read_bytes:") return value;
-    throw std::runtime_error("cannot read /proc/self/io");
-}
-
 // Read the GGUF directory only. In this release the PLE table can exceed RAM by itself.
 static json inventory(const char * path) {
     std::unique_ptr<gguf_context, decltype(&gguf_free)> file(
@@ -451,7 +442,7 @@ int main(int argc, char ** argv) try {
                 const auto reads = disk_reads();
                 const auto delta = reads-last_reads;
                 last_reads = reads;
-                const bool active = delta >= (4 << 20) || (ram_read_ahead.enabled && delta > (512 << 10));
+                const bool active = ram_read_pressure(delta, ram_read_ahead.enabled);
                 switches += active != ram_read_ahead.enabled;
                 ram_read_ahead.enabled = active;
             }

@@ -13,12 +13,15 @@ struct ram_staging_stats {
 struct ram_read_stats {
     bool enabled;
     uint64_t calls, bytes, ns;
+    bool adaptive;
 };
 
 extern ram_read_stats ram_read_ahead;
+long long disk_reads();
+bool ram_read_pressure(long long delta, bool active);
 void ram_advise(const uint8_t * src, size_t bytes);
 ram_staging_stats ram_staging_snapshot();
 // The synchronized ids readback frees the whole ring.
-void ram_stage_reset(ggml_backend_t backend);
+void ram_stage_reset(ggml_backend_t backend, int layer, int64_t tokens);
 // Same contract as ggml_backend_tensor_set_async; stages through pinned memory if RAM_STAGING_MIB > 0.
 void ram_stage(ggml_backend_t backend, ggml_tensor * dst, const void * src, size_t offset, size_t size);

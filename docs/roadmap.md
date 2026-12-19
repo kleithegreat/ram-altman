@@ -1,6 +1,6 @@
 # Inference decisions and next experiments
 
-Optimize time to a correct, complete answer on the i5-11400 / RTX 3080 10 GB / 16 GB host. Measure committed target tokens, including thinking, alongside end-to-end time, time to first token and p95/p99 gaps. A shorter sampled trajectory is not an engine speedup. Keep a plain reference and reject changes that trade away reasoning, routing, precision or the requested sampling distribution.
+Prioritize [persistent local serving](serving.md) for chat and agents on the i5-11400 / RTX 3080 10 GB / 16 GB host. Optimize time to a correct, complete answer across real turns. Measure committed target tokens, including thinking, alongside end-to-end time, time to first token and p95/p99 gaps. A shorter sampled trajectory is not an engine speedup. Keep a plain reference and reject changes that silently trade away reasoning, routing, precision or the requested sampling distribution.
 
 ## Decisions so far
 
@@ -13,6 +13,8 @@ Optimize time to a correct, complete answer on the i5-11400 / RTX 3080 10 GB / 1
 | Use target sampling with recurrent rollback for MTP and DFlash2. | [Long runs](experiments.md#5-longer-answers-with-natural-stopping): depth 3 gained 14.4% on two requests at equal **expert cache**. The plain decoder can spend the draft VRAM on more experts. Batched logits differ; a suffix test and two good answers cannot establish quality parity. |
 
 ## Resume here
+
+**Start with the HTTP path.** Use `nix run .#server` and run `python3 bench/serve_smoke.py` from a second shell. Check prompt reuse across tools, edits and interruptions, full answers beyond 8K, warm latency and memory growth. Keep single-request benchmarks as controls. Keep backend lifecycle and routing separate from the inference process.
 
 The [depth and placement sweeps, CUPTI traces and coding-prefix controls](tuning.md) are complete. Cache-only depth 3 led on coding decode (99.94 committed tok/s), but plain finished that process slightly sooner and won on complete prose. Cache-only used up to 11.64 GiB process RSS in the coding sweep. Keep the ten-layer placement as a lower-RSS control.
 
@@ -28,7 +30,7 @@ The [depth and placement sweeps, CUPTI traces and coding-prefix controls](tuning
 
 ## Experiment order and decision criteria
 
-1. **Check placement and I/O together.** Compare fixed and adaptive hints against no hints on longer requests, fresh topics and repeated prompts in the same process. Sweep the static boundary at a constant VRAM budget. Vary scope limits and desktop headroom; count decode reads and major faults alongside wall time and p99 stalls. Validate equal IDs and upload bytes within each plan.
+1. **Validate long-context serving.** Compare F16 and Q8_0 on realistic repositories and tool-return transcripts, including retrieval at different depths, truncation and multi-turn correctness. Measure prefill separately from decode and cache reuse. Test reconnect, cancellation, queueing and process shutdown. Compare fixed and adaptive hints against no hints, and vary the static expert boundary at constant VRAM. Count decode reads and major faults alongside wall time and p99 stalls.
 2. **Reduce GPU stalls.** [CUPTI ranking](tuning.md#kernel-ranking-on-sm86) identifies IQ3_S as the largest single specialization in both plans, about 15% of summed kernel time but under 4% of the measured window with heavy paging. Profile resident routes next. Investigate router readbacks, launch synchronization and running hits while misses transfer on a separate stream with events guarding slot reuse. Check actual overlap and uninstrumented throughput separately. Keep the target reduction order and verify logits.
 3. **Validate quality and service performance.** Compare teacher-forced distributions including near ties, partial rollback and EOG boundaries. Use multiple seeds and unfamiliar math, coding and prose prompts with task-specific checks. Compare with Magnitude plain and auto at the same context, prompt bytes and sampling; record actual draft selection, prompt counts, cache reuse and server versus client timing. Server IDs remain unverified. Include long requests and separate model load from residency.
 4. **Adapt only where fixed policies lose.** Compare a controller using recent wall time per committed token and a tail-gap constraint against the best fixed depth on held-out prompts. Include switching overhead: the pinned DFlash2 implementation computes the configured mask block even if the result is truncated. Evaluate a separately patched MTP head. For probabilistic speculation, validate the actual proposal distribution and residual sampler under top-k/top-p before timing.

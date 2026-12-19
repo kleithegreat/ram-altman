@@ -87,12 +87,26 @@
         ''}
         g++ main.o "''${libs[@]}" -o $out/bin/ram
         g++ main.o dot.o "''${libs[@]}" -Wl,--export-dynamic-symbol=ggml_vec_dot_iq3_s_q8_K -o $out/bin/ram-vnni
+        ${pkgs.lib.optionalString (!profile) ''
+          g++ "''${flags[@]}" -isystem ${llama.src}/common -isystem ${llama.src}/vendor \
+            -DLLAMA_PLUGINS='"${llama}/bin"' ${./src}/server.cpp -lllama-server-impl \
+            "''${libs[@]}" -o $out/bin/ram-http
+        ''}
         install -m755 ${./tools/qwen} $out/bin/qwen
         install -Dm644 ${llama.src}/LICENSE $out/share/licenses/ggml/LICENSE
       '';
       runner = mkRunner false;
+      server = pkgs.runCommand "ram-server" {
+        nativeBuildInputs = [ pkgs.makeWrapper ];
+        meta.mainProgram = "ram-server";
+      } ''
+        mkdir -p $out/bin
+        ln -s ${runner}/bin/ram-http $out/bin/ram-http
+        install -m755 ${./tools/serve} $out/bin/ram-server
+        wrapProgram $out/bin/ram-server --set-default GGML_BACKEND_PATH ${backend}/lib/ggml-cuda.so
+      '';
     in {
-      packages.${system} = { inherit hardware backend cpu; default = runner; profile = mkRunner true; };
+      packages.${system} = { inherit hardware backend cpu server; default = runner; profile = mkRunner true; };
       checks.${system} = {
         inherit runner cpu;
         tools = pkgs.runCommand "ram-tests" {

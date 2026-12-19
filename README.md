@@ -1,8 +1,17 @@
 # ram-altman
 
-Experimental single-stream Qwen4 inference for the i5-11400 and RTX 3080 10 GB. Uses llama.cpp 1.1.1 for graph execution, a separately built SM86 backend, and an optional Rocket Lake IQ3_S kernel. The runner supports text, one chat turn or raw prompts, plain decoding by default and experimental MTP and DFlash2 verification. NemoChonk is a research target.
+Local Qwen4 chat and agent inference on the i5-11400 and RTX 3080 10 GB. Uses llama.cpp 1.1.1 with an SM86 backend, demand paging and a GPU expert cache. NemoChonk is a research target.
 
-## Run on NixOS
+## Serve on NixOS
+
+```sh
+nix run .#server -- --plan   # check the VRAM budget without loading weights
+nix run .#server             # 65,536 tokens, F16 KV
+```
+
+Open [Llama Chat](http://127.0.0.1:18080/) or point an OpenAI-compatible harness at `http://127.0.0.1:18080/v1`, model `qwen4`. The same process serves Anthropic Messages. For a 262,144-token slot, start with `nix run .#server -- --long` instead (Q8_0 KV and index, different numerics). Use one server at a time. See [serving, model paths, memory and live checks](docs/serving.md).
+
+## Single-request reference and experiments
 
 From the repository root:
 
