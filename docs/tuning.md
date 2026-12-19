@@ -233,6 +233,14 @@ Two processes per cell, in run order. Reads are `/proc/self/io` GB: initializati
 
 Without a limit, cache-only led by about 2% in committed throughput and 0.5 s in wall time. At 10 GiB the ten-layer split committed 15–19% more tokens per second on code and 8–14% more on the letter, with lower tail gaps. Wall time was about equal on 768 code tokens and 0.4–1.6 s shorter on the complete letter. At 8 GiB it led by 29–37% in code throughput and 1.3–3.5 s in wall time. The ten-layer split moves reads into initialization (its static suffix is uploaded once). Mean decode reads fell by 37% on code at 10 GiB, 55% at 8 GiB and 41% on the letter at 10 GiB. Single scopes, two processes per cell, unlocked clocks.
 
+## Expert readahead
+
+`--expert-readahead` (suffix `+read` in `bench/paired.py`) asks Linux for the mapped weight pages of all GPU misses **after** the router IDs are known and **before** the first upload for that layer. [The cache hook](../src/moe.patch) groups consecutive source experts, even when their destination slots differ. [`MADV_WILLNEED`](../src/staging.cpp) allows outstanding storage reads while the CPU and CUDA process earlier weights. This does not schedule CUDA kernels concurrently with their inputs. The weights, routing, eviction policy, upload order and slot-map barrier stay identical. Large batches bypassing the cache do not get hints.
+
+`expert_readahead.decode_bytes` counts requested tensor bytes before page rounding, including resident pages. Compare against actual `read_bytes.decode` and `decode_major_faults`; neither is a direct measure of overlap. `expert_readahead.decode_s` includes time spent inside the hints, which can block under pressure. A warm process may pay for thousands of unnecessary system calls.
+
+[`bench/pressure.sh`](../bench/pressure.sh) requests eviction of the two read-only files once, runs the entire sequence of fresh processes in a swap-disabled systemd scope and saves its cgroup counters. The first process conditions the file cache; it stays visible in the results. [`bench/pairs_report.py`](../bench/pairs_report.py) checks matching prompts, output IDs, placement and generation settings before tabulating one or more such directories. It does not authenticate model files or enforce equal OS cache residency.
+
 ## Checking the original run records
 
 From the repository root, `python3 bench/audit.py` checks the eight `stage-*` and `budget-*` result files and `forced-rebuild.json`. It needs the original ignored `build/` directories and a working `result/bin/qwen --render`. It reads the existing evidence without rerunning GPU inference. A different machine can repeat the commands in each section, but cannot recover the original raw logs from Git.

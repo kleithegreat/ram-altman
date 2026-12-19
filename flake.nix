@@ -77,10 +77,7 @@
         patch -F0 -o graph.cpp ${llama.src}/src/models/qwen4exp.cpp < ${./src/dflash.patch}
         g++ "''${flags[@]}" -I${llama.src}/src -I${llama.src}/src/models -c graph.cpp
         # Route expert uploads through src/staging.cpp; only impl::copy is interposed.
-        substitute ${llama.src}/src/llama-moe-cache.cpp moecache.cpp \
-          --replace-fail 'ggml_backend_tensor_get_async(backend, sel,' 'ram_stage_reset(backend); ggml_backend_tensor_get_async(backend, sel,' \
-          --replace-fail 'ggml_backend_tensor_set_async(backend, bank,' 'ram_stage(backend, bank,' \
-          --replace-fail 'ggml_backend_tensor_set_async(backend, scale_bank,' 'ram_stage(backend, scale_bank,'
+        patch -F0 -o moecache.cpp ${llama.src}/src/llama-moe-cache.cpp < ${./src/moe.patch}
         g++ "''${flags[@]}" -DNDEBUG -include ${./src}/staging.hpp -I${llama.src}/src -c moecache.cpp
         g++ "''${flags[@]}" -c ${./src}/staging.cpp -o staging.o
         echo '{ global: _ZN10llama_mmapC1E*; _ZN20llama_model_qwen4exp5graphC1E*; _ZN15llama_moe_cache4impl4copyE*; ggml_vec_dot_iq3_s_q8_K; local: *; };' > exports.map

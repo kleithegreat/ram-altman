@@ -147,6 +147,7 @@ struct Options {
                 warmup = true;
             }
             else if (key == "--demand") demand = true;
+            else if (key == "--expert-readahead") ram_read_ahead.enabled = true;
             else if (key == "--merge-effort") merged = true;
             else if (key == "--mtp") mtp = true;
             else if (key == "--dflash2") dflash = value();
@@ -166,6 +167,8 @@ struct Options {
         if (effort != "high" && effort != "xhigh" && effort != "low" && effort != "off")
             throw std::runtime_error("invalid Qwen4 reasoning effort");
         if (warmup && !trace.empty()) throw std::runtime_error("trace and warmup are separate runs");
+        if (ram_read_ahead.enabled && (!cache || render))
+            throw std::runtime_error("--expert-readahead requires an expert cache");
         if (raw && merged) throw std::runtime_error("--merge-effort requires chat mode");
         if (mtp && !dflash.empty()) throw std::runtime_error("select one draft method");
         if ((probe >= 0 || rebuild) && (force.empty() || mtp || !dflash.empty()))
@@ -427,6 +430,9 @@ int main(int argc, char ** argv) try {
     prefill(ids);
     stats["prefill_s"] = seconds(start);
     const auto before_decode = disk_reads();
+    const auto read_prompt = ram_read_ahead;
+    rusage before_usage{};
+    if (getrusage(RUSAGE_SELF,&before_usage)) throw std::runtime_error("getrusage failed");
     const auto staging_prompt = ram_staging_snapshot();
 #ifdef RAM_CUPTI
     const auto trace_start = profile::timestamp();
@@ -467,6 +473,10 @@ int main(int argc, char ** argv) try {
         staging.wraps-staging_prompt.wraps,staging.layers-staging_prompt.layers,
         staging.memcpy_ns-staging_prompt.memcpy_ns};
     stats["staging"] = {{"mib",staging.capacity>>20},{"total",staged(staging)},{"decode",staged(decode_staging)}};
+    stats["expert_readahead"] = {{"enabled",ram_read_ahead.enabled},
+        {"decode_calls",ram_read_ahead.calls-read_prompt.calls},
+        {"decode_bytes",ram_read_ahead.bytes-read_prompt.bytes},
+        {"decode_s",(ram_read_ahead.ns-read_prompt.ns)*1e-9}};
 #ifdef RAM_CUPTI
     stats["cupti"] = profile::summary(trace_start);
 #endif
@@ -478,6 +488,7 @@ int main(int argc, char ** argv) try {
     if (!getrusage(RUSAGE_SELF,&usage)) {
         stats["max_rss_kib"] = usage.ru_maxrss;
         stats["major_faults"] = usage.ru_majflt;
+        stats["decode_major_faults"] = usage.ru_majflt-before_usage.ru_majflt;
     }
     stats["decode_gaps_s"] = gaps;
     if (decode_s > 0) stats["decode_tps"] = gaps.size()/decode_s;

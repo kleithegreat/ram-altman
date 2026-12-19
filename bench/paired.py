@@ -62,6 +62,8 @@ def main():
     for index, label in enumerate(args.plans):
         flags = []
         plan, _, staging = label.partition("@")
+        read_ahead = plan.endswith("+read")
+        plan = plan.removesuffix("+read")
         cache = args.plain_cache if plan == "plain" and args.plain_cache is not None else args.cache
         env = {k: v for k, v in os.environ.items() if k != "RAM_STAGING_MIB"}
         if "@" in label:
@@ -89,6 +91,8 @@ def main():
         elif plan != "plain":
             p.error(f"unknown plan: {plan}")
         flags += ["--cache-mib", str(cache)]
+        if read_ahead:
+            flags.append("--expert-readahead")
         path = args.out / f"{index}.json"
         if args.force:
             flags += ["--force", str(args.force), "--logits", str(path.with_suffix(".bin"))]
@@ -123,6 +127,8 @@ def main():
                 raise RuntimeError("inconsistent draft accounting")
         if int(staging or 0) != row.get("staging", {}).get("mib", 0):
             raise RuntimeError("runner did not apply the staging size")
+        if read_ahead != row.get("expert_readahead", {}).get("enabled", False):
+            raise RuntimeError("runner did not apply expert readahead")
         row.update(plan=plan, label=label, index=index, wall_s=wall, prompt_ids_sha256=digest(ids),
                    prompt_sha256=hashlib.sha256(prompt).hexdigest(), generated=len(output),
                    output_sha256=digest(output), close_think=output.count(248069))

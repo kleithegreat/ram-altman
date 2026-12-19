@@ -31,6 +31,7 @@ Stop other inference workloads before loading. The model runs from the existing 
 | `--cache-mib M` | Use up to M MiB of VRAM to cache host experts; combine with static placement. |
 | `--cpu-share F` | Fraction of eligible misses sent to CPU once the cache fills, 0–1. |
 | `--demand` | Skip eager mmap prefetch. Recommended for one-shot runs on the 16 GB host. |
+| `--expert-readahead` | [Request mapped weights for known cache misses](docs/tuning.md#expert-readahead) before uploading them. Requires `--cache-mib`. |
 | `--merge-effort` | Tokenize the rendered effort with its preceding space for Magnitude comparisons. |
 | `--mtp --depth 2` | Experimental built-in head and target verification. The tested ISTA snapshot predates the Dec 7 MTP fix. |
 | `--dflash2 FILE --depth 3` | Requires a [prepared draft GGUF](docs/experiments.md) and a smaller expert cache. |

@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sys/mman.h>
+#include <unistd.h>
 
 namespace {
 
@@ -48,6 +50,24 @@ uint8_t * ring(ggml_backend_t backend) {
 }
 
 }  // namespace
+
+ram_read_stats ram_read_ahead{};
+
+void ram_advise(const uint8_t * src, size_t bytes) {
+    static const long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0) fail("unknown page size");
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(src);
+    const size_t prefix = addr % page;
+    const auto t = std::chrono::steady_clock::now();
+    if (madvise(reinterpret_cast<void *>(addr-prefix), bytes+prefix, MADV_WILLNEED) != 0) {
+        std::perror("ram_advise MADV_WILLNEED");
+        std::exit(EXIT_FAILURE);
+    }
+    ram_read_ahead.ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now()-t).count();
+    ram_read_ahead.calls++;
+    ram_read_ahead.bytes += bytes;
+}
 
 ram_staging_stats ram_staging_snapshot() { return totals; }
 
