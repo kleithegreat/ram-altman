@@ -63,7 +63,16 @@ def request(args, pid, label, messages):
 def conversation(args, pid, source):
     history = [dict(role="user", content=f"Use read_file to inspect {SOURCE}. What is the default "
                     "for --max-tokens? Reply with only the integer. Keep the file for follow-up questions.")]
-    assistant, finish = request(args, pid, "lookup", history)
+    if args.lookup:
+        saved = json.loads(args.lookup.read_bytes())
+        if saved["request"]["messages"] != history:
+            raise ValueError("saved lookup used a different question")
+        run = saved["response"]
+        assistant = dict(role="assistant", content=run["content"], reasoning_content=run["reasoning"],
+                         tool_calls=run["tool_calls"])
+        finish = run["finish_reason"]
+    else:
+        assistant, finish = request(args, pid, "lookup", history)
     calls = assistant.get("tool_calls", [])
     if finish != "tool_calls" or len(calls) != 1:
         raise ValueError("expected a single tool request")
@@ -89,6 +98,7 @@ def main():
     p.add_argument("--port", type=int, default=18081)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--server", default="build/server/bin/ram-server")
+    p.add_argument("--lookup", type=Path, help="start with the same saved lookup.json tool call on a fresh slot")
     p.add_argument("out", type=Path)
     p.add_argument("options", nargs=argparse.REMAINDER)
     args = p.parse_args()
@@ -141,8 +151,9 @@ def main():
             proc.stdout.close()
         if proc.returncode:
             raise RuntimeError(f"server exited with {proc.returncode}")
-    if (args.out / "server.log").read_text().count("truncated = 0") != 5:
-        raise RuntimeError("expected five untruncated requests")
+    expected = 4 if args.lookup else 5
+    if (args.out / "server.log").read_text().count("truncated = 0") != expected:
+        raise RuntimeError(f"expected {expected} untruncated requests")
 
 
 if __name__ == "__main__":

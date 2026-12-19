@@ -21,7 +21,7 @@ These are goals on this desktop, not forecasts. The [baseline observations](serv
 |---|---|---|
 | Warm short-context decode | 72 committed tok/s on repeated code | 100–120 tok/s |
 | Decode near 200K | 14.7 tok/s over only 47 gaps after repetitive filler | 40+ tok/s on realistic history |
-| Warm follow-up | 136 ms **server prefill** on four re-evaluated tokens | <200 ms client first output on short cached turns, report p95 |
+| Warm follow-up | [486–729 ms client first output](agent.md#placement-comparison) for 37 evaluated positions after 4,400 reused | <200 ms client first output on short cached turns, report p95 |
 | Process start through `/props` | [5.88–6.63 s](agent.md) across four fresh launches | <2 s without shifting the delay into first response |
 | Useful context | 300,076 uncached prompt tokens, three words recalled on repetitive filler | 300K+ on real code and tools with room to answer |
 
@@ -41,7 +41,7 @@ Report first visible content separately from reasoning, p95/p99 stream gaps (p95
 
 Extend the [single-file HTTP workload](agent.md) to a multi-file history near 50K tokens. Compare fixed placement and readahead policies on identical transcripts, including prefill, follow-ups and sustained generation. Check output differences before attributing gains to memory placement. Keep lifecycle and routing outside inference.
 
-On the measurement host run `python3 bench/audit_server.py` for [HTTP evidence](serving.md#hardware-results) and `python3 bench/audit.py` for [runner controls](tuning.md#checking-the-original-run-records).
+On the measurement host use the [agent report check](agent.md#reproduce-and-check), `python3 bench/audit_server.py` for [HTTP evidence](serving.md#hardware-results) and `python3 bench/audit.py` for [runner controls](tuning.md#checking-the-original-run-records).
 
 ## Additional controls and research
 
