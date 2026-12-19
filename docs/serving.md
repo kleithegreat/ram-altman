@@ -1,6 +1,6 @@
 # Local Qwen4 serving
 
-Use one process for the browser, API and agent tools. The [native entry point](../src/server.cpp) links the pinned llama.cpp **server implementation** and the same mmap and MoE hooks as the [reference runner](../src/main.cpp). Model, context and expert cache stay alive between turns. No per-request child process. The Nix package includes the SM86 plugin; run from the repo on the NVIDIA host.
+Use one process for the browser, API and agent tools. The [native entry point](../src/server.cpp) links the pinned llama.cpp **server implementation** and the same mmap and MoE hooks as the [reference runner](../src/main.cpp). Model, context and expert cache stay alive between turns. No per-request child process. The Nix package includes the SM86 plugin; run from the repo on the NVIDIA host. Start with **IQ3_XXS and F16** for chat. [Measured results](#hardware-results) favor it over Q3_K_XL for speed.
 
 ```sh
 nix run .#server -- --plan
@@ -19,7 +19,7 @@ nix run .#server -- --q3-xl
 
 The [fetch helper](../tools/fetch-q3-xl) resumes into the user cache and verifies the 18,772,705,568-byte shard against Hugging Face's SHA-256 before installing it. `--q3-xl` selects it and the existing Q8_0 n-gram file. Set `PLE` if there are multiple tables. No second copy of the table is required. For a custom directory, set `MODEL` to the verified file, set `PLE` explicitly and omit `--q3-xl`. The same model ID `qwen4` lets clients use either quant.
 
-[ISTA's model card](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/tree/38e9fe264223145a2c0b52e77d569da0a1161e9f) lists Q3_K_XL at 4.00 bits/weight vs IQ3_XXS at 3.25. Its first shard is 17.48 GiB vs 14.47 GiB. ISTA recommends the smaller Q3_K among the K builds; its four-task mean and Q3_K_XL's are within noise. IQ results use a different five-task mean. Don't infer improved reasoning from file size alone.
+[ISTA's model card](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/README.md) lists Q3_K_XL at 4.00 bits/weight vs IQ3_XXS at 3.25. Its first shard is 17.48 GiB vs 14.47 GiB. ISTA recommends the smaller Q3_K among the K builds. Its reported IQ and K averages cover different tasks. Averaging just the four shared columns (AIME25, GPQA-Diamond, LiveCodeBench v6, DeepSWE 1.1) gives 79.37 for IQ3_XXS, 79.26 for Q3_K and 79.16 for XL, well within reported uncertainty. Those are **publisher benchmarks** with BF16 PLE and `xhigh`, not measurements here with Q8_0 PLE and `high`.
 
 ## Clients
 
@@ -55,7 +55,9 @@ One active slot, six CPU threads, flash attention, plain decoding, embedded Qwen
 
 F16 attention and index state alone use 25,600 bytes per position: 200 MiB at 8K, 1,600 MiB at 64K and 6,400 MiB at 256K. The long profile changes **cache precision**, not model weights. Q8_0 can change logits, routing and answers. It is not a numerical equivalent of F16. Use `--plan -c 131072` to check an intermediate F16 window. The planner rejects a configuration it cannot fit rather than shrinking the requested context.
 
-At startup the planner uses `common_fit_measure` with weight allocation disabled. It tries 10, 6, 3 and 0 static GPU expert layers, giving the remaining budget to a dynamic expert cache. It prefers at least 1,024 MiB for that cache, permits down to 512 MiB with no static layers, then checks the combined estimate. `--n-cpu-moe 30 --moe-cache-mib 1550` pins ten static layers and a 1,550 MiB cache when it fits. Estimates exclude some driver, graph and display growth. The startup reserve is not a hard memory limit.
+At startup the planner uses `common_fit_measure` with weight allocation disabled. It tries 10, 6, 3 and 0 static GPU expert layers, giving the remaining budget to a dynamic expert cache. It prefers at least 1,024 MiB for that cache, permits down to 512 MiB with no static layers, then checks the combined estimate. `--n-cpu-moe 30 --moe-cache-mib 1550` pins ten static layers and a 1,550 MiB cache when it fits. Zero cache size selects automatic sizing here.
+
+`--fit-target` is the minimum projected spare VRAM in MiB: 896 by default, 1,280 with `--long`. The automatic cache leaves an additional 32 MiB for variation between the two measurements. Increase the reserve if the desktop or CUDA graphs grow after startup. During an early long-profile test with only 896 MiB reserved, reported free VRAM fell from 841 to 361 MiB after the 8,749-token request. Free VRAM includes changes from other applications. The startup reserve is not a hard memory limit.
 
 Linux uses spare RAM for mapped weight pages. A process RSS reading doesn't show all reusable file pages; watch `MemAvailable`, swap activity, actual reads and latency. Pinning the whole model or PLE would displace useful pages. `RAM_READAHEAD=auto` samples process reads every 16 single-position layer-zero cache callbacks, using the [runner's hysteresis](tuning.md#adaptive-readahead). This is process-wide: prefill and intervening requests can affect the next decision. Use `off` or `on` for controls. The shutdown line reports aggregate expert traffic and hint calls, including warm-up.
 
@@ -69,3 +71,63 @@ python3 bench/serve_context.py --filler 200000
 ```
 
 The smoke test uses a mock weather tool. The context check puts a word before repetitive filler and asks for it at the end. Inspect the actual prompt count, finish reason and recall separately. This easy retrieval task exercises allocation, ingest and decode; it cannot establish long-document quality or typical prefill throughput.
+
+For a numerical check, make a greedy reference with the server stopped, then send its exact input IDs to the native `/completion` route. This bypasses the HTTP chat template, parser and sampling variability. Use the same prompt for both files.
+
+```sh
+nix build
+mkdir -p build
+nix build .#backend -o build/backend
+result/bin/qwen --merge-effort --render < bench/code.txt > build/prompt.json
+result/bin/qwen --merge-effort --gpu --greedy --demand --gpu-expert-layers 6 \
+  --cache-mib 1500 --ctx 65536 --tokens 128 --stats build/reference.json \
+  < bench/code.txt > /dev/null
+nix run .#server -- --n-cpu-moe 34 --moe-cache-mib 1500 --ctx-checkpoints 0
+# In a second shell:
+python3 bench/serve_ids.py build/prompt.json build/reference.json
+```
+
+With those F16 settings all 128 greedy IDs matched. For routine chat, the four checkpoints help reuse prefixes after an edit or a tool call. They also change the prefill batch boundaries: in the pinned server, `server-context.cpp` breaks four tokens before the end. The same 64-token request with checkpoints used 60 + 4 rather than 64 and first differed at generated token 17 (2388 in the reference, 64 on the server). Disable checkpoints for this reference check. Identical greedy IDs would not by themselves prove identical logits.
+
+## Hardware results
+
+[Compact records](../results/native-server.jsonl), 19 December 2026. i5-11400, 16 GB RAM, desktop RTX 3080 10 GB. ISTA IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2` and Q3_K_XL `38e9fe264223145a2c0b52e77d569da0a1161e9f` shared the Q8_0 PLE (`537fac73…`) and identical embedded Jinja templates. Plain high-effort sampling as above, seed 42, one slot, four checkpoints, demand paging, direct uploads and adaptive readahead. No eviction or deliberate priming of OS caches. Decode rates use `(completion_tokens - 1) / predicted_seconds` from server timings; the first token comes from prefill. They count reasoning. Single observations, with desktop activity and no clock locks.
+
+On the measurement host run `python3 bench/audit_server.py` to reconcile these records with the ignored HTTP responses, properties, traces and server logs under `build/`. It checks token counts, elapsed decode time, cache use, message hashes where available, and the math request and memory records. The large retrieval probes save only summaries. The audit cannot independently recover omitted prompts or prove answer quality.
+
+### Chat and long context
+
+The browser HTML loaded. Health, models, streamed Chat Completions with separate reasoning, Responses, Anthropic Messages and token counting, and a mock weather tool round trip passed. On F16, closing an ordinary stream at its first reasoning delta logged `cancel task`, released the only slot and allowed the next question to complete. The mock tool follow-up reported 219 cached prompt tokens. Reconnectable UI sessions and a full agent workflow still need separate tests.
+
+The earlier 8K category-theory question reached a natural stop with the 65,536 F16 profile: 42 input tokens, 17,581 generated, 4,688 visible characters, 32,768 output cap. Six static layers and a 1,971 MiB cache. The answer gave both conversions but misindexed a naturality equation, reversed the Kleisli hom-set and wrote incorrect point-free Haskell for `join`. The correct expressions are `m >>= f = join (fmap f m)` and `join m = m >>= id`. Completion is not a correctness score.
+
+With `--long --n-cpu-moe 40 --moe-cache-mib 1280` on IQ3_XXS, the slot processed **200,045 uncached prompt tokens** and generated 48 tokens with natural stop. The prompt put a word before 200,000 repeated words. The visible answer contained the target; the server reported `truncated = 0` and 1,094 MiB of VRAM was free after the response. The original test checked a substring; the current probe requires only the target word(s), ignoring punctuation and case. This was a capacity check, with unrelated host activity during the request. Do not extrapolate the logged timings to source code. The 262,144 F16 and 393,216 Q8_0 plans with 64-token batches both failed the VRAM budget with about 8,430 MiB free.
+
+### Quant comparison
+
+The [code prompt](../bench/code.txt) ran twice per server, IQ first. `--n-cpu-moe 34`, 65,536 F16, batch 256. Free VRAM at plan time was 8,554 vs 8,545 MiB, and **projected** allocations including dynamic caches were 7,653 vs 7,645 MiB. The larger K weights left less room for experts at the same placement. The pinned server reused 60 of 64 prompt tokens on both repeats. Within each quant the complete assistant message hashed identically on repeat.
+
+| Weights | Expert cache MiB | First prefill s | First decode tok/s | Repeat prefill s | Repeat decode tok/s |
+|---|---:|---:|---:|---:|---:|
+| IQ3_XXS | 2,023 | 4.76 | 57.24 | 0.136 | 72.00 |
+| Q3_K_XL | 1,241 | 6.08 | 37.05 | 0.134 | 51.05 |
+
+All four requests reached the 512-token cap during reasoning. XL's repeated decode was 29% slower. This compares usable configurations, including different token paths, cache sizes and paging. It does not isolate kernel performance or measure answer quality.
+
+For a complete answer, we reversed order and ran the same [probability problem](../bench/math.txt) on each fresh server. Both returned **7/22** and checked the complement correctly. Both requests had 70 prompt tokens and no reused prefix. Same settings as the code pair, with 1,276 MiB (XL) and 2,032 MiB (IQ) dynamic caches. The request hashes match.
+
+| Weights | Prefill s | First output s | First visible answer s | Generated tokens | Decode tok/s | Total s | Reads GB | Peak RSS GiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Q3_K_XL | 5.47 | 5.48 | 15.92 | 1,009 | 40.72 | 30.24 | 11.50 | 9.62 |
+| IQ3_XXS | 5.69 | 5.69 | 13.70 | 1,125 | 53.60 | 26.67 | 9.69 | 8.03 |
+
+First output includes reasoning. First output, first visible answer and total are client wall times from POST, excluding server startup. Reads are the server process's `/proc/PID/io` `read_bytes` delta across the request, including prefill and readahead. Peak process RSS includes mapped pages and startup. XL took longer despite generating fewer tokens. This one problem cannot establish which model is more capable.
+
+```sh
+# Start one fresh server per quant; use --q3-xl before --n-cpu-moe for XL.
+nix run .#server -- --n-cpu-moe 34
+# Second shell; use a different output path for each quant. Raw traces include reasoning.
+python3 tools/chat_bench.py --base-url http://127.0.0.1:18080/v1 --profile openai \
+  --model qwen4 --effort high --seed 42 --max-tokens 8192 --prompt-file bench/math.txt \
+  --json build/math-iq.json
+```

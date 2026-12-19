@@ -1,6 +1,15 @@
 # Local streaming chat and benchmarks
 
-For the native ram-altman server, start with [serving](serving.md). The client below can target it using `--base-url http://127.0.0.1:18080/v1 --profile openai --model qwen4`.
+For the native ram-altman server, start with [serving](serving.md). Use a large enough output limit for both thinking and the answer. The benchmark client's default of 2,048 tokens can be too small even with a large server context.
+
+```sh
+# With nix run .#server already listening:
+python3 tools/chat_bench.py --base-url http://127.0.0.1:18080/v1 --profile openai \
+  --model qwen4 --chat --effort high --max-tokens 32768 \
+  --prompt 'How do I derive bind from join?'
+```
+
+`--chat` prints visible text as it arrives. A quiet terminal can mean the model is still thinking. Use the browser for a multi-turn conversation.
 
 For controlled 8K comparisons, use the [isolated Magnitude harness](experiments.md#2-prompt-control). It runs the installed Docker distribution with a temporary bearer key because it binds all interfaces.
 
