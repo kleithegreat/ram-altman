@@ -4,11 +4,20 @@ shopt -s nullglob
 root="$HOME/.magnitude/models/hub/models--ISTA-DASLab--Qwen4-35B-A3B-GSQ-RCO-GGUF/snapshots"
 model=${MODEL:-}
 ple=${PLE:-}
-args=(-c 65536 -b 256 -ub 256)
 while (( $# )); do
     case "$1" in
         --plan) export RAM_PLAN_ONLY=1 ;;
-        --long) args=(-c 262144 -b 128 -ub 128 -ctk q8_0 -ctv q8_0) ;;
+        --long) export RAM_LONG_CONTEXT=1 ;;
+        -h|--help)
+            echo "ram-server [--plan] [--long] [--q3-xl] [llama-server options]"
+            echo "  --plan    show GPU placement and exit"
+            echo "  --long    262144 positions, Q8_0 KV/index (default: 65536 F16)"
+            echo "  --q3-xl   use tools/fetch-q3-xl's cached weights"
+            echo "  --fit-target MiB   GPU reserve (896, or 1280 with --long)"
+            echo "  --moe-cache-mib N  expert budget (0 = auto)"
+            echo "Local Qwen4 + PLE, one slot, no speculation. Upstream option reference:"
+            exec "$(dirname "$0")/ram-http" --help
+            ;;
         --q3-xl)
             if [[ ${MODEL:-} ]]; then
                 echo "Use either --q3-xl or MODEL, not both" >&2
@@ -28,11 +37,11 @@ if [[ ! $model ]]; then
     (( ${#files[@]} == 1 )) || { echo "Set MODEL to the first GGUF shard" >&2; exit 1; }
     model=${files[0]}
 fi
-ple=${ple:-${model%/*}/ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf}
+ple=${ple:-$(dirname "$model")/ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf}
 [[ -r $model && -r $ple ]] || { echo "Check MODEL and PLE paths: $model, $ple" >&2; exit 1; }
 exec "$(dirname "$0")/ram-http" -m "$model" --ple "$ple" \
-    --alias qwen4 --host 127.0.0.1 --port 18080 --parallel 1 \
+    --alias qwen4 --host 127.0.0.1 --parallel 1 \
     --load-mode mmap --lazy-mode on --no-repack -ngl 99 -fa on -t 6 \
-    --cache-ram 0 --no-cache-idle-slots --ctx-checkpoints 4 --no-context-shift \
+    --cache-ram 0 --no-cache-idle-slots --no-context-shift \
     --reasoning-effort high --temp 1 --top-k 20 --top-p 0.95 --min-p 0 \
-    "${args[@]}" "$@"
+    "$@"

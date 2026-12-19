@@ -3,16 +3,23 @@
 #include "fit.h"
 #include "staging.hpp"
 
+#include <atomic>
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
 #include <string_view>
+#include <sys/eventfd.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
 
 // Embedded entry points from pinned tools/server/server.cpp and server-stream.cpp.
 int llama_server(common_params &, int, char **);
 void llama_server_terminate();
 void server_stream_session_manager_start();
+void server_stream_session_manager_stop();
 
 static bool demand_used = false;
 
@@ -36,7 +43,8 @@ static common_memory_breakdown_row measure(common_params & p) {
     return rows.front();
 }
 
-static void plan(common_params & p, int reserve) {
+static void plan(common_params & p) {
+    const int64_t reserve = p.fit_params_target.front() / MiB;
     const bool auto_layers = p.tensor_buft_overrides.empty() || !p.tensor_buft_overrides.front().pattern;
     const auto requested = p.moe_cache_size;
     for (int layers : {10, 6, 3, 0}) {
@@ -50,23 +58,62 @@ static void plan(common_params & p, int reserve) {
         const auto row = measure(p);
         const int64_t fixed = row.model + row.context + row.compute;
         const int64_t available = (row.free - fixed) / MiB - reserve;
-        const int64_t cache = requested ? requested / MiB : available;
+        const int64_t cache = requested ? int64_t(requested / MiB) : available - 32;
         if (auto_layers && layers && (cache > available || (!requested && cache < 1024))) continue;
-        std::fprintf(stderr, "ram: ctx=%d K=%s V=%s static=%s free=%ld model=%zu state=%zu compute=%zu reserve=%d available_for_experts=%ld MiB\n",
+        std::fprintf(stderr, "ram: ctx=%d K=%s V=%s static=%s free=%ld model=%zu state=%zu compute=%zu reserve=%ld available_for_experts=%ld MiB\n",
             p.n_ctx, ggml_type_name(p.cache_type_k), ggml_type_name(p.cache_type_v),
             auto_layers ? std::to_string(layers).c_str() : "manual", row.free/MiB,
             row.model/MiB, row.context/MiB, row.compute/MiB, reserve, available);
         if (cache < 512 || cache > available)
-            throw std::runtime_error("not enough VRAM for expert cache; reduce -c, try --long or close other GPU workloads");
+            throw std::runtime_error("expert cache must fit the reported budget and be at least 512 MiB; reduce -c or close other GPU workloads");
         p.moe_cache_size = cache * MiB;
         const auto fitted = measure(p);
         const int64_t total = fitted.model + fitted.context + fitted.compute;
         std::fprintf(stderr, "ram: expert cache=%ld MiB, projected total=%ld MiB, projected spare=%ld MiB\n",
                      cache, total/MiB, (fitted.free-total)/MiB);
-        if (fitted.free-total < (reserve-32)*MiB)
+        if (fitted.free-total < reserve*MiB)
             throw std::runtime_error("projection exceeds budget; reduce --moe-cache-mib");
         return;
     }
+}
+
+// llama_server_terminate takes locks, so wake a normal thread from the handler.
+static std::atomic<int> stop_fd{-1};
+static_assert(std::atomic<int>::is_always_lock_free);
+
+static void request_stop(int sig) {
+    const int saved = errno;
+    std::signal(sig, SIG_DFL);
+    const uint64_t one = 1;
+    if (write(stop_fd, &one, sizeof(one)) != sizeof(one)) _exit(128 + sig);
+    errno = saved;
+}
+
+static int serve(common_params & p, int argc, char ** argv) {
+    const int fd = eventfd(0, EFD_CLOEXEC);
+    if (fd < 0) throw std::runtime_error("cannot create shutdown event");
+    stop_fd = fd;
+    server_stream_session_manager_start();
+    std::atexit(server_stream_session_manager_stop);
+    std::jthread shutdown([fd](std::stop_token token) {
+        std::stop_callback wake(token, [fd] { eventfd_write(fd, 1); });
+        uint64_t value;
+        while (eventfd_read(fd, &value) < 0 && errno == EINTR) {}
+        if (!token.stop_requested()) {
+            alarm(15); // The embedded shutdown callback isn't set until model load finishes.
+            llama_server_terminate();
+        }
+    });
+    std::signal(SIGINT, request_stop);
+    std::signal(SIGTERM, request_stop);
+    const int rc = llama_server(p, argc, argv);
+    std::signal(SIGINT, SIG_DFL);
+    std::signal(SIGTERM, SIG_DFL);
+    shutdown.request_stop();
+    shutdown.join();
+    alarm(0);
+    close(fd);
+    return rc;
 }
 
 int main(int argc, char ** argv) try {
@@ -74,12 +121,23 @@ int main(int argc, char ** argv) try {
     common_init();
     ggml_backend_load_all_from_path(LLAMA_PLUGINS);
     common_params p;
+    p.port = 18080;
+    p.n_ctx_checkpoints = 4;
+    p.n_ctx = 65536;
+    p.n_batch = p.n_ubatch = 256;
+    p.fit_params_target.front() = 896*MiB;
+    if (std::getenv("RAM_LONG_CONTEXT")) {
+        p.n_ctx = 262144;
+        p.n_batch = p.n_ubatch = 128;
+        p.cache_type_k = p.cache_type_v = GGML_TYPE_Q8_0;
+        p.fit_params_target.front() = 1280*MiB;
+    }
     if (!common_params_parse(argc, argv, p, LLAMA_EXAMPLE_SERVER)) return 1;
     if (!ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU))
         throw std::runtime_error("CUDA backend unavailable");
-    if (p.n_parallel != 1 || p.n_ctx <= 0 || p.n_ctx > 393216 || p.n_ctx % 256 ||
+    if (p.n_parallel != 1 || p.n_ctx <= 0 || p.n_ctx > 1048576 || p.n_ctx % 256 ||
         p.model.get_paths().size() != 2 || p.load_mode != LLAMA_LOAD_MODE_MMAP)
-        throw std::runtime_error("expected one slot, mmap, Qwen4 + PLE and a 256-aligned context up to 393216");
+        throw std::runtime_error("expected one slot, mmap, Qwen4 + PLE and a 256-aligned context up to the trained limit");
     if (p.speculative.has_dft() || p.speculative.types != std::vector{COMMON_SPECULATIVE_TYPE_NONE})
         throw std::runtime_error("server memory planning requires plain decoding");
     p.fit_params = false;
@@ -91,12 +149,9 @@ int main(int argc, char ** argv) try {
     ram_read_ahead.enabled = policy == "on";
     llama_backend_init();
     llama_numa_init(p.numa);
-    plan(p, 896);
+    plan(p);
     if (std::getenv("RAM_PLAN_ONLY")) return 0;
-    server_stream_session_manager_start();
-    std::signal(SIGINT, [](int) { llama_server_terminate(); });
-    std::signal(SIGTERM, [](int) { llama_server_terminate(); });
-    const int rc = llama_server(p, argc, argv);
+    const int rc = serve(p, argc, argv);
     const auto stats = ram_staging_snapshot();
     std::fprintf(stderr, "ram: demand=%d layers=%lu uploads=%lu bytes hints=%lu\n", int(demand_used),
                  stats.layers, stats.direct_bytes+stats.staged_bytes, ram_read_ahead.calls);
