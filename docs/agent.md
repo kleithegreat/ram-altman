@@ -43,7 +43,65 @@ The [fixture](../bench/repo_session.py) uses `git show` at `e792e7afcebee4a20c6c
 | `repeat` | Resubmit the exact edited request | `16` |
 | `rewind` | Replace the earlier user request before the last tool call | Sequential read queue depth: `8` |
 
-The reporter reconstructs each history from Git and the raw replies, matches hashes and counters to the local artifacts, and checks prompt and generation timing against the log. Compare request hashes across runs: a different generated answer or reasoning can alter subsequent inputs. `--detailed` adds per-turn storage reads, major faults, memory snapshots, client gap percentiles and process-wide upload and hint totals from shutdown. These totals include startup. `checkpoints` and `min_step` are explicit command-line overrides; null means no override was recorded.
+The reporter reconstructs each history from Git and the raw replies, matches hashes and counters to the local artifacts, and checks prompt and generation timing against the log. Compare request hashes across runs: a different generated answer or reasoning can alter subsequent inputs. `--detailed` adds per-turn storage reads, major faults, memory snapshots, client gap percentiles and process-wide upload and hint totals from shutdown. These totals include startup. `checkpoints`, `min_step`, `batch` and `ubatch` come from the effective settings log. Earlier runs record only explicit overrides; null in this series means the original defaults of 4, 8,192, 256 and 256 respectively.
+
+To measure how many positions a checkpoint replayed, start a matching `nix run .#server` **after** the timed runs and add `--token-root http://127.0.0.1:18080` to the reporter. It uses `/apply-template` and `/tokenize` to reconstruct prompt IDs, checks lengths against usage and stores only their hashes and common prefix lengths. `shared_prompt_n` compares successive **input prompts**. On edits and retries, `shared_prompt_n - cache_n` measures shared input evaluated again. On appends, `cache_n` can exceed that prefix because the slot also retains generated tokens. Reconstructed IDs are a diagnostic, not a trace of model internals.
+
+## Repository results
+
+**Use `--agent` for large imports and recent tool edits.** Keep the standard profile for short chat turns. On this host the agent profile processed the initial 49,957 positions **2.16× as fast**. The 33-position follow-up took longer.
+
+[18 sessions, 108 answers](../results/repo-agent.jsonl), 19 December 2026, i5-11400 / RTX 3080 10 GB / 16 GB RAM. ISTA IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2`, Q8_0 PLE, embedded Jinja `32f281fe…`, server `b12977-1579b02`, 65,536 F16, one slot. Plain decoding, high effort, seed 42, temperature 1, top-k 20, top-p .95, min-p 0, 1,024 generated token cap per request. Direct uploads, demand paging, adaptive readahead unless specified. Serialized fresh processes with uncontrolled Linux page cache and desktop activity. Every answer passed the exact value check and stopped without truncation.
+
+### Automatic placement
+
+Order: agent, default, default, agent. Means of two observations per profile. Prefill is server prompt evaluation; the other times measure client first output, including reasoning. The planner saw 9,284 MiB free. It assigned ten static layers and a 1,456 MiB cache by default versus six and 1,935 MiB with `--agent`. Projected totals were 8,349 and 8,351 MiB. This comparison includes the placement change.
+
+| Profile | Initial prefill s | Tool ms | Follow ms | Edit ms | Repeat ms | Rewind ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Default | 114.35 | 1,283 | 414 | 276 | 89 | 1,786 |
+| `--agent` | 52.90 | 1,004 | 488 | 310 | 70 | 870 |
+
+The initial request and reconstructed prompt IDs matched across all sessions. On that request the default produced 42 tokens with 52 reasoning characters; `--agent` produced 15 tokens with no reasoning text returned. Both gave `[9, 18080, 600]`. Reasoning remained enabled and the separate streaming smoke check returned reasoning. Within each batch size, all six request, prompt-ID and response-text hashes matched across runs. Across batch sizes, generated histories differed. These short retrieval answers do not establish sustained decode speed or reasoning quality. A final `--agent` run after moving the preset into native defaults repeated all answers with 53.53 s prefill.
+
+### Fixed placement and replay
+
+Six static layers, 1,664 MiB expert cache. The initial 4/8/8/4 checkpoint sweep used 256-token batches. At the default spacing, **every** rewind re-evaluated 308 shared positions plus 480 changed positions, even with eight checkpoints. In the pinned `server-context.cpp`, a full checkpoint list is pruned by distance before its oldest entry is evicted. Reducing the minimum spacing allowed a more recent restore. For example, at 1,024 the rewind shared 49,982 input positions, reused 49,973 and replayed just nine. A tool append evaluated 490 positions in every session.
+
+| Batch / microbatch | Checkpoints / min step | Initial prefill s | Rewind evaluated | Rewind first output ms |
+|---|---|---:|---:|---:|
+| 256 | 4 or 8 / 8192 | 127.35–134.09 | 788 | 1,910–1,938 |
+| 256 | 8 / 0 | 131.92 | 489 | 1,228 |
+| 512 | 8 / 0 | 84.30 | 489 | 848 |
+| 1,024 | 4 / 8192 | 61.57 | 1,529 | 2,842 |
+| 1,024 | 8 / 0 | 55.71–57.46 | 489 | 780–783 |
+
+These are observations, not confidence intervals. The larger batches raised projected compute storage from 255 to 520 and 1,040 MiB respectively. The 2,048 plan failed at the same placement. One attempted 1,024 run was refused before loading: 8,972 MiB free left 1,655 MiB for the requested 1,664 MiB cache. No requests from that attempt are in the results. Use automatic sizing on a busy desktop.
+
+### Storage controls
+
+At 1,024 / eight checkpoints / zero spacing, the `off/on/on/off` readahead control recorded 0 versus 12,828 hint calls per process. Mean first output on the tool return was 936 ms off versus 1,413 ms on. Total process reads including startup averaged 6.05 versus 6.25 GB. The two surrounding adaptive sessions averaged 1,028 ms and 12.86 GB under different page residency. No consistent case for forced hints. The pinned `llama-moe-cache.cpp` bypasses the cache lookup above 32 positions per layer batch. The shutdown upload and hint counters only describe that cache path, not bulk prefill traffic. A request may split into several batches, including a small final batch.
+
+### Reproduction
+
+Use a new output directory for each run. The first 13 sessions pin placement; to reproduce them use the flags below, varying checkpoint, spacing, batch and `RAM_READAHEAD=auto|on|off` as in the table and records. For the automatic comparison run the final two commands in both orders, renaming the outputs.
+
+```sh
+python3 bench/serve_agent.py --repo build/fixed-1024 --n-cpu-moe 34 --moe-cache-mib 1664 \
+  --ctx-checkpoints 8 --checkpoint-min-step 0 -b 1024 -ub 1024
+python3 bench/serve_agent.py --repo build/auto-agent --agent
+python3 bench/serve_agent.py --repo build/auto-chat
+```
+
+On the measurement host, with a matching server running after the tests, regenerate the original records in order (Bash):
+
+```bash
+python3 bench/agent_report.py --detailed --token-root http://127.0.0.1:18080 \
+  build/repo-{4a,8a,8b,4b,close-256,close-512,close-1024} \
+  build/repo-1024-{auto4,offa,ona,onb,offb,auto8} \
+  build/repo-{agent-a,default-a,default-b,agent-b,agent-final} > build/repo-report.jsonl
+diff -u results/repo-agent.jsonl build/repo-report.jsonl
+```
 
 ## Placement comparison
 

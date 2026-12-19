@@ -13,7 +13,9 @@ nix run .#server             # 65,536 positions, F16 KV
 
 Open [Llama Chat](http://127.0.0.1:18080/) or use model `qwen4` with the OpenAI base URL `http://127.0.0.1:18080/v1` or Anthropic base URL `http://127.0.0.1:18080`. Run `python3 bench/serve_smoke.py` in another terminal to check the APIs and a tool round trip.
 
-For 262,144 positions, start with `nix run .#server -- --long` instead. The Q8_0 cache can change outputs. Leave room for both reasoning and the answer.
+For large repository prompts, try `nix run .#server -- --agent` instead. It keeps 65,536 F16 positions and uses larger batches and more frequent checkpoints. On the [50K repository test](docs/agent.md#repository-results), mean prefill fell from 114.4 to 52.9 seconds. Short follow-ups were slower and generated reasoning differed.
+
+For 262,144 positions, use `nix run .#server -- --long`. The Q8_0 cache can change outputs. Leave room for both reasoning and the answer.
 
 ## Guides and evidence
 

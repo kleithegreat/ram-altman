@@ -7,7 +7,7 @@ nix run .#server -- --plan
 nix run .#server
 ```
 
-Wait for `listening on ...`, then visit <http://127.0.0.1:18080/>. Stop with Ctrl+C. For a stable command path, `nix build .#server -o build/server` and use `build/server/bin/ram-server`. Put launcher flags (`--plan`, `--long`, `--lean-host`, `--q3-xl`) before upstream options such as `--port 18081`. The server uses the existing ISTA IQ3_XXS and Q8_0 PLE files in the Magnitude cache or [explicit `MODEL` and `PLE` paths](runner.md#run). No Magnitude service is required.
+Wait for `listening on ...`, then visit <http://127.0.0.1:18080/>. Stop with Ctrl+C. For a stable command path, `nix build .#server -o build/server` and use `build/server/bin/ram-server`. Put launcher flags (`--plan`, `--agent`, `--long`, `--lean-host`, `--q3-xl`) before upstream options such as `--port 18081`. The server uses the existing ISTA IQ3_XXS and Q8_0 PLE files in the Magnitude cache or [explicit `MODEL` and `PLE` paths](runner.md#run). No Magnitude service is required.
 
 ## Trying ISTA Q3_K_XL
 
@@ -49,10 +49,13 @@ For a future common endpoint across engines, treat this as a single local backen
 | Start flags | Context per slot | K / V and index storage | Batch / microbatch |
 |---|---:|---|---:|
 | default | 65,536 | F16 | 256 / 256 |
+| `--agent` | 65,536 | F16 | 1,024 / 1,024 |
 | `--long` | 262,144 | Q8_0 | 128 / 128 |
 | `--long -c 307200` (capacity test) | 307,200 | Q8_0 | 128 / 128 |
 
-One active slot, six CPU threads, flash attention, plain decoding, embedded Qwen4 Jinja template, high reasoning, temperature 1, top-k 20, top-p .95, min-p 0. No draft or per-request model switching. The slot can reuse common prefixes and up to four recurrent checkpoints. The separate host cache for saving idle slots is disabled. Client history still matters: a reused prefix can be shorter than the conversation if the template or tool list changes.
+One active slot, six CPU threads, flash attention, plain decoding, embedded Qwen4 Jinja template, high reasoning, temperature 1, top-k 20, top-p .95, min-p 0. No draft or per-request model switching. The slot reuses common prefixes and recurrent checkpoints. The separate host cache for saving idle slots is disabled. Client history still matters: a reused prefix can be shorter than the conversation if the template or tool list changes.
+
+For large code imports and edits across recent tool calls, try `nix run .#server -- --agent`. This selects `-b 1024 -ub 1024 --ctx-checkpoints 8 --checkpoint-min-step 0`. The default and `--long` use four checkpoints and 8,192-token minimum spacing. Zero spacing allows nearby checkpoints to survive eviction, at the cost of less coverage of older turns. Each checkpoint logged about 63 MiB on the tested model. Larger batches also need more GPU scratch space and can change generated reasoning. On the [repository test](agent.md#repository-results) this profile halved prefill time but lost on short follow-ups. Keep the default for regular chat. Choose one of `--agent` and `--long`; check `--plan` for effective settings and projected memory.
 
 F16 attention and index state alone use 25,600 bytes per position: 200 MiB at 8K, 1,600 MiB at 64K and 6,400 MiB at 256K. The long profile changes **cache precision**, not model weights. Q8_0 can change logits, routing and answers. It is not a numerical equivalent of F16. Use `--plan -c 131072` to check an intermediate F16 window. The planner rejects a configuration it cannot fit rather than shrinking the requested context.
 
