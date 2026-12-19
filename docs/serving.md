@@ -9,6 +9,18 @@ nix run .#server
 
 Wait for `listening on ...`, then visit <http://127.0.0.1:18080/>. Stop with Ctrl+C. For a stable command path, `nix build .#server -o build/server` and use `build/server/bin/ram-server`. `--plan` and `--long` are launcher flags; put them before upstream options such as `--port 18081`. The server needs the existing ISTA IQ3_XXS and Q8_0 PLE files in the Magnitude cache, or set `MODEL` to a local first shard and `PLE` to its n-gram GGUF. No Magnitude service is required.
 
+## Trying ISTA Q3_K_XL
+
+```sh
+tools/fetch-q3-xl
+nix run .#server -- --q3-xl --plan
+nix run .#server -- --q3-xl
+```
+
+The [fetch helper](../tools/fetch-q3-xl) resumes into the user cache and verifies the 18,772,705,568-byte shard against Hugging Face's SHA-256 before installing it. `--q3-xl` selects it and the existing Q8_0 n-gram file. Set `PLE` if there are multiple tables. No second copy of the table is required. For a custom directory, set `MODEL` to the verified file, set `PLE` explicitly and omit `--q3-xl`. The same model ID `qwen4` lets clients use either quant.
+
+[ISTA's model card](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/tree/38e9fe264223145a2c0b52e77d569da0a1161e9f) lists Q3_K_XL at 4.00 bits/weight vs IQ3_XXS at 3.25. Its first shard is 17.48 GiB vs 14.47 GiB. ISTA recommends the smaller Q3_K among the K builds; its four-task mean and Q3_K_XL's are within noise. IQ results use a different five-task mean. Don't infer improved reasoning from file size alone.
+
 ## Clients
 
 | Client | Address |
