@@ -7,11 +7,13 @@ ple=${PLE:-}
 while (( $# )); do
     case "$1" in
         --plan) export RAM_PLAN_ONLY=1 ;;
+        --lean-host) export RAM_LEAN_HOST=1 ;;
         --long) export RAM_LONG_CONTEXT=1 ;;
         -h|--help)
-            echo "ram-server [--plan] [--long] [--q3-xl] [llama-server options]"
+            echo "ram-server [--plan] [--long] [--lean-host] [--q3-xl] [llama-server options]"
             echo "  --plan    show GPU placement and exit"
             echo "  --long    262144 positions, Q8_0 KV/index (default: 65536 F16)"
+            echo "  --lean-host  favor more static GPU layers within the same budget"
             echo "  --q3-xl   use tools/fetch-q3-xl's cached weights"
             echo "  --fit-target MiB   GPU reserve (896, or 1280 with --long)"
             echo "  --moe-cache-mib N  expert budget (0 = auto)"

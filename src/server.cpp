@@ -46,35 +46,63 @@ static common_memory_breakdown_row measure(common_params & p) {
 static void plan(common_params & p) {
     const int64_t reserve = p.fit_params_target.front() / MiB;
     const bool auto_layers = p.tensor_buft_overrides.empty() || !p.tensor_buft_overrides.front().pattern;
-    const auto requested = p.moe_cache_size;
-    for (int layers : {10, 6, 3, 0}) {
-        if (auto_layers) {
-            auto & ov = p.tensor_buft_overrides;
-            ov.clear();
-            llm_add_n_cpu_ffn_overrides(40-layers, LLM_FFN_EXPS_REGEX, ov);
-            ov.push_back({nullptr, nullptr});
-        }
-        p.moe_cache_size = 0;
-        const auto row = measure(p);
+    const int64_t requested = p.moe_cache_size / MiB;
+    const int64_t target = requested ? requested : 1024 + 32;
+    p.moe_cache_size = 0;
+
+    auto place = [&](int layers) {
+        if (!auto_layers) return;
+        auto & ov = p.tensor_buft_overrides;
+        ov.clear();
+        llm_add_n_cpu_ffn_overrides(40-layers, LLM_FFN_EXPS_REGEX, ov);
+        ov.push_back({nullptr, nullptr});
+    };
+    auto budget = [reserve](const common_memory_breakdown_row & row) {
         const int64_t fixed = row.model + row.context + row.compute;
-        const int64_t available = (row.free - fixed) / MiB - reserve;
-        const int64_t cache = requested ? int64_t(requested / MiB) : available - 32;
-        if (auto_layers && layers && (cache > available || (!requested && cache < 1024))) continue;
-        std::fprintf(stderr, "ram: ctx=%d K=%s V=%s static=%s free=%ld model=%zu state=%zu compute=%zu reserve=%ld available_for_experts=%ld MiB\n",
-            p.n_ctx, ggml_type_name(p.cache_type_k), ggml_type_name(p.cache_type_v),
-            auto_layers ? std::to_string(layers).c_str() : "manual", row.free/MiB,
-            row.model/MiB, row.context/MiB, row.compute/MiB, reserve, available);
-        if (cache < 512 || cache > available)
-            throw std::runtime_error("expert cache must fit the reported budget and be at least 512 MiB; reduce -c or close other GPU workloads");
-        p.moe_cache_size = cache * MiB;
-        const auto fitted = measure(p);
-        const int64_t total = fitted.model + fitted.context + fitted.compute;
-        std::fprintf(stderr, "ram: expert cache=%ld MiB, projected total=%ld MiB, projected spare=%ld MiB\n",
-                     cache, total/MiB, (fitted.free-total)/MiB);
-        if (fitted.free-total < reserve*MiB)
-            throw std::runtime_error("projection exceeds budget; reduce --moe-cache-mib");
-        return;
+        return (row.free - fixed) / MiB - reserve;
+    };
+
+    int layers = 0;
+    common_memory_breakdown_row row;
+    if (auto_layers && std::getenv("RAM_LEAN_HOST")) {
+        // Find the largest static suffix that leaves room for the target cache.
+        int upper = 11;
+        while (upper - layers > 1) {
+            const int mid = (upper + layers) / 2;
+            place(mid);
+            auto probe = measure(p);
+            if (budget(probe) >= target) {
+                layers = mid;
+                row = probe;
+            } else {
+                upper = mid;
+            }
+        }
+        place(layers);
+        if (!layers) row = measure(p);
+    } else {
+        for (int candidate : {10, 6, 3, 0}) {
+            place(candidate);
+            row = measure(p);
+            layers = candidate;
+            if (!auto_layers || budget(row) >= target) break;
+        }
     }
+    const int64_t available = budget(row);
+    const int64_t cache = requested ? requested : available - 32;
+    std::fprintf(stderr, "ram: ctx=%d K=%s V=%s static=%s free=%ld model=%zu state=%zu compute=%zu reserve=%ld available_for_experts=%ld MiB\n",
+        p.n_ctx, ggml_type_name(p.cache_type_k), ggml_type_name(p.cache_type_v),
+        auto_layers ? std::to_string(layers).c_str() : "manual", row.free/MiB,
+        row.model/MiB, row.context/MiB, row.compute/MiB, reserve, available);
+    if (cache < 512 || cache > available)
+        throw std::runtime_error("expert cache must fit the reported budget and be at least 512 MiB; reduce -c or close other GPU workloads");
+    p.moe_cache_size = cache * MiB;
+    const auto fitted = measure(p);
+    const int64_t total = fitted.model + fitted.context + fitted.compute;
+    std::fprintf(stderr, "ram: expert cache=%ld MiB, projected total=%ld MiB, projected spare=%ld MiB\n",
+                 cache, total/MiB, (fitted.free-total)/MiB);
+    if (fitted.free-total < reserve*MiB)
+        throw std::runtime_error("projection exceeds budget; reduce --moe-cache-mib");
 }
 
 // llama_server_terminate takes locks, so wake a normal thread from the handler.
