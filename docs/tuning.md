@@ -1,5 +1,7 @@
 # Draft depth, expert placement and GPU activity
 
+These are single-request controls. For current work see the [serving roadmap](roadmap.md#optimization-order) and [HTTP measurements](serving.md#hardware-results).
+
 Measurements on the same i5-11400, RTX 3080 (620.85.02, 320 W, `gpu_unlock` targets `all`), 16 GB NixOS host as the [earlier tests](experiments.md). ISTA `97be0ad8`, lazy Q8_0 PLE, native Jinja with `--merge-effort`, high reasoning, temperature 1, top-k 20, top-p .95, min-p 0, repetition 1 and no presence or frequency penalties. Demand paging, 8,192 context, F16 KV, six threads, 256 batch/ubatch, stock CPU dispatch and no CPU miss share. DFlash2 is the [prepared Magnitude BF16 model](experiments.md#3-native-mtp-and-dflash2) `6205f4e2`. The target sampler decides every committed token.
 
 ## Depth screen

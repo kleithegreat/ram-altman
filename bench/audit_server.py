@@ -9,7 +9,8 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 EVAL = re.compile(r"\|\s+eval time =\s+([\d.]+) ms /\s+(\d+) tokens")
 IQ, XL = "IQ3_XXS", "Q3_K_XL"
-REQUIRED = {("recall-8704", IQ), ("category-theory", IQ), ("recall-200000", IQ), ("marbles", IQ), ("marbles", XL)}
+REQUIRED = {("recall-8704", IQ), ("category-theory", IQ), ("recall-200000", IQ), ("recall-300000", IQ),
+            ("marbles", IQ), ("marbles", XL)}
 REQUIRED |= {(f"code-{i}", q) for i in (0, 1) for q in (IQ, XL)}
 FIXED = {"recall-8704": "native-2/recall.json", "category-theory": "native-3/monad.json",
          "recall-200000": "serve-200k/recall.json", "recall-300000": "serve-300k/recall.json"}
@@ -39,7 +40,7 @@ def audit():
     published = (ROOT / "results/native-server.jsonl").read_bytes().splitlines()
     rows = [json.loads(line) for line in published if line.strip()]
     keys = [(r["task"], r["quant"]) for r in rows]
-    check(len(set(keys)) == len(keys) and REQUIRED <= set(keys), "results/native-server.jsonl task set")
+    check(len(set(keys)) == len(keys) and REQUIRED == set(keys), "results/native-server.jsonl task set")
     requests, repeated = set(), {}
     for r, (task, quant) in zip(rows, keys):
         path = raw_path(task, quant)

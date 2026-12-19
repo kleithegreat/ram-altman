@@ -50,6 +50,7 @@ For a future common endpoint across engines, treat this as a single local backen
 |---|---:|---|---:|
 | default | 65,536 | F16 | 256 / 256 |
 | `--long` | 262,144 | Q8_0 | 128 / 128 |
+| `--long -c 307200` (capacity test) | 307,200 | Q8_0 | 128 / 128 |
 
 One active slot, six CPU threads, flash attention, plain decoding, embedded Qwen4 Jinja template, high reasoning, temperature 1, top-k 20, top-p .95, min-p 0. No draft or per-request model switching. The slot can reuse common prefixes and up to four recurrent checkpoints. The separate host cache for saving idle slots is disabled. Client history still matters: a reused prefix can be shorter than the conversation if the template or tool list changes.
 
@@ -68,6 +69,8 @@ python3 bench/serve_smoke.py
 python3 bench/serve_context.py
 # On a fresh --long process; substantial prefill time:
 python3 bench/serve_context.py --filler 200000
+# On a fresh --long -c 307200 process:
+python3 bench/serve_context.py --filler 300000 --three
 ```
 
 The smoke test uses a mock weather tool. The context check puts a word before repetitive filler and asks for it at the end. Inspect the actual prompt count, finish reason and recall separately. This easy retrieval task exercises allocation, ingest and decode; it cannot establish long-document quality or typical prefill throughput.
@@ -89,6 +92,8 @@ python3 bench/serve_ids.py build/prompt.json build/reference.json
 
 With those F16 settings all 128 greedy IDs matched. For routine chat, the four checkpoints help reuse prefixes after an edit or a tool call. They also change the prefill batch boundaries: in the pinned server, `server-context.cpp` breaks four tokens before the end. The same 64-token request with checkpoints used 60 + 4 rather than 64 and first differed at generated token 17 (2388 in the reference, 64 on the server). Disable checkpoints for this reference check. Identical greedy IDs would not by themselves prove identical logits.
 
+Adding only `-ctk q8_0 -ctv q8_0` to the 65,536-token server with checkpoints off changed the 55th greedy ID (2224 → 1459). The projected context allocation dropped from 1,663 to 918 MiB. The 131,072 F16 profile (`-c 131072 -b 128 -ub 128`) also served a short question successfully; this is a startup and decode check only.
+
 ## Hardware results
 
 [Compact records](../results/native-server.jsonl), 19 December 2026. i5-11400, 16 GB RAM, desktop RTX 3080 10 GB. ISTA IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2` and Q3_K_XL `38e9fe264223145a2c0b52e77d569da0a1161e9f` shared the Q8_0 PLE (`537fac73…`) and identical embedded Jinja templates. Plain high-effort sampling as above, seed 42, one slot, four checkpoints, demand paging, direct uploads and adaptive readahead. No eviction or deliberate priming of OS caches. Decode rates use `(completion_tokens - 1) / predicted_seconds` from server timings; the first token comes from prefill. They count reasoning. Single observations, with desktop activity and no clock locks.
@@ -102,6 +107,8 @@ The browser HTML loaded. Health, models, streamed Chat Completions with separate
 The earlier 8K category-theory question reached a natural stop with the 65,536 F16 profile: 42 input tokens, 17,581 generated, 4,688 visible characters, 32,768 output cap. Six static layers and a 1,971 MiB cache. The answer gave both conversions but misindexed a naturality equation, reversed the Kleisli hom-set and wrote incorrect point-free Haskell for `join`. The correct expressions are `m >>= f = join (fmap f m)` and `join m = m >>= id`. Completion is not a correctness score.
 
 With `--long --n-cpu-moe 40 --moe-cache-mib 1280` on IQ3_XXS, the slot processed **200,045 uncached prompt tokens** and generated 48 tokens with natural stop. The prompt put a word before 200,000 repeated words. The visible answer contained the target; the server reported `truncated = 0` and 1,094 MiB of VRAM was free after the response. The original test checked a substring; the current probe requires only the target word(s), ignoring punctuation and case. This was a capacity check, with unrelated host activity during the request. Do not extrapolate the logged timings to source code. The 262,144 F16 and 393,216 Q8_0 plans with 64-token batches both failed the VRAM budget with about 8,430 MiB free.
+
+The larger `--long -c 307200` run processed **300,076 uncached prompt tokens**, recalled three code words in order from the beginning, one-third and two-thirds through repetitive filler, and stopped after 30 generated tokens. No truncation. The 8,611 MiB initially free left room for a 591 MiB dynamic expert cache with zero static layers. Free VRAM after the request was 1,291 MiB. The server logged 502.93 s prefill and 2.04 s generation (29 gaps). Treat this as a capacity check: the host was active and the probe does not approximate a repository. At that prompt size only 7,124 positions remained for reasoning, the answer and further turns. For day-to-day long sessions prefer `--long` with a shorter history.
 
 ### Quant comparison
 

@@ -1,6 +1,6 @@
 # Why start with llama.cpp on the RTX 3080?
 
-*Source review, 17–18 December 2026. See [local measurements](benchmarks.md).*
+*Source review, 17–18 December 2026. See [local measurements](benchmarks.md) and the [current serving priorities](roadmap.md#optimization-order).*
 
 ## Decision
 
@@ -14,11 +14,11 @@
 | llama.cpp | nixpkgs v1.1.1 / GGML 1.2.0 | Current build and reference |
 | llama.cpp | `858a5fe` | Candidate for native DFlash2 taps and Nano; the pin uses a [backport](experiments.md#3-native-mtp-and-dflash2) |
 | ISTA GGUF | [`97be0ad8`](https://huggingface.co/api/models/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/tree/97be0ad8caca2bdc547333da095d8551bc8019c2?recursive=true): shard 1 15,537,914,144 B; Q8_0 PLE 21,760,487,616 B | User baseline |
-| ISTA card | [`38e9fe26`](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/README.md) | Five-task evaluation; MTP patch |
+| ISTA card | [`38e9fe26`](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/README.md) | Five IQ tasks, four K tasks; MTP patch; optional Q3_K_XL |
 | BF16 PLE | 40,960,917,696 B | Quality reference |
 | gpu-unlock | source reviewed at [`7eb51bc`](https://github.com/Zagitta/gpu-unlock/tree/7eb51bccae0a0b7e599e084d971170e9a1e82d0c) | Installed |
 
-**On file hashes.** No SHA-256 is asserted for any local file. The local shard predates ISTA's 7 December MTP update. The old and new hashes for verification are in ISTA's [patch manifest](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/mtp-patch/mtp-patch-20261207.json).
+**On file hashes.** The local IQ3_XXS shard predates ISTA's 7 December MTP update. The old and new hashes for verification are in ISTA's [patch manifest](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/mtp-patch/mtp-patch-20261207.json). The [XL fetcher](../tools/fetch-q3-xl) checks the separate K build against its pinned SHA-256. The [HTTP comparison](serving.md#quant-comparison) used plain decoding and a shared Q8_0 PLE.
 
 **Version caveat.** This runner uses mmap and the [v1.1.1 host-side cache](https://github.com/ggml-org/llama.cpp/blob/v1.1.1/src/llama-moe-cache.cpp). Port the loader, cache and draft path together when testing newer upstream. Keep llama.cpp's MIT notice with redistributions, including the IQ3 codebook compiled from its header.
 

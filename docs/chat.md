@@ -9,7 +9,7 @@ python3 tools/chat_bench.py --base-url http://127.0.0.1:18080/v1 --profile opena
   --prompt 'How do I derive bind from join?'
 ```
 
-`--chat` prints visible text as it arrives. A quiet terminal can mean the model is still thinking. Use the browser for a multi-turn conversation.
+`--chat` prints visible text as it arrives. A quiet terminal can mean the model is still thinking. Use the browser for a multi-turn conversation. The [serving targets](roadmap.md#engineering-targets) distinguish first streamed output, first visible answer and completed decode.
 
 For controlled 8K comparisons, use the [isolated Magnitude harness](experiments.md#2-prompt-control). It runs the installed Docker distribution with a temporary bearer key because it binds all interfaces.
 

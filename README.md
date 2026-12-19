@@ -1,6 +1,6 @@
 # ram-altman
 
-Local Qwen4 chat and agent inference on the i5-11400 and RTX 3080 10 GB. Uses llama.cpp 1.1.1 with an SM86 backend, demand paging and a GPU expert cache. NemoChonk is a research target.
+Local Qwen4 chat and agent inference on the i5-11400, RTX 3080 10 GB and 16 GB RAM. **ISTA IQ3_XXS with Q8_0 PLE** is the default. Uses llama.cpp 1.1.1 with an SM86 backend, demand paging and a GPU expert cache. Current work: [memory placement and multi-turn agent latency](docs/roadmap.md#optimization-order).
 
 ## Serve on NixOS
 

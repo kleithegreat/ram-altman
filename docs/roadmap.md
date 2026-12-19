@@ -2,6 +2,31 @@
 
 Prioritize [persistent local serving](serving.md) for chat and agents on the i5-11400 / RTX 3080 10 GB / 16 GB host. Optimize time to a correct, complete answer across real turns. Measure committed target tokens, including thinking, alongside end-to-end time, time to first token and p95/p99 gaps. A shorter sampled trajectory is not an engine speedup. Keep a plain reference and reject changes that silently trade away reasoning, routing, precision or the requested sampling distribution.
 
+## Optimization order
+
+Keep **ISTA IQ3_XXS, Q8_0 PLE and plain high-effort decoding** as the primary serving configuration. XL cost more time and storage reads on the [paired HTTP workload](serving.md#quant-comparison); one solved math problem per quant is insufficient evidence of a quality gain. Use the 65,536 F16 profile for the baseline and the 262,144 Q8_0 profile for capacity. Report precision and batch boundaries: even enabling recurrent checkpoints can change greedy output.
+
+1. **Persistent memory management and a repeatable agent workload.** Start with a coding session that reads a file, receives a tool result, continues, then edits a previous turn. Measure cold and warm turns separately. Budget VRAM after model, KV/index, recurrent state, scratch and desktop reserve; trade static suffix layers against flexible expert cache at equal total allocation. Track host file pages, anonymous RSS, swap, major faults and physical reads. Use RAM for reusable weights and sparse PLE rows, NVMe for the rest. Compare overlapping and disjoint host/GPU residency before adding a second host cache.
+2. **Prefix reuse.** Measure new, cached and actually evaluated prompt tokens across tool returns, edits, interruptions and reconnects. Aim to prefill only ~500 new tokens on a 50K history. Test checkpoint placement, then session persistence with model, template, KV type and prompt validation. Recheck restored answers against full prefill; include time and bytes spent saving state.
+3. **Long contexts.** Replace repetitive recall with repository and tool transcripts, retrieval at multiple depths and follow-up generation. Profile sparse attention and the indexer separately. Investigate incremental KV allocation and lending unused space to evictable experts with guaranteed reclamation before context growth. Compare mixed precision against F16 on identical prefixes. The current planner reserves the full requested context at startup.
+4. **Asynchronous expert loading.** Run hits while missing experts travel from storage through RAM to GPU. Use bounded queues, separate streams and events protecting slot reuse. Measure useful overlap, router readbacks and uninstrumented wall time, and preserve reduction order. Compare against direct uploads and adaptive hints; [pinned copies alone](tuning.md#pinned-staging) did not demonstrate overlap.
+5. **Speculation.** Resolve [verification and batch sensitivity](tuning.md#correctness-64-coding-prefixes) before integrating DFlash2 or updated MTP into the server. Test teacher-forced near ties, sampling, rollback, EOG, tool boundaries and cancellation. Compare adaptive depth including fallback and switching overhead against plain with equal total VRAM. Count only committed target tokens.
+6. **CUDA kernels.** Profile resident routes before specializing another kernel. IQ3_S led the [SM86 kernel ranking](tuning.md#kernel-ranking-on-sm86) but was under 4% of instrumented wall time during paging. Prioritize measured stalls; check logits and end-to-end gains independently.
+
+### Engineering targets
+
+These are goals on this desktop, not forecasts. The [baseline observations](serving.md#hardware-results) are individual runs on different workloads.
+
+| Metric | Starting observation | Goal |
+|---|---|---|
+| Warm short-context decode | 72 committed tok/s on repeated code | 100–120 tok/s |
+| Decode near 200K | 14.7 tok/s over only 47 gaps after repetitive filler | 40+ tok/s on realistic history |
+| Warm follow-up | 136 ms **server prefill** on four re-evaluated tokens | <200 ms client first output on short cached turns, report p95 |
+| Process start to readiness | roughly 5–6 s | <2 s without shifting the delay into first response |
+| Useful context | 300,076 uncached prompt tokens, three words recalled on repetitive filler | 300K+ on real code and tools with room to answer |
+
+Report first visible content separately from reasoning, p95/p99 stream gaps (p95 goal <25 ms), prompt and generation duration, complete-answer time and failures. Repeat configurations in reversed order with matched requests, cache policy and output budgets. Compare common generated prefixes and label divergent paths. Admit a new default only after repeatable gains across tasks with adequate desktop headroom and unchanged correctness.
+
 ## Decisions so far
 
 | Decision | Evidence and remaining uncertainty |
@@ -14,7 +39,7 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 
 ## Resume here
 
-**Start with the HTTP path.** Use `nix run .#server` and run `python3 bench/serve_smoke.py` from a second shell. Check prompt reuse across tools, edits and interruptions, full answers beyond 8K, warm latency and memory growth. Keep single-request benchmarks as controls. Keep backend lifecycle and routing separate from the inference process.
+**Start with the HTTP path.** Use `nix run .#server` and run `python3 bench/serve_smoke.py` from a second shell. The [initial live checks](serving.md#chat-and-long-context) cover tool return, disconnect and a completed answer beyond 8K. Next compare the same multi-turn session across memory plans. Keep single-request benchmarks as controls and backend lifecycle and routing separate from the inference process.
 
 The [depth and placement sweeps, CUPTI traces and coding-prefix controls](tuning.md) are complete. Cache-only depth 3 led on coding decode (99.94 committed tok/s), but plain finished that process slightly sooner and won on complete prose. Cache-only used up to 11.64 GiB process RSS in the coding sweep. Keep the ten-layer placement as a lower-RSS control.
 
@@ -28,14 +53,8 @@ The [depth and placement sweeps, CUPTI traces and coding-prefix controls](tuning
 
 **Evidence audit:** [reconcile the original summaries](tuning.md#checking-the-original-run-records) with `python3 bench/audit.py` on the measurement host.
 
-## Experiment order and decision criteria
+## Additional controls and research
 
-1. **Validate long-context serving.** Compare F16 and Q8_0 on realistic repositories and tool-return transcripts, including retrieval at different depths, truncation and multi-turn correctness. Measure prefill separately from decode and cache reuse. Test reconnect, cancellation, queueing and process shutdown. Compare fixed and adaptive hints against no hints, and vary the static expert boundary at constant VRAM. Count decode reads and major faults alongside wall time and p99 stalls.
-2. **Reduce GPU stalls.** [CUPTI ranking](tuning.md#kernel-ranking-on-sm86) identifies IQ3_S as the largest single specialization in both plans, about 15% of summed kernel time but under 4% of the measured window with heavy paging. Profile resident routes next. Investigate router readbacks, launch synchronization and running hits while misses transfer on a separate stream with events guarding slot reuse. Check actual overlap and uninstrumented throughput separately. Keep the target reduction order and verify logits.
-3. **Validate quality and service performance.** Compare teacher-forced distributions including near ties, partial rollback and EOG boundaries. Use multiple seeds and unfamiliar math, coding and prose prompts with task-specific checks. Compare with Magnitude plain and auto at the same context, prompt bytes and sampling; record actual draft selection, prompt counts, cache reuse and server versus client timing. Magnitude IDs remain unverified; the [native greedy comparison](serving.md#live-checks) depends on prefill batching. Include long requests and separate model load from residency.
-4. **Adapt only where fixed policies lose.** Compare a controller using recent wall time per committed token and a tail-gap constraint against the best fixed depth on held-out prompts. Include switching overhead: the pinned DFlash2 implementation computes the configured mask block even if the result is truncated. Evaluate a separately patched MTP head. For probabilistic speculation, validate the actual proposal distribution and residual sampler under top-k/top-p before timing.
-5. **Investigate expert locality.** Replay real verification batches. Compare per-layer marginal savings, admission/bypass for transient experts and miss cost per byte against the current grouped cache. Prefetch only when timely saved traffic exceeds waste; the [first predictor](benchmarks.md#routing-simulation) failed this test. Test VNNI CPU misses in parallel with GPU hits before building a new scheduler.
-6. **Scale context and host storage.** At 32K and 64K, account for F16 KV/index, recurrent snapshots, draft buffers, workspace and desktop headroom before allocating experts. Test prefix reuse with restored recurrent state. Separate tiny random PLE reads from bulk expert I/O. Compare selective readahead, bounded asynchronous reads and disjoint host/device caches under explicit 16 and 32 GB budgets. Label simulations; use read-only probes.
-7. **NemoChonk feasibility.** First check [Nano arithmetic and storage bounds](research.md#nemochonk-nano), actual placement and reference MXFP4 expert math. Validate a newer upstream graph separately, including loader, feature taps and rollback. Replay realistic misses at both host budgets before investing in a full model run.
-
-Initial engineering goals, not forecasts: over 100 committed tok/s on long requests, p95 gaps below 25 ms, and initialization below 2 s without worsening first response. Report unfavorable workloads too.
+- Compare multiple seeds and unfamiliar coding, math and prose tasks against Magnitude plain and auto with matching prompts and sampling. Magnitude IDs remain unverified. Check actual draft selection and distinguish client and server timing.
+- Replay verification batches under 16 and 32 GB budgets. Compare per-layer admission, bypass for transient experts, selective readahead, miss cost per byte and CPU misses in parallel with uploads. The [first predictor](benchmarks.md#routing-simulation) failed to save enough traffic. Separate random PLE reads from bulk expert I/O. Label simulations; use read-only storage probes.
+- Keep [NemoChonk Nano](research.md#nemochonk-nano) exploratory. Verify MXFP4 math, actual placement, feature taps and rollback on a newer graph before a full run.
