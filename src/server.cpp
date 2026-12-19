@@ -154,7 +154,11 @@ int main(int argc, char ** argv) try {
     p.n_ctx = 65536;
     p.n_batch = p.n_ubatch = 256;
     p.fit_params_target.front() = 896*MiB;
-    if (std::getenv("RAM_LONG_CONTEXT")) {
+    if (std::getenv("RAM_AGENT_PROFILE")) {
+        p.n_batch = p.n_ubatch = 1024;
+        p.n_ctx_checkpoints = 8;
+        p.checkpoint_min_step = 0;
+    } else if (std::getenv("RAM_LONG_CONTEXT")) {
         p.n_ctx = 262144;
         p.n_batch = p.n_ubatch = 128;
         p.cache_type_k = p.cache_type_v = GGML_TYPE_Q8_0;
@@ -178,6 +182,8 @@ int main(int argc, char ** argv) try {
     llama_backend_init();
     llama_numa_init(p.numa);
     plan(p);
+    std::fprintf(stderr, "ram: batch=%d ubatch=%d checkpoints=%d min_step=%d readahead=%s\n",
+                 p.n_batch, p.n_ubatch, p.n_ctx_checkpoints, p.checkpoint_min_step, policy.data());
     if (std::getenv("RAM_PLAN_ONLY")) return 0;
     const int rc = serve(p, argc, argv);
     const auto stats = ram_staging_snapshot();

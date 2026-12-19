@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import urllib.request
 
 if __package__:
     from . import repo_session
@@ -34,7 +35,28 @@ def verify_repo(meta, raw_turns, check):
     repo_session.conversation(files, replay)
 
 
-def report(path, detailed=False):
+def prompt_prefixes(root, props, raw_turns, check):
+    def call(route, body=None):
+        data = None if body is None else json.dumps(body, ensure_ascii=False).encode()
+        req = urllib.request.Request(root.rstrip("/") + route, data, {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as response:
+            return json.load(response)
+
+    live = call("/props")
+    check(all(live[k] == props[k] for k in ("model_path", "chat_template", "build_info")), "tokenizer server")
+    previous, shared, hashes = [], [], []
+    for label, raw in raw_turns.items():
+        prompt = call("/apply-template", raw["request"])["prompt"]
+        ids = call("/tokenize", dict(content=prompt, add_special=True, parse_special=True))["tokens"]
+        check(len(ids) == raw["response"]["usage"]["prompt_tokens"], label + " rendered count")
+        shared.append(next((i for i, (x, y) in enumerate(zip(previous, ids)) if x != y),
+                           min(len(ids), len(previous))))
+        hashes.append(digest(json.dumps(ids, separators=(",", ":")).encode()))
+        previous = ids
+    return dict(prompt_ids_sha256=hashes, shared_prompt_n=shared)
+
+
+def report(path, detailed=False, token_root=None):
     def check(ok, field):
         if not ok:
             raise ValueError(f"{path}: inconsistent {field}")
@@ -53,6 +75,7 @@ def report(path, detailed=False):
     turns = list(map(json.loads, (path / "turns.jsonl").read_bytes().splitlines()))
     labels = [t["turn"] for t in turns]
     repo = "repo_revision" in meta
+    check(repo or not token_root, "--token-root requires a repository session")
     raw_turns = {}
     if repo:
         check(labels == list(repo_session.ANSWERS), "repository turn order")
@@ -119,11 +142,21 @@ def report(path, detailed=False):
     if repo:
         verify_repo(meta, raw_turns, check)
         def option(*names):
-            return next((int(cmd[i+1]) for i, arg in enumerate(cmd) if arg in names), None)
+            return next((int(cmd[i+1]) for i in range(len(cmd)-2, 0, -1) if cmd[i] in names), None)
 
         row.update(repo_revision=meta["repo_revision"], readahead=meta["readahead"], staging_mib=meta["staging_mib"],
-                   checkpoints=option("--ctx-checkpoints", "-ctxcp"), min_step=option("--checkpoint-min-step", "-cms"),
+                   checkpoints=option("--ctx-checkpoints", "-ctxcp", "--swa-checkpoints"),
+                   min_step=option("--checkpoint-min-step", "-cms"), batch=option("--batch-size", "-b"),
+                   ubatch=option("--ubatch-size", "-ub"),
                    reasoning_chars=[t["reasoning_chars"] for t in turns])
+        effective = re.search(r"ram: batch=(\d+) ubatch=(\d+) checkpoints=(\d+) min_step=(\d+) readahead=(\w+)", log)
+        if effective:
+            check(effective[5] == meta["readahead"], "readahead policy")
+            for i, key in enumerate(("batch", "ubatch", "checkpoints", "min_step"), 1):
+                check(row[key] in (None, int(effective[i])), key)
+                row[key] = int(effective[i])
+        if token_root:
+            row.update(prompt_prefixes(token_root, props, raw_turns, check))
     if detailed:
         shutdown = re.findall(r"^ram: demand=1 layers=\d+ uploads=(\d+) bytes hints=(\d+)$", log, re.M)
         check(len(shutdown) == log.count("ram: demand=") == 1, "shutdown totals")
@@ -140,6 +173,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sessions", nargs="+", type=Path)
     parser.add_argument("--detailed", action="store_true", help="append per-turn memory, gap and shutdown totals")
+    parser.add_argument("--token-root", help="rerender repository prompts on a matching native server after timing")
     args = parser.parse_args()
     for directory in args.sessions:
-        print(json.dumps(report(directory, args.detailed), separators=(",", ":")))
+        print(json.dumps(report(directory, args.detailed, args.token_root), separators=(",", ":")))
