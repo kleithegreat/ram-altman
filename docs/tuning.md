@@ -181,6 +181,28 @@ RAM_CUPTI_API=1 python3 bench/paired.py build/stage-cupti-d3 --profile --prompt 
 
 `cudaMemcpyAsync` duration fell by 438–492 ms, close to the measured host memcpy time. This is consistent with moving a host copy out of the driver. Runtime totals include both directions and non-expert transfers and can overlap device work; they do not isolate driver overhead. Device H2D time rose by 14–18%, with the same bytes and record count. One possible cause is DMA competing with the next piece's memcpy for host memory bandwidth; this is untested. Kernel/H2D overlap stayed at zero.
 
+### Hardware replay with checked pinning
+
+After the CUDA graph failure above, repeat with 1,306 MiB less expert cache on both paths. Same host, model, PLE, template, sampling and context as at the top of this page; one fresh process per path, no priming or deliberate page eviction. The desktop was active. These are functional checks under different memory conditions.
+
+```sh
+python3 bench/paired.py build/audit-gpu --tokens 768 --prompt bench/code.txt --demand \
+  --gpu-expert-layers 0 --cache 3500 --plain-cache 4550 --dflash2 build/prepared.gguf \
+  plain plain@64 dflash2:3@64 dflash2:3
+RAM_CUPTI_API=1 python3 bench/paired.py build/audit-profile --profile --tokens 128 \
+  --prompt bench/code.txt --demand --gpu-expert-layers 0 --cache 3500 --plain-cache 4550 \
+  --dflash2 build/prepared.gguf plain plain@64 dflash2:3@64 dflash2:3
+```
+
+| [768 code tokens](../results/audit-gpu.jsonl) | Committed tok/s | Wall s | Decode reads GB | p95 / p99 ms |
+|---|---:|---:|---:|---:|
+| Plain direct | 51.11 | 17.16 | 2.98 | 37.2 / 82.9 |
+| Plain pinned | 52.06 | 18.84 | 2.79 | 40.1 / 76.4 |
+| Depth 3 pinned | 50.84 | 23.35 | 3.68 | 67.6 / 150.6 |
+| Depth 3 direct | 56.33 | 22.61 | 3.39 | 59.6 / 109.6 |
+
+All IDs matched the original code runs within plan. Plain uploaded 15,822,970,880 bytes in 41,049 decode calls on either path; depth 3 uploaded 35,731,488,768 in 93,603. The [four CUPTI runs](../results/audit-profile.jsonl) also preserved the 128-ID prefixes, with zero measured kernel/H2D overlap. H2D duration went from 275 to 324 ms on plain and 422 to 454 ms on depth 3. The mixed decode ranking, unequal reads and single observation per path do not establish a general speed penalty for staging.
+
 ## Memory-limited host
 
 To simulate a host with less free memory, run each condition inside one user systemd scope with `MemoryMax` and `MemorySwapMax=0`. This constrains memory charged to the process tree, not total physical host RAM. Page cache stays charged to the cgroup that first read it, so [`bench/evict.py`](../bench/evict.py) requests eviction of clean, unmapped pages of the model and PLE files with `posix_fadvise(DONTNEED)` (read-only; `fincore` then reported 0 B resident for the **main shard only**). [`bench/budget.sh`](../bench/budget.sh) discards one warm-up per placement, then runs cache-only (zero static layers, 5,856 MiB) and ten fixed layers (2,700 MiB) in ABBA order. All runs are plain, direct uploads, 8K context and the sampling above. Each limited scope reached its limit (`memory.peak` equals `memory.max`) without OOM kills; the unlimited scope peaked at 13.4 GiB. Every run matched the plain IDs of the earlier code and letter runs; letters reached EOG.
@@ -216,6 +238,8 @@ Without a limit, cache-only led by about 2% in committed throughput and 0.5 s in
 From the repository root, `python3 bench/audit.py` checks the eight `stage-*` and `budget-*` result files and `forced-rebuild.json`. It needs the original ignored `build/` directories and a working `result/bin/qwen --render`. It reads the existing evidence without rerunning GPU inference. A different machine can repeat the commands in each section, but cannot recover the original raw logs from Git.
 
 The 51 recorded processes (28 generation, 7 CUPTI, 16 memory-budget) match the local runner JSON and stderr, including all committed token counts, throughput calculated from inter-token gaps, gap percentiles, and output hashes. Code and letter IDs match the earlier controls within each plan, with traces checked as prefixes. The memory rows match the scope files. The original command transcript also contains all 51 throughput/wall-time pairs and hash prefixes. The log lifetimes are consistent with sequential execution. There was no continuous host-idleness record; CPU and GPU availability were sampled. The draft prepared again from `6205f4e2` and the `97be0ad8` tokenizer matched `build/prepared.gguf` byte for byte.
+
+All 768-token code and 1,024-token SQL staging runs stopped before `</think>`. They measure committed thinking tokens, not time to a completed answer. All four math answers and each group of letters closed reasoning and reached EOG. The math result checks independently: 70 favorable triples out of 220, with 35 + 105 + 10 complementary triples.
 
 The six forced dumps match their hashes. An independent float64 calculation from the binary logits reproduced the four top-1 changes, KL and filtered TV summaries, support changes and steps over the TV threshold. The original summary script supplied the run labels and expected rollback counts as constants; the commands and logs corroborate them. The old target-only runner inferred trims from requested length. The runner now counts completed trims and written logit rows, including a scored EOG. Counts alone do not validate restored state.
 
