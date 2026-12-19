@@ -168,10 +168,9 @@ struct Options {
         if (warmup && !trace.empty()) throw std::runtime_error("trace and warmup are separate runs");
         if (raw && merged) throw std::runtime_error("--merge-effort requires chat mode");
         if (mtp && !dflash.empty()) throw std::runtime_error("select one draft method");
-        if (probe >= 0 && (force.empty() || mtp || !dflash.empty()))
-            throw std::runtime_error("--probe-suffix is a target-only --force diagnostic");
-        if (rebuild && probe < 0) throw std::runtime_error("--probe-rebuild needs --probe-suffix");
-        if (mtp || !dflash.empty() || probe >= 0) {
+        if ((probe >= 0 || rebuild) && (force.empty() || mtp || !dflash.empty()))
+            throw std::runtime_error("probes are target-only --force diagnostics");
+        if (mtp || !dflash.empty() || probe >= 0 || rebuild) {
             if (depth < 1 || depth > 8 || !gpu || render || !trace.empty())
                 throw std::runtime_error("drafting requires --gpu --depth 1..8, no render/trace");
         } else if (depth) throw std::runtime_error("--depth needs a draft method");
@@ -277,7 +276,7 @@ int main(int argc, char ** argv) try {
     llama_context_ptr ctx(llama_init_from_model(model.get(),cp));
     if (!ctx) throw std::runtime_error("context initialization failed");
     std::unique_ptr<Draft> draft;
-    if (o.depth && o.probe < 0)
+    if (o.mtp || !o.dflash.empty())
         draft = std::make_unique<Draft>(ctx.get(),model.get(),files[0],o.dflash,o.depth,o.threads);
     llama_sampler_ptr sampler(llama_sampler_chain_init(llama_sampler_chain_default_params()));
     if (o.greedy) llama_sampler_chain_add(sampler.get(),llama_sampler_init_greedy());
@@ -287,7 +286,7 @@ int main(int argc, char ** argv) try {
         llama_sampler_chain_add(sampler.get(),llama_sampler_init_dist(o.seed));
     }
     auto * vocab = llama_model_get_vocab(model.get());
-    if (o.probe >= 0 && (o.probe >= llama_vocab_n_tokens(vocab) ||
+    if ((o.probe >= 0 || o.rebuild) && (o.probe >= llama_vocab_n_tokens(vocab) ||
         ids.size()+o.tokens+o.depth > size_t(o.ctx) || llama_n_rs_seq(ctx.get()) < unsigned(o.depth)))
         throw std::runtime_error("invalid suffix probe or insufficient context");
     json stats = {{"init_s",seconds(start)},{"prompt_tokens",ids.size()},{"gpu",o.gpu},
@@ -329,6 +328,7 @@ int main(int argc, char ** argv) try {
                 throw std::runtime_error("invalid teacher token");
     }
     double propose_s = 0, verify_s = 0;
+    int logit_rows = 0, probe_trims = 0;
     auto generate = [&](llama_tokens history, auto consume) {
       propose_s = verify_s = 0;
       Clock::time_point verify_start;
@@ -336,9 +336,11 @@ int main(int argc, char ** argv) try {
       int row = 0;
       for (int i=0; i<o.tokens; ++i) {
         const int idx = o.probe >= 0 && i ? 0 : proposals.empty() ? -1 : row;
-        if (logits.is_open() && (!i || !forced.empty()))
+        if (logits.is_open() && (!i || !forced.empty())) {
             logits.write(reinterpret_cast<char *>(llama_get_logits_ith(ctx.get(),idx)),
                          sizeof(float)*llama_vocab_n_tokens(vocab));
+            ++logit_rows;
+        }
         auto token = forced.empty() ? llama_sampler_sample(sampler.get(),ctx.get(),idx) : forced[i];
         auto now = Clock::now();
         if (!proposals.empty() && row == 0)
@@ -360,23 +362,24 @@ int main(int argc, char ** argv) try {
         }
         const int remaining = o.tokens-i-1;
         if (!remaining) break;
-        // Leave room for the correction/bonus and a full internal draft block.
+        if (o.rebuild) {
+            // Match cache and replay settings with and without the dummy suffix (docs/tuning.md).
+            llama_memory_clear(llama_get_memory(ctx.get()),true);
+            pos = 0;
+            prefill(ids);
+            for (int j = 0; j < i; ++j) eval(&forced[j],1);
+        }
         if (o.probe >= 0) {
             llama_tokens block(o.depth+1,o.probe);
             block[0] = token;
-            if (o.rebuild) {
-                // Rebuild the plain control's state, then score only this probe (docs/tuning.md).
-                llama_memory_clear(llama_get_memory(ctx.get()),true);
-                pos = 0;
-                prefill(ids);
-                for (int j = 0; j < i; ++j) eval(&forced[j],1);
-                eval(block.data(),block.size(),true);
-            } else {
-                eval(block.data(),block.size(),true);
+            eval(block.data(),block.size(),true);
+            if (!o.rebuild) {
                 pos -= o.depth;
                 Draft::trim(ctx.get(),pos);
+                ++probe_trims;
             }
         } else if (draft && remaining > 1 && pos + o.depth < o.ctx) {
+            // Leave room for the correction/bonus and a full internal draft block.
             auto t = Clock::now();
             proposals = draft->propose(history,token,remaining-1);
             verify_start = Clock::now();
@@ -449,8 +452,8 @@ int main(int argc, char ** argv) try {
         stats["verify_first_draw_s"] = verify_s;
     }
     if (!forced.empty()) {
-        int trims = draft ? draft->rollbacks : o.probe >= 0 && !o.rebuild ? o.tokens-1 : 0;
-        std::cerr << "forced rows=" << stats["generated_ids"].size() << " rollbacks=" << trims << '\n';
+        std::cerr << "forced rows=" << logit_rows
+                  << " rollbacks=" << (draft ? draft->rollbacks : probe_trims) << '\n';
         return 0;
     }
     stats["elapsed_s"] = seconds(start);

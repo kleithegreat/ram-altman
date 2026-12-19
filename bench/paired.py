@@ -73,6 +73,8 @@ def main():
             flags = ["--demand"]
         elif plan == "warm":
             flags = ["--warmup"]
+        elif kind == "serial" and args.force:
+            flags = ["--depth", str(int(depth)), "--probe-rebuild"]
         elif kind in ("probe", "rebuild") and args.force:
             width, token = depth.split(":")
             flags = ["--depth", str(int(width)), "--probe-suffix", str(int(token))]

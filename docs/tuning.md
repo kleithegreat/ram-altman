@@ -129,6 +129,8 @@ The runner links a patched copy of the pinned cache source and interposes `llama
 
 **Audit correction:** The original runs below recorded the requested buffer type. GGML can fall back to pageable CPU memory on a failed or disabled pinned allocation. With `GGML_CUDA_NO_PINNED=1` the old runner still printed `64 MiB pinned via CUDA_Host`. The runner now checks the returned buffer type and fails on fallback; without any cache uploads it reports zero allocated MiB. Historical traces are consistent with pinning but cannot certify it.
 
+The corrected build rejected the disabled-pinning control. A 1 MiB ring forced 2,682 decode wraps on 32 plain code tokens and kept the original IDs. On a busier desktop the pre-change `075837a`, `7a75483` and fixed direct paths all reproduced the 768 plain code IDs at 5,856 MiB. The following 64 MiB run failed at `cudaGraphInstantiate` (out of device memory). Initial free VRAM in this series varied from 8,429 to 9,139 MiB versus 9,424–9,436 MiB in the original staging experiments. This incomplete series cannot establish timing parity.
+
 All runs below are cache-only (zero static routed layers), plain 5,856 MiB or DFlash2 depth 3 at 4,806 MiB, 8K context, the sampling above, one process at a time. Within each plan, every run produced the same output IDs, uploaded the same bytes and made the same number of copy calls. Plain code and letter IDs match `place-0` and `letter`. 64 MiB never wrapped during decode. Peak RSS rose by about 60 MiB. One discarded plain code process warmed the OS cache before the code sweeps; other caches were not controlled.
 
 ```sh
@@ -209,6 +211,14 @@ Two processes per cell, in run order. Reads are `/proc/self/io` GB: initializati
 
 Without a limit, cache-only led by about 2% in committed throughput and 0.5 s in wall time. At 10 GiB the ten-layer split committed 15–19% more tokens per second on code and 8–14% more on the letter, with lower tail gaps. Wall time was about equal on 768 code tokens and 0.4–1.6 s shorter on the complete letter. At 8 GiB it led by 29–37% in code throughput and 1.3–3.5 s in wall time. The ten-layer split moves reads into initialization (its static suffix is uploaded once). Mean decode reads fell by 37% on code at 10 GiB, 55% at 8 GiB and 41% on the letter at 10 GiB. Single scopes, two processes per cell, unlocked clocks.
 
+## Checking the original run records
+
+From the repository root, `python3 bench/audit.py` checks the eight `stage-*` and `budget-*` result files and `forced-rebuild.json`. It needs the original ignored `build/` directories and a working `result/bin/qwen --render`. It reads the existing evidence without rerunning GPU inference. A different machine can repeat the commands in each section, but cannot recover the original raw logs from Git.
+
+The 51 recorded processes (28 generation, 7 CUPTI, 16 memory-budget) match the local runner JSON and stderr, including all committed token counts, throughput calculated from inter-token gaps, gap percentiles, and output hashes. Code and letter IDs match the earlier controls within each plan, with traces checked as prefixes. The memory rows match the scope files. The original command transcript also contains all 51 throughput/wall-time pairs and hash prefixes. The log lifetimes are consistent with sequential execution. There was no continuous host-idleness record; CPU and GPU availability were sampled. The draft prepared again from `6205f4e2` and the `97be0ad8` tokenizer matched `build/prepared.gguf` byte for byte.
+
+The six forced dumps match their hashes. An independent float64 calculation from the binary logits reproduced the four top-1 changes, KL and filtered TV summaries, support changes and steps over the TV threshold. The original summary script supplied the run labels and expected rollback counts as constants; the commands and logs corroborate them. The old target-only runner inferred trims from requested length. The runner now counts completed trims and written logit rows, including a scored EOG. Counts alone do not validate restored state.
+
 ## Correctness: 64 coding prefixes
 
 Use the first 64 committed IDs from the plain code control as a fixed continuation. Compare the target distribution at each prefix, including the initial one. `--qwen-sampling` estimates the distribution after top-k 20 and top-p .95 at temperature 1. This is an offline double-precision calculation, not a replay of GGML's float rounding, tie breaking or RNG. `support_changed` means at least one ID entered or left the retained set. TV is total variation distance; 0 means identical probabilities.
@@ -246,7 +256,7 @@ done
 
 ### One batched step on the plain state
 
-`--probe-rebuild` changes the probe so that no batched state is carried forward. Before scoring each draw, it clears memory and rebuilds the plain control's history: the prompt as one batch, then every earlier forced ID as a single-token step. It then evaluates the real ID as row 0 of the same width-2 or width-4 probe batch and reads that row. The difference from plain is therefore one batched step on an identical state. The ordinary probe instead carries each batched row-0 state forward through the rollback snapshots.
+`--probe-rebuild` changes the probe so that no batched state is carried forward. Draw 0 scores the initial prefill. For each later draw, it clears sequence memory and rebuilds the history: the prompt as one batch, then each earlier forced ID except the last as a single-token step. With `--probe-suffix`, it then evaluates the last real ID as row 0 of a width-2 or width-4 probe batch and reads that row. The ordinary probe instead carries each batched row-0 state forward through rollback. The expert cache survives the sequence reset.
 
 ```sh
 python3 bench/paired.py build/forced-rebuild --tokens 64 --prompt bench/code.txt --demand \
@@ -257,7 +267,7 @@ for i in 1 2 3 5; do
 done
 ```
 
-The plain and both ordinary probe dumps were byte-identical to the earlier runs. Rebuild logits were byte-identical with dummy IDs 17 and 12345 ([hashes and summaries](../results/forced-rebuild.json)).
+The plain and both ordinary probe dumps were byte-identical to the earlier runs. The original rebuild sweep compared dummy IDs 17 and 12345 only at width 2; those logits were byte-identical ([hashes and summaries](../results/forced-rebuild.json)).
 
 | Probe width | State before each draw | Top-1 agrees | Mean / max KL, raw (nats) | Mean / peak filtered TV | Changed support | Draws with filtered TV > 0.05 |
 |---|---|---:|---:|---:|---:|---:|
@@ -266,4 +276,27 @@ The plain and both ordinary probe dumps were byte-identical to the earlier runs.
 | 2 | Rebuilt as plain | 63/64 (draw 53) | 0.00270 / 0.0844 | 0.0118 / 0.2038 | 2 | 3 |
 | 4 | Rebuilt as plain | 63/64 (draw 53) | 0.00169 / 0.0546 | 0.0110 / 0.1607 | 5 | 2 |
 
-A single batched step on the exact serial state already changes the target distribution. At draw 53 it moved ID 606 from 50.6% to 33.6% (width 2) or 36.1% (width 4), and ID 835 became the top choice. The carried-forward probes kept 606 on top there (52.5–52.6%). Rebuilt probes did not flip draws 30 or 32; ID 364 stayed at 52.1–56.4% and ID 1536 at 53.7–54.1%. Carrying batched states forward roughly doubled mean KL and filtered TV and changed the support at more draws. Every flip in these runs was a near-tie: neither run's top choice exceeded 56.5%. Dummy independence holds in both modes, which excludes contamination through the dummy rows. The divergence is numerical: row 0 of a multi-row ubatch differs from a single-token evaluation, and the state carries that difference forward. These are logits, not per-layer activations, and kernels are not yet attributed.
+At draw 53 the rebuilt probes moved ID 606 from 50.6% to 33.6% (width 2) or 36.1% (width 4), and ID 835 became the top choice. The carried-forward probes kept 606 on top there (52.5–52.6%). Rebuilt probes did not flip draws 30 or 32; ID 364 stayed at 52.1–56.4% and ID 1536 at 53.7–54.1%. Carrying batched states forward increased mean KL by 2.26× and 2.90× respectively, and roughly doubled mean filtered TV. Neither side of any flip exceeded 56.5% filtered probability, but the peak filtered TV was **higher** with rebuilds. The results do not establish harmless rounding, eliminate all suffix dependencies or validate partial rollbacks.
+
+### Matched serial rebuild control
+
+The original plain comparison also changed the expert cache (5,856 vs 4,806 MiB) and recurrent replay capacity (`n_rs_seq=0` vs 1 or 3). Use `--probe-rebuild` without `--probe-suffix` (`serial:N`) to rebuild each prefix under the same replay setting as a batched probe, then evaluate its last real token alone. No drafter or rollback is involved in either rebuild mode.
+
+```sh
+python3 bench/paired.py build/audit-prefix --tokens 64 --prompt bench/code.txt --demand \
+  --gpu-expert-layers 0 --cache 4806 --force build/depth-code/0.json \
+  plain probe:1:17 probe:3:17 serial:1 serial:3 rebuild:1:17 rebuild:3:12345
+sha256sum build/audit-prefix/*.bin
+```
+
+On the RTX 3080, all seven 64-row dumps matched the [original hashes](../results/forced-rebuild.json) as follows. Each comparison covered 15,892,480 float32 logits. The teacher IDs, prompt, template, context and demand paging were as above. These were forced target evaluations, without sampling, speculation, staging or deliberate OS cache eviction.
+
+| Dump indices | Mode | Byte-identical original |
+|---|---|---|
+| 0, 3, 4 | Plain and serial rebuild with 1 or 3 replay slots | Plain, `97c8e8f9…` |
+| 1, 2 | Carried probes with dummy 17 | Width 2 `b6970fda…`, width 4 `6d4a3274…` |
+| 5, 6 | Rebuilt probes with dummy 17 and 12345 respectively | Width 2 `016a2377…`, width 4 `4d93bd2c…` |
+
+The width-4 rebuild with dummy 12345 matched the original with 17, extending the suffix check. Changing cache size and replay capacity did not change the serial results here. A batched last step was sufficient for the draw-53 flip even without rollback. Equal output logits do not prove every hidden state is equal. Locating the first differing activation, testing partial acceptance and distinguishing numerical effects from a kernel defect remain open.
+
+As an early-stop check, replacing the second teacher ID with EOG 248046 and requesting three draws wrote two rows matching the corresponding dumps. The width-4 carried probe recorded one completed trim, and both serial and width-4 rebuilds recorded zero.

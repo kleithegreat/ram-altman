@@ -20,7 +20,9 @@ The [depth and placement sweeps, CUPTI traces and coding-prefix controls](tuning
 
 **Memory-limited host:** under [10 and 8 GiB cgroup limits](tuning.md#memory-limited-host) the ten-layer split beat cache-only by 15–37% in committed **code** throughput with lower tail gaps. Code wall times overlapped at 10 GiB. Without a limit cache-only led by about 2%.
 
-**Correctness gate:** [coding-prefix controls](tuning.md#correctness-64-coding-prefixes) found a changed top prediction at each tested draft depth, reproducible without the drafter. A [rebuild control](tuning.md#one-batched-step-on-the-plain-state) showed that one batched step on the exact plain state already shifts the distribution and flipped a different near-tie; carrying batched states forward doubled mean KL and TV. Per-layer activations and kernel attribution remain open. Do this before considering speculation as a default.
+**Correctness gate:** [coding-prefix controls](tuning.md#correctness-64-coding-prefixes) found a changed top prediction at each tested draft depth, reproducible without the drafter. [Matched serial rebuilds](tuning.md#matched-serial-rebuild-control) reproduced plain logits byte for byte; batching only the last step flipped draw 53 without rollback. Per-layer activations, kernel attribution and partial rollback validation remain open. Keep plain as the reference.
+
+**Evidence audit:** [reconcile the original summaries](tuning.md#checking-the-original-run-records) with `python3 bench/audit.py` on the measurement host.
 
 ## Experiment order and decision criteria
 
