@@ -7,7 +7,7 @@
 - **Current build.** nixpkgs llama.cpp **v1.1.1** with bundled **GGML 1.2.0**, run as a native CPU backend plus a separately built **CUDA sm86 plugin** (CUDA 13.5 dev environment). It already runs the Qwen4 graph with lazy PLE and either static or cached experts. All correctness references come from this build.
 - **Candidate upgrade.** Upstream [`858a5fe`](https://github.com/ggml-org/llama.cpp/commit/858a5fe92ce14f6609dedddaec987290147a7cac) has native DFlash2 tap handling and NemoChonk support. It is not a drop-in replacement.
 - **First challenger.** Magnitude [`fec4024`](https://github.com/magnitudedev/magnitude/commit/fec4024a5d158c6f66be1c96cf9d698fe7568926).
-- **First optimization target.** Reduce late expert transfers and page faults. The expert working set exceeds VRAM and expert hits can avoid both PCIe and disk traffic. Keep the graph, tokenizer and reference CPU dispatch available while replacing individual kernels.
+- **Memory constraint.** The expert working set exceeds VRAM. Expert hits can avoid both PCIe and disk traffic. Measure placement and page faults across [agent turns](agent.md) before replacing individual kernels.
 
 | Item | Pin | Role |
 |---|---|---|

@@ -314,7 +314,7 @@ python3 bench/paired.py build/auto-warm --prompt bench/code.txt --tokens 384 --s
   --gpu-expert-layers 10 --cache 1550 --demand warm warm+auto warm+auto warm
 ```
 
-On the [8 GiB letter](../results/read-letter.jsonl), both adaptive runs switched on once and issued hints for 97.4% of uploaded bytes. All five outputs matched the original 1,448 plain IDs through EOG. After the first conditioning run, mean throughput was **59.91 adaptive vs 58.09 direct**, wall time 32.75 vs 33.89 s and p99 32.8 vs 37.8 ms. The individual times overlap. On the [repeated code control](../results/auto-warm.jsonl), neither adaptive run issued any hints. Mean rates were 72.47 adaptive vs 72.97 direct, within the observed run-to-run spread. The two controls demonstrate policy selection, not superiority over fixed hints. Keep it opt-in.
+On the [8 GiB letter](../results/read-letter.jsonl), both adaptive runs switched on once and issued hints for 97.4% of uploaded bytes. All five outputs matched the original 1,448 plain IDs through EOG. After the first conditioning run, mean throughput was **59.91 adaptive vs 58.09 direct**, wall time 32.75 vs 33.89 s and p99 32.8 vs 37.8 ms. The individual times overlap. On the [repeated code control](../results/auto-warm.jsonl), neither adaptive run issued any hints. Mean rates were 72.47 adaptive vs 72.97 direct, within the observed run-to-run spread. These runner controls demonstrate policy selection, not superiority over fixed hints. Adaptive hints are opt-in for `qwen` and the default for [persistent serving](serving.md#memory-and-placement).
 
 ## Checking the original run records
 

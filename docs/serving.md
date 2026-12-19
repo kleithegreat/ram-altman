@@ -7,7 +7,7 @@ nix run .#server -- --plan
 nix run .#server
 ```
 
-Wait for `listening on ...`, then visit <http://127.0.0.1:18080/>. Stop with Ctrl+C. For a stable command path, `nix build .#server -o build/server` and use `build/server/bin/ram-server`. `--plan` and `--long` are launcher flags; put them before upstream options such as `--port 18081`. The server needs the existing ISTA IQ3_XXS and Q8_0 PLE files in the Magnitude cache, or set `MODEL` to a local first shard and `PLE` to its n-gram GGUF. No Magnitude service is required.
+Wait for `listening on ...`, then visit <http://127.0.0.1:18080/>. Stop with Ctrl+C. For a stable command path, `nix build .#server -o build/server` and use `build/server/bin/ram-server`. Put launcher flags (`--plan`, `--long`, `--lean-host`, `--q3-xl`) before upstream options such as `--port 18081`. The server uses the existing ISTA IQ3_XXS and Q8_0 PLE files in the Magnitude cache or [explicit `MODEL` and `PLE` paths](runner.md#run). No Magnitude service is required.
 
 ## Trying ISTA Q3_K_XL
 
@@ -77,12 +77,9 @@ python3 bench/serve_context.py --filler 300000 --three
 
 The smoke test uses a mock weather tool. The context check puts a word before repetitive filler and asks for it at the end. Inspect the actual prompt count, finish reason and recall separately. This easy retrieval task exercises allocation, ingest and decode; it cannot establish long-document quality or typical prefill throughput.
 
-For a numerical check, make a greedy reference with the server stopped, then send its exact input IDs to the native `/completion` route. This bypasses the HTTP chat template, parser and sampling variability. Use the same prompt for both files.
+For a numerical check, [build the reference runner and plugin](runner.md#build) with the server stopped, then send its exact input IDs to the native `/completion` route. This bypasses the HTTP chat template, parser and sampling variability. Use the same prompt for both files.
 
 ```sh
-nix build
-mkdir -p build
-nix build .#backend -o build/backend
 result/bin/qwen --merge-effort --render < bench/code.txt > build/prompt.json
 result/bin/qwen --merge-effort --gpu --greedy --demand --gpu-expert-layers 6 \
   --cache-mib 1500 --ctx 65536 --tokens 128 --stats build/reference.json \
