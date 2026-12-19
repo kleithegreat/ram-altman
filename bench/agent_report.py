@@ -33,12 +33,12 @@ def verify_repo(meta, raw_turns, check):
         request, run = raw["request"], raw["response"]
         check(request["messages"] == messages, label + " history")
         sampling = dict(model="qwen4", temperature=1.0, top_p=.95, top_k=20, min_p=0.0,
-                        reasoning_effort="high", max_tokens=1024)
+                        reasoning_effort="high", max_tokens=repo_session.CODE_LIMIT if label == "code" else 1024)
         check(sampling.items() <= request.items(), label + " sampling")
         check(not run["tool_calls"], label + " unexpected tool")
         return dict(role="assistant", content=run["content"], reasoning_content=run["reasoning"]), run["finish_reason"]
 
-    repo_session.conversation(files, replay)
+    repo_session.conversation(files, replay, code=meta.get("repo_code", False))
 
 
 def prompt_prefixes(root, props, raw_turns, check):
@@ -84,7 +84,10 @@ def report(path, detailed=False, token_root=None):
     check(repo or not token_root, "--token-root requires a repository session")
     raw_turns = {}
     if repo:
-        check(labels == list(repo_session.ANSWERS), "repository turn order")
+        expected = list(repo_session.ANSWERS)
+        if meta.get("repo_code"):
+            expected.append("code")
+        check(labels == expected, "repository turn order")
         check(turns[0]["timings"]["cache_n"] == 0 and 49000 <= turns[0]["timings"]["prompt_n"] <= 53000,
               "uncached repository prompt")
     else:

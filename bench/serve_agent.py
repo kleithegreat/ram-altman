@@ -34,7 +34,8 @@ def free_mib():
 
 def request(args, pid, label, messages):
     payload = dict(model="qwen4", messages=messages, stream=True, stream_options={"include_usage": True},
-                   tools=[TOOL], seed=args.seed, max_tokens=1024, reasoning_effort="high",
+                   tools=[TOOL], seed=args.seed, max_tokens=repo_session.CODE_LIMIT if label == "code" else 1024,
+                   reasoning_effort="high",
                    temperature=1.0, top_p=.95, top_k=20, min_p=0.0)
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
     before = snapshot(pid)
@@ -104,9 +105,11 @@ def main():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--lookup", type=Path, help="start with the same saved lookup.json tool call on a fresh slot")
     mode.add_argument("--repo", action="store_true", help="replay the pinned 50K repository tool history")
+    mode.add_argument("--repo-code", action="store_true", help="append a coding task to --repo; save without executing")
     p.add_argument("out", type=Path)
     p.add_argument("options", nargs=argparse.REMAINDER)
     args = p.parse_args()
+    args.repo = args.repo or args.repo_code
     args.chat, args.timeout = False, 900
     root = f"http://127.0.0.1:{args.port}"
     args.base_url = root + "/v1"
@@ -147,11 +150,13 @@ def main():
                         props=props, seed=args.seed, initial=snapshot(proc.pid), free_mib=free_mib())
             if args.repo:
                 meta["repo_revision"] = repo_session.REVISION
+                meta["repo_code"] = args.repo_code
                 meta["cache_max_batch"] = int(os.getenv("RAM_CACHE_MAX_BATCH", 32))
                 meta["offload_min_batch"] = int(os.getenv("GGML_OP_OFFLOAD_MIN_BATCH", 32))
             (args.out / "meta.json").write_text(json.dumps(meta))
             if args.repo:
-                repo_session.conversation(source, lambda label, messages: request(args, proc.pid, label, messages))
+                repo_session.conversation(source, lambda label, messages: request(args, proc.pid, label, messages),
+                                          code=args.repo_code)
             else:
                 conversation(args, proc.pid, source)
         finally:
@@ -165,7 +170,7 @@ def main():
             proc.stdout.close()
         if proc.returncode:
             raise RuntimeError(f"server exited with {proc.returncode}")
-    expected = len(repo_session.ANSWERS) if args.repo else (4 if args.lookup else 5)
+    expected = len(repo_session.ANSWERS) + args.repo_code if args.repo else (4 if args.lookup else 5)
     if not untruncated((args.out / "server.log").read_text(), expected):
         raise RuntimeError(f"expected {expected} untruncated requests")
 

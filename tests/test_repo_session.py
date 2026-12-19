@@ -73,3 +73,14 @@ class RepoSession(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         run(seen, label, mutate)
                     self.assertEqual(list(seen)[-1], label)
+
+    def test_code_continues_rewound_history(self):
+        seen = {}
+        def ask(label, messages):
+            seen[label] = copy.deepcopy(messages)
+            if label == "code":
+                return {"content": "def summarize(turns): return {}"}, "stop"
+            return reply(label), "stop"
+        rs.conversation(FILES, ask, code=True)
+        self.assertEqual(seen["code"][:-1], seen["rewind"] + [reply("rewind")])
+        self.assertEqual(seen["code"][-1]["role"], "user")

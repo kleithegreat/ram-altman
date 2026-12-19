@@ -13,6 +13,22 @@ tests/test_chat_bench.py tools/chat_bench.py tools/compare.py tools/model-paths.
 tools/qwen tools/replay.py tools/serve""".split()
 EXTRA = "bench/storage.py"
 ANSWERS = {"repo": [9, 18080, 600], "tool": 3, "follow": 42, "edit": 16, "repeat": 16, "rewind": 8}
+CODE_LIMIT = 8192
+CODE = """Write a standalone Python 3.11 module for our benchmark reports. Return only Python
+source, no markdown, tools or test runner. Use only the standard library. Implement
+summarize(turns), taking a list of dictionaries. Each has session (string), prompt_n,
+cache_n and predicted_n (nonnegative integer counts), predicted_ms (nonnegative float),
+first_output_ms (nonnegative float or None) and optionally warmup (bool, default False).
+Ignore warmup rows entirely. Return a dict keyed by session, with exactly these fields
+per measured session:
+- turns: measured row count
+- reuse: sum(cache_n) divided by sum(prompt_n + cache_n), None for zero denominator
+- decode_tps: pooled committed decode tokens per second; include only rows with
+  predicted_n > 1 AND predicted_ms > 0 in both sums. Each contributes predicted_n - 1
+  tokens and predicted_ms milliseconds. None if no eligible rows.
+- p95_ms: discard None first_output_ms values, sort, then linearly interpolate at
+  zero-based index 0.95*(n-1); None if no values.
+Sessions may be interleaved. Do not round. Include type hints and document the metrics."""
 
 
 def load():
@@ -43,7 +59,7 @@ def correct(label, content):
     return json.dumps(value) == json.dumps(ANSWERS[label])
 
 
-def conversation(files, ask):
+def conversation(files, ask, code=False):
     history = [user("Read the benchmark, build, inference and client files in this checkout "
                     "for a review of the runtime defaults. Do not run any code.")]
     for i, path in enumerate(FILES):
@@ -71,4 +87,9 @@ def conversation(files, ask):
                             ("edit", "What is the largest iodepth tested for 4k random reads?"),
                             ("repeat", "What is the largest iodepth tested for 4k random reads?")):
         answer(label, tool + [user(f"In that same file, {question} Reply with only the integer. No tools.")])
-    answer("rewind", storage("What iodepth does the sequential read use?"))
+    branch = storage("What iodepth does the sequential read use?")
+    rewind = answer("rewind", branch)
+    if code:
+        msg, finish = ask("code", branch + [rewind, user(CODE)])
+        if finish != "stop" or "tool_calls" in msg or not msg["content"].strip():
+            raise ValueError("code: expected a complete source response")
