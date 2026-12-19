@@ -1,6 +1,6 @@
 # Multi-turn agent benchmark
 
-Run from the repository root with the GPU free. Each invocation starts a fresh [native server](serving.md) on port 18081, keeps one slot for five streaming Chat Completions requests and shuts down. Use a new output directory each time.
+Run from the repository root with the GPU free. Each invocation starts a fresh [native server](serving.md) on port 18081, keeps one slot across streaming Chat Completions requests and shuts down. Use a new output directory each time.
 
 ```sh
 mkdir -p build
@@ -8,7 +8,7 @@ nix build .#server -o build/server
 python3 bench/serve_agent.py build/agent
 ```
 
-The [benchmark](../bench/serve_agent.py) asks IQ3_XXS to inspect `tools/chat_bench.py`. It accepts only one `read_file` call for that exact path and returns the file with the matching call ID. No model-generated code runs. The next requests preserve the assistant's reasoning and tool history.
+By default the [benchmark](../bench/serve_agent.py) asks IQ3_XXS to inspect `tools/chat_bench.py`. It accepts only one `read_file` call for that exact path and returns the file with the matching call ID. No model-generated code runs. The next requests preserve the assistant's reasoning and tool history.
 
 | Turn | What changes | Required result |
 |---|---|---|
@@ -24,6 +24,26 @@ Each answer must stop naturally. This is a file lookup and prefix-reuse test, no
 
 * `cache_n` is the reused prefix; `prompt_n` counts newly evaluated positions, including replay. `predicted_n` includes thinking. [Client clocks](chat.md#reading-a-report) distinguish first streamed output from first visible content. The tool-only response has no visible answer. Gaps are between SSE events, not individual token timings.
 * [Process counters](../bench/serve_memory.py) cover each POST through `[DONE]`. `read_bytes` includes readahead and `major_faults` counts major page faults. Record initial counters separately: moving work into startup can reduce request reads. RSS and swap are process snapshots; available RAM and free VRAM are host and device snapshots. These are not peaks. No eviction or priming of the Linux page cache.
+
+## Repository history
+
+```sh
+python3 bench/serve_agent.py --repo build/repo-4a --n-cpu-moe 34 --moe-cache-mib 1664 --ctx-checkpoints 4
+python3 bench/agent_report.py --detailed build/repo-4a
+```
+
+The [fixture](../bench/repo_session.py) uses `git show` at `e792e7afcebee4a20c6cd62ef9adcb22706ad144`. This commit must exist locally. It replays 31 scripted `read_file` calls with real source, build and test files, then appends a 32nd file. The tool calls and IDs are fixed for repeatability; the model generates each answer live. The harness preserves assistant reasoning in history and checks natural stops and exact JSON values. This measures retrieval and prefix reuse, not tool selection or the ability to implement a patch.
+
+| Turn | Change | Check |
+|---|---|---|
+| `repo` | Fresh slot, about 50K tokens | CUDA trial count, server port and client timeout: `[9, 18080, 600]` |
+| `tool` | Append the answer, a new user request and `bench/storage.py` tool exchange | fio runtime: `3` |
+| `follow` | Ask about the same tool output | Random seed: `42` |
+| `edit` | Replace the follow-up | Largest 4k random read queue depth: `16` |
+| `repeat` | Resubmit the exact edited request | `16` |
+| `rewind` | Replace the earlier user request before the last tool call | Sequential read queue depth: `8` |
+
+The reporter reconstructs each history from Git and the raw replies, matches hashes and counters to the local artifacts, and checks prompt and generation timing against the log. Compare request hashes across runs: a different generated answer or reasoning can alter subsequent inputs. `--detailed` adds per-turn storage reads, major faults, memory snapshots, client gap percentiles and process-wide upload and hint totals from shutdown. These totals include startup. `checkpoints` and `min_step` are explicit command-line overrides; null means no override was recorded.
 
 ## Placement comparison
 

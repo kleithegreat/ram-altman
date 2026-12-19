@@ -6,12 +6,35 @@ import json
 from pathlib import Path
 import re
 
+if __package__:
+    from . import repo_session
+else:
+    import repo_session
+
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def report(path):
+def verify_repo(meta, raw_turns, check):
+    files = repo_session.load()
+    check(meta["repo_revision"] == repo_session.REVISION, "repository revision")
+    check(repo_session.fingerprint(files) == meta["source_sha256"], "repository files")
+
+    def replay(label, messages):
+        raw = raw_turns[label]
+        request, run = raw["request"], raw["response"]
+        check(request["messages"] == messages, label + " history")
+        sampling = dict(model="qwen4", temperature=1.0, top_p=.95, top_k=20, min_p=0.0,
+                        reasoning_effort="high", max_tokens=1024)
+        check(sampling.items() <= request.items(), label + " sampling")
+        check(not run["tool_calls"], label + " unexpected tool")
+        return dict(role="assistant", content=run["content"], reasoning_content=run["reasoning"]), run["finish_reason"]
+
+    repo_session.conversation(files, replay)
+
+
+def report(path, detailed=False):
     def check(ok, field):
         if not ok:
             raise ValueError(f"{path}: inconsistent {field}")
@@ -29,12 +52,19 @@ def report(path):
     check(int(ctx) == settings["n_ctx"] and settings["params"]["speculative.types"] == "none", "slot")
     turns = list(map(json.loads, (path / "turns.jsonl").read_bytes().splitlines()))
     labels = [t["turn"] for t in turns]
-    expected = ["file", "append", "edit", "repeat"]
-    check(labels in (expected, ["lookup", *expected]), "turn order")
+    repo = "repo_revision" in meta
+    raw_turns = {}
+    if repo:
+        check(labels == list(repo_session.ANSWERS), "repository turn order")
+        check(turns[0]["timings"]["cache_n"] == 0 and 49000 <= turns[0]["timings"]["prompt_n"] <= 53000,
+              "uncached repository prompt")
+    else:
+        expected = ["file", "append", "edit", "repeat"]
+        check(labels in (expected, ["lookup", *expected]), "turn order")
     check(re.findall(r"truncated = (\d+)", log) == ["0"] * len(turns), "truncation")
     evals = re.findall(r"\|\s+(?:prompt )?eval time =\s+([\d.]+) ms /\s+(\d+) tokens", log)
     check(len(evals) == 2 * len(turns), "evaluation count")
-    check(turns[-1]["request_sha256"] == turns[-2]["request_sha256"], "repeat")
+    check(turns[labels.index("repeat")]["request_sha256"] == turns[labels.index("edit")]["request_sha256"], "repeat")
     initial = prev = meta["initial"]
     for i, t in enumerate(turns):
         label = t["turn"]
@@ -44,7 +74,10 @@ def report(path):
         check(digest(body) == t["request_sha256"] and request["seed"] == meta["seed"], label)
         text = json.dumps([run["reasoning"], run["content"]]).encode()
         check(digest(text) == t["text_sha256"] and run["finish_reason"] == t["finish"], label)
-        if label == "lookup":
+        check(len(run["reasoning"]) == t["reasoning_chars"] and len(run["content"]) == t["content_chars"], label)
+        if repo:
+            raw_turns[label] = raw
+        elif label == "lookup":
             call, = run["tool_calls"]
             check(t["finish"] == "tool_calls" and call["function"]["name"] == "read_file", label)
             check(json.loads(call["function"]["arguments"]) == {"path": "tools/chat_bench.py"}, label)
@@ -66,9 +99,14 @@ def report(path):
         for key in ("read_bytes", "major_faults"):
             check(prev[key] <= before[key] <= after[key] and after[key]-before[key] == t[key], key)
         check(after["rss_kib"] == t["rss_kib"] and raw["free_mib"] == t["free_mib"], label)
+        if detailed:
+            check(all(after[key] == t[key] for key in ("swap_kib", "available_kib")), label)
+            gaps = t["gaps_ms"]
+            check(gaps == run["client"]["output_gap_ms"]
+                  and all(gaps[p] is None or gaps[p] >= 0 for p in ("p95", "p99")), label)
         prev = after
 
-    return dict(session=path.name, source_sha256=meta["source_sha256"], seed=meta["seed"],
+    row = dict(session=path.name, source_sha256=meta["source_sha256"], seed=meta["seed"],
                 template_sha256=digest(props["chat_template"].encode()), build=props["build_info"],
                 ctx=int(ctx), k=k, v=v, static=int(layers), cache_mib=int(budget[1]), projected_mib=int(budget[2]),
                 plan_free_mib=int(free), ready_s=meta["ready_s"], initial_reads=initial["read_bytes"],
@@ -78,10 +116,30 @@ def report(path):
                                  ("request_sha256", "text_sha256", "first_output_ms", "first_content_ms", "elapsed_ms")},
                 **{key: [t["timings"][key] for t in turns] for key in
                    ("cache_n", "prompt_n", "predicted_n", "prompt_ms", "predicted_ms")})
+    if repo:
+        verify_repo(meta, raw_turns, check)
+        def option(*names):
+            return next((int(cmd[i+1]) for i, arg in enumerate(cmd) if arg in names), None)
+
+        row.update(repo_revision=meta["repo_revision"], readahead=meta["readahead"], staging_mib=meta["staging_mib"],
+                   checkpoints=option("--ctx-checkpoints", "-ctxcp"), min_step=option("--checkpoint-min-step", "-cms"),
+                   reasoning_chars=[t["reasoning_chars"] for t in turns])
+    if detailed:
+        shutdown = re.findall(r"^ram: demand=1 layers=\d+ uploads=(\d+) bytes hints=(\d+)$", log, re.M)
+        check(len(shutdown) == log.count("ram: demand=") == 1, "shutdown totals")
+        (uploads, hints), = shutdown
+        row.update(read_bytes=[t["read_bytes"] for t in turns],
+                   major_faults_delta=[t["major_faults"] for t in turns],
+                   **{key: [t[key] for t in turns] for key in ("rss_kib", "swap_kib", "available_kib")},
+                   **{f"{p}_gap_ms": [t["gaps_ms"][p] for t in turns] for p in ("p95", "p99")},
+                   uploads_bytes=int(uploads), hint_calls=int(hints))
+    return row
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sessions", nargs="+", type=Path)
-    for directory in parser.parse_args().sessions:
-        print(json.dumps(report(directory), separators=(",", ":")))
+    parser.add_argument("--detailed", action="store_true", help="append per-turn memory, gap and shutdown totals")
+    args = parser.parse_args()
+    for directory in args.sessions:
+        print(json.dumps(report(directory, args.detailed), separators=(",", ":")))

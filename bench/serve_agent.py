@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import time
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from bench import repo_session
 from bench.serve_memory import delta, snapshot
 from tools import chat_bench
 
@@ -98,14 +100,17 @@ def main():
     p.add_argument("--port", type=int, default=18081)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--server", default="build/server/bin/ram-server")
-    p.add_argument("--lookup", type=Path, help="start with the same saved lookup.json tool call on a fresh slot")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--lookup", type=Path, help="start with the same saved lookup.json tool call on a fresh slot")
+    mode.add_argument("--repo", action="store_true", help="replay the pinned 50K repository tool history")
     p.add_argument("out", type=Path)
     p.add_argument("options", nargs=argparse.REMAINDER)
     args = p.parse_args()
     args.chat, args.timeout = False, 900
     root = f"http://127.0.0.1:{args.port}"
     args.base_url = root + "/v1"
-    source = Path(SOURCE).read_text()
+    source = repo_session.load() if args.repo else Path(SOURCE).read_text()
+    fingerprint = repo_session.fingerprint(source) if args.repo else digest(source.encode())
     args.out.mkdir(parents=True, exist_ok=False)
     cmd = [args.server, *args.options, "--port", str(args.port)]
     started = time.perf_counter()
@@ -136,10 +141,16 @@ def main():
             if (props["total_slots"] != 1 or "IQ3_XXS" not in props["model_path"]
                     or settings["params"]["speculative.types"] != "none"):
                 raise ValueError("expected one plain IQ3_XXS slot")
-            meta = dict(ready_s=time.perf_counter()-started, command=cmd, source_sha256=digest(source.encode()),
+            meta = dict(ready_s=time.perf_counter()-started, command=cmd, source_sha256=fingerprint,
+                        readahead=os.getenv("RAM_READAHEAD", "auto"), staging_mib=int(os.getenv("RAM_STAGING_MIB", 0)),
                         props=props, seed=args.seed, initial=snapshot(proc.pid), free_mib=free_mib())
+            if args.repo:
+                meta["repo_revision"] = repo_session.REVISION
             (args.out / "meta.json").write_text(json.dumps(meta))
-            conversation(args, proc.pid, source)
+            if args.repo:
+                repo_session.conversation(source, lambda label, messages: request(args, proc.pid, label, messages))
+            else:
+                conversation(args, proc.pid, source)
         finally:
             proc.terminate()
             try:
@@ -151,7 +162,7 @@ def main():
             proc.stdout.close()
         if proc.returncode:
             raise RuntimeError(f"server exited with {proc.returncode}")
-    expected = 4 if args.lookup else 5
+    expected = len(repo_session.ANSWERS) if args.repo else (4 if args.lookup else 5)
     if (args.out / "server.log").read_text().count("truncated = 0") != expected:
         raise RuntimeError(f"expected {expected} untruncated requests")
 
