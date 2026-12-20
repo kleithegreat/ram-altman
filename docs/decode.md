@@ -76,6 +76,34 @@ PY
 
 The original debug logs show 433 prompt tokens, starts `0, 160, 177, 429` and first IDs **1596 vs 9764** at 32/32, **9764 vs 9764** at 16/8. Compare the full logged sequences and `choices` in the saved responses as well. For per-layer traces set `os.environ["LLAMA_MOE_CACHE_TRACE"] = str((path / "routes.bin").resolve())` before `with server(args)`. Keep verbose logs and traces out of timed runs.
 
+### Prefill width sweep
+
+[`prefill_sweep.py`](../bench/prefill_sweep.py) starts one fresh server per pinned placement and sends the original tool prompt first, then synthetic variants with a different user-message tail. It requests one sample per chat, seed 42, no prompt reuse; expert cache and OS pages persist. The [probe](../bench/http_probe.cpp) records input IDs and positions from `llama_process`, the backend and weight source of each submitted MoE down projection, and the full 248,320 FP32 logits **before** `common_sampler_sample`. Use only on these local fixtures: raw logs include token IDs. The probe targets the pinned ABI and is separate from the serving binary.
+
+```bash
+nix build .#probe --builders '' -o build/probe
+out=$(mktemp -d build/widths-XXXXXX)
+python3 -B bench/prefill_sweep.py "$out/32-32"
+python3 -B bench/prefill_sweep.py "$out/16-8" --offload 16 --lookup 8
+python3 -B bench/prefill_sweep.py "$out/5-32" --offload 5
+# Offline: repeat for each output directory.
+python3 -B bench/prefill_sweep.py --audit "$out/32-32"
+```
+
+The audit requires the exact rendered prompt and **160 + width + 252 + 4** positions in both runs. The two bulk batches schedule GPU projections for layers 0–38; the final four positions use lookup on all host-backed layers and ordinary GPU projections on the static suffix. In each middle batch's route string, character `i` is layer `i`: `L` = GPU cache bank, `G` = other GPU projection (including bulk copies), `C` = CPU. These are scheduled nodes, not hits or kernel counts. In batches without output positions the final FFN has no output rows; layer 39 still appears in the graph (`C` on dynamic-only, `G` on static). Logit equality is byte-for-byte; `max_abs` is the largest absolute logit difference across the vocabulary. Compare placements **within** a width, never two different prompts as if they were the same history.
+
+### Server profiling
+
+For host timing without dumping logits, preload the same probe in a separate dynamic-only diagnostic. `decode_report.py` checks sampled IDs against the response and requires 40 eight-ID readbacks per timed step. It sums the warm SQL, prose and repeated-code steps, excluding the first sample of each. Keep the preload local to this command.
+
+```bash
+LD_PRELOAD="$PWD/build/probe/lib/probe.so" python3 -B bench/serve_decode.py \
+    "$out/profile" --n-cpu-moe 40 --moe-cache-mib 4605
+python3 -B bench/decode_report.py "$out/profile"
+```
+
+`read_ns` measures 32-byte I32 get calls; `read_sync_ns` measures the next explicit backend sync. `other_sync_ns` includes scheduler waits **before** the copy callback, which can already have drained earlier GPU work. `fill_ns` and `map_ns` time the cache-bank and slot-map set calls. These host intervals inside `llama_process` can include paging and device waits; they do not measure GPU execution time or potential savings. `sampling_ns` times the common sampler after synchronizing, outside `llama_process`. The probe adds overhead; never use these runs to rank throughput.
+
 ## Local evidence
 
 The [short](../results/serve-decode.jsonl) and [repository](../results/agent-decode.jsonl) summaries are tracked. Raw responses, IDs, logs and traces are local to the measurement host under ignored `build/`. If present, audit them **without starting a server**:

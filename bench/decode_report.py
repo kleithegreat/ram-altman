@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -15,6 +16,16 @@ FILES = sorted([f"{i}.json" for i in range(len(TASKS))] + ["meta.json"])
 NEUTRAL = dict(temperature=1, top_k=20, min_p=0, typical_p=1, top_n_sigma=-1, repeat_penalty=1, presence_penalty=0,
                frequency_penalty=0, dry_multiplier=0, xtc_probability=0, mirostat=0, ignore_eos=False, n_probs=0,
                dynatemp_range=0, logit_bias=[], grammar="", backend_sampling=False)
+
+
+def profile(log, ids, check):
+    samples = [list(map(int, s.split())) for s in re.findall(r"^probe: sample (.*)$", log, re.M)]
+    check([s[0] for s in samples] == [t for _, tokens in ids for t in tokens], "probe sample IDs")
+    n = len(ids[0][1])
+    warm = [s[1:] for i, s in enumerate(samples) if i >= n and i % n]
+    fields = ("sampling_ns", "router_reads", "read_ns", "read_sync_ns", "fill_bytes", "fill_ns", "map_ns", "other_sync_ns")
+    check(all(len(s) == len(fields) and s[1] == 40 and min(s) >= 0 for s in warm), "probe decode counts")
+    return dict(steps=len(warm), **dict(zip(fields, map(sum, zip(*warm)))))
 
 
 def report(path):
@@ -71,6 +82,9 @@ def report(path):
                              request_sha256=digest(json.dumps(body, sort_keys=True).encode()),
                              tokens_sha256=digest(json.dumps(out).encode()), swap_kib=previous["swap_kib"], **io))
     check(ids[0] == ids[3], "code requests differ in prompt or generated IDs")
+    if "probe:" in log:
+        check(row["static"] == 0 and "probe: logits" not in log, "profile requires dynamic-only timing probe")
+        row["probe"] = profile(log, ids, check)
     tail = requests[1:]
     row["requests"] = requests
     row["decode_tps"] = 1000*sum(x["predicted_n"]-1 for x in tail)/sum(x["predicted_ms"] for x in tail)

@@ -112,6 +112,11 @@
         install -Dm644 ${llama.src}/LICENSE $out/share/licenses/ggml/LICENSE
       '';
       runner = mkRunner false;
+      probe = pkgs.runCommandCC "ram-http-probe" { buildInputs = [ llama ]; } ''
+        mkdir -p $out/lib
+        g++ -std=c++20 -Wall -Wextra -O2 -fPIC -shared -isystem ${llama.src}/src \
+          ${./bench/http_probe.cpp} -lllama -lggml-base -o $out/lib/probe.so
+      '';
       server = pkgs.runCommand "ram-server" {
         nativeBuildInputs = [ pkgs.makeWrapper ];
         meta.mainProgram = "ram-server";
@@ -123,7 +128,7 @@
         wrapProgram $out/bin/ram-server --set-default GGML_BACKEND_PATH ${backend}/lib/ggml-cuda.so
       '';
     in {
-      packages.${system} = { inherit hardware backend cpu server; default = runner; profile = mkRunner true; };
+      packages.${system} = { inherit hardware backend cpu server probe; default = runner; profile = mkRunner true; };
       checks.${system} = {
         inherit runner cpu;
         tools = pkgs.runCommand "ram-tests" {
