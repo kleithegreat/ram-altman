@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cxxabi.h>
 #include <cstdlib>
 #include <map>
@@ -18,11 +19,13 @@ namespace profile {
 
 enum Kind { kernel, h2d, d2h, other, copy_api, sync_api, graph_api, other_api, kinds };
 static const bool trace_api = std::getenv("RAM_CUPTI_API") != nullptr;
+using Launch = std::array<int32_t,6>;
 struct Span {
     uint64_t start, end, bytes;
     Kind kind;
     const std::string * name = nullptr;
     uint32_t context = 0, stream = 0;
+    Launch launch{};
 };
 static std::vector<Span> spans;
 static std::set<std::string, std::less<>> names;
@@ -52,7 +55,8 @@ static void CUPTIAPI complete(CUcontext, uint32_t, uint8_t * buffer, size_t, siz
             const char * name = k->name ? k->name : "(unnamed)";
             auto it = names.find(name);
             if (it == names.end()) it = names.emplace(name).first;
-            spans.push_back({k->start,k->end,0,kernel,&*it,k->contextId,k->streamId});
+            spans.push_back({k->start,k->end,0,kernel,&*it,k->contextId,k->streamId,
+                             {k->gridX,k->gridY,k->gridZ,k->blockX,k->blockY,k->blockZ}});
         } else if (record->kind == CUPTI_ACTIVITY_KIND_MEMCPY) {
             auto * m = reinterpret_cast<CUpti_ActivityMemcpy7 *>(record);
             Kind type = m->copyKind == CUPTI_ACTIVITY_MEMCPY_KIND_HTOD ? h2d :
@@ -89,7 +93,7 @@ static uint64_t timestamp() {
     return t;
 }
 
-static nlohmann::json summary(uint64_t start) {
+static nlohmann::json summary(uint64_t start, size_t limit = 12) {
     const auto end = timestamp();
     if (trace_api) check(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_RUNTIME));
     check(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL));
@@ -105,6 +109,7 @@ static nlohmann::json summary(uint64_t start) {
     std::vector<Event> events;
     struct KernelTime { uint64_t ns = 0, calls = 0; };
     std::map<const std::string *, KernelTime> totals;
+    std::map<const std::string *, std::map<Launch, KernelTime>> launches;
     uint64_t bytes[kinds]{}, count[kinds]{}, duration[kinds]{};
     for (auto s : spans) {
         if (!s.start || s.end < s.start) throw std::runtime_error("bad CUPTI timestamp");
@@ -115,8 +120,12 @@ static nlohmann::json summary(uint64_t start) {
         ++count[s.kind];
         if (s.name) {
             auto & total = totals[s.name];
-            total.ns += std::min(end,s.end)-std::max(start,s.start);
+            const auto dt = std::min(end,s.end)-std::max(start,s.start);
+            total.ns += dt;
             ++total.calls;
+            auto & shape = launches[s.name][s.launch];
+            shape.ns += dt;
+            ++shape.calls;
         }
     }
     if (!count[kernel]) throw std::runtime_error("missing CUPTI kernels");
@@ -146,11 +155,15 @@ static nlohmann::json summary(uint64_t start) {
     uint64_t sum_ns = 0;
     for (const auto & [name,t] : ranked) {
         sum_ns += t.ns;
-        if (result["top_kernels"].size() >= 12) continue;
+        if (result["top_kernels"].size() >= limit) continue;
         int status;
         char * pretty = abi::__cxa_demangle(name->c_str(),nullptr,nullptr,&status);
         result["top_kernels"].push_back({{"name",pretty ? pretty : name->c_str()},{"calls",t.calls},{"ns",t.ns}});
         std::free(pretty);
+        auto & groups = result["top_kernels"].back()["launches"];
+        for (const auto & [shape,time] : launches.at(name))
+            groups.push_back({{"grid",{shape[0],shape[1],shape[2]}},{"block",{shape[3],shape[4],shape[5]}},
+                              {"calls",time.calls},{"ns",time.ns}});
     }
     result["kernel_sum_ns"] = sum_ns;
     const char * names[] = {"kernel","h2d","d2h","other_copy","memcpy_async","stream_sync","graph_launch","other"};

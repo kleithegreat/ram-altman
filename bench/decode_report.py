@@ -43,6 +43,13 @@ def profile(path, log, ids, check):
               and 0 < wait["kernel_ns"] <= covered <= min(wait["ns"], trace["busy_ns"])
               and covered <= sum(wait[k+"_ns"] for k in ("kernel", "h2d", "d2h", "other_copy")),
               "pre-router activity")
+        for kernel in trace["top_kernels"]:
+            if "launches" in kernel:
+                launches = kernel["launches"]
+                check(all(len(s["grid"]) == len(s["block"]) == 3 and min(s["grid"] + s["block"]) > 0
+                          and s["calls"] > 0 and s["ns"] >= 0 for s in launches)
+                      and all(sum(s[key] for s in launches) == kernel[key] for key in ("calls", "ns")),
+                      "kernel launch totals")
         result["cupti"] = trace
     return result
 
