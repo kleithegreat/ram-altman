@@ -171,6 +171,11 @@ int main(int argc, char ** argv) try {
         throw std::runtime_error("expected mmap and Qwen4 + PLE");
     if (p.n_parallel != 1 && p.n_parallel != 2 && p.n_parallel != 4)
         throw std::runtime_error("use --parallel 1, 2 or 4 for fixed-size slots");
+    if (const char * prime = std::getenv("RAM_PRIME_SLOTS")) {
+        if (std::string_view(prime) != "1" || p.n_parallel != 2)
+            throw std::runtime_error("prefix priming requires RAM_PRIME_SLOTS=1 and --parallel 2");
+        std::fprintf(stderr, "ram: retaining child prefix for native one-token warm-ups\n");
+    }
     if (p.kv_unified_per_slot || (p.n_parallel > 1 && p.kv_unified))
         throw std::runtime_error("use separate KV streams and set the total context with -c");
     if (p.n_ctx <= 0 || p.n_ctx > 1048576 || p.n_ctx % (256*p.n_parallel))

@@ -1,0 +1,14 @@
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -696,5 +696,8 @@
+-            // do not keep context of the child slots - the parent's context is enough
+-            // nor of the stateless slots - no task ever reuses it
+-            if (task->is_child() || task->is_stateless() || audio_stream || task->type == SERVER_TASK_TYPE_REALTIME) {
++            // Keep the copied prompt for an explicit two-slot warm-up (docs/parallel.md).
++            const bool prime = task->is_child() && task->type == SERVER_TASK_TYPE_COMPLETION &&
++                task->params.res_type == TASK_RESPONSE_TYPE_NONE && task->params.cache_prompt &&
++                task->params.n_predict == 1 && stats.n_gen == 1 && !truncated && std::getenv("RAM_PRIME_SLOTS");
++            if ((task->is_child() && !prime) || task->is_stateless() || audio_stream ||
++                task->type == SERVER_TASK_TYPE_REALTIME) {
+                 prompt_clear();
+             }
