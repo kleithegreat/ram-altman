@@ -39,7 +39,7 @@ print(json.dumps(answers, allow_nan=False))
 """
 
 
-def evaluate(source):
+def evaluate(source, cases=CASES):
     python = Path(sys.executable).resolve()
     closure = subprocess.check_output(["nix-store", "-qR", python.parents[1]], text=True)
     cmd = ["bwrap", "--unshare-all", "--unshare-user", "--die-with-parent", "--new-session", "--disable-userns",
@@ -47,7 +47,7 @@ def evaluate(source):
     for path in closure.splitlines():
         cmd += ["--ro-bind", path, path]
     cmd += ["--remount-ro", "/", python, "-I", "-B", "-S", "-c", WORKER]
-    data = json.dumps([source, [rows for rows, _ in CASES]]).encode()
+    data = json.dumps([source, [rows for rows, _ in cases]]).encode()
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         result = subprocess.run(cmd, input=data, stdout=out, stderr=err, timeout=6)
         if result.returncode:
@@ -57,7 +57,7 @@ def evaluate(source):
         answers = json.load(out)
     if not isinstance(answers, list):
         raise ValueError("invalid sandbox output")
-    return [matches(actual, expected) for actual, (_, expected) in zip(answers, CASES, strict=True)]
+    return [matches(actual, expected) for actual, (_, expected) in zip(answers, cases, strict=True)]
 
 
 def matches(actual, expected):
@@ -69,19 +69,36 @@ def matches(actual, expected):
     return type(actual) is type(expected) and actual == expected
 
 
-def score(path):
-    row = report(path, detailed=True)
-    if row["turns"][-1] != "code":
-        raise ValueError("expected a --repo-code session")
-    content = json.loads((path / "code.json").read_bytes())["response"]["content"]
+def grade(content, cases=CASES):
     fence = re.fullmatch(r"```(?:python|py)?\n(.*)\n```", content.strip(), re.S)
-    row["fenced"] = bool(fence)
-    row["cases"] = evaluate(fence[1] if fence else content)
+    return dict(fenced=bool(fence), cases=evaluate(fence[1] if fence else content, cases))
+
+
+def score(path, token_root=None):
+    row = report(path, detailed=True, token_root=token_root)
+    if "code" not in row["turns"]:
+        raise ValueError("expected a --repo-code or --repo-repair session")
+    for label in row["turns"][row["turns"].index("code"):]:
+        content = json.loads((path / f"{label}.json").read_bytes())["response"]["content"]
+        result = grade(content)
+        if "checks" not in row:
+            row.update(result)
+            continue
+        if row["checks"][label] != result:
+            raise ValueError(f"{path}: {label} sandbox results changed")
+        if __package__:
+            from .repair_cases import HOLDOUT
+        else:
+            from repair_cases import HOLDOUT
+        result["holdout"] = grade(content, HOLDOUT)["cases"]
+        row["checks"][label] = result
     return row
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sessions", type=Path, nargs="+")
-    for path in parser.parse_args().sessions:
-        print(json.dumps(score(path), separators=(",", ":")))
+    parser.add_argument("--token-root", help="verify rendered prompts on a matching local server")
+    args = parser.parse_args()
+    for path in args.sessions:
+        print(json.dumps(score(path, args.token_root), separators=(",", ":")))

@@ -23,7 +23,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def verify_repo(meta, raw_turns, check):
+def verify_repo(meta, raw_turns, check, checks):
     files = repo_session.load()
     check(meta["repo_revision"] == repo_session.REVISION, "repository revision")
     check(repo_session.fingerprint(files) == meta["source_sha256"], "repository files")
@@ -33,12 +33,35 @@ def verify_repo(meta, raw_turns, check):
         request, run = raw["request"], raw["response"]
         check(request["messages"] == messages, label + " history")
         sampling = dict(model="qwen4", temperature=1.0, top_p=.95, top_k=20, min_p=0.0,
-                        reasoning_effort="high", max_tokens=repo_session.CODE_LIMIT if label == "code" else 1024)
+                        reasoning_effort="high", max_tokens=repo_session.CODE_LIMIT if label in ("code", "repair") else 1024)
         check(sampling.items() <= request.items(), label + " sampling")
         check(not run["tool_calls"], label + " unexpected tool")
         return dict(role="assistant", content=run["content"], reasoning_content=run["reasoning"]), run["finish_reason"]
 
-    repo_session.conversation(files, replay, code=meta.get("repo_code", False))
+    repo_session.conversation(files, replay, code=meta.get("repo_code", False),
+                              repair=meta.get("repo_repair"), grade=lambda label, content: checks[label])
+
+
+def repair_metrics(path, meta, turns, check):
+    data = json.loads((path / "checks.json").read_bytes())
+    checks, times = data["checks"], data["boundaries_ns"]
+    mode = meta["repo_repair"]
+    expected = ["code"]
+    if repo_session.repair_prompt(mode, checks["code"]):
+        expected.append("repair")
+    check(meta.get("repo_code") and set(checks) == set(times) == set(expected), "repair attempts")
+    check([t["turn"] for t in turns] == list(repo_session.ANSWERS) + expected, "repair turn order")
+    end = 0
+    test_ms = []
+    for turn in turns[-len(expected):]:
+        t = times[turn["turn"]]
+        check(all(type(t[k]) is int for k in ("start", "test", "end")), "repair clock")
+        check(end <= t["start"] < t["test"] < t["end"], "repair intervals")
+        check(t["test"] - t["start"] >= turn["elapsed_ms"] * 1e6, "repair duration")
+        end = t["end"]
+        test_ms.append((end - t["test"]) / 1e6)
+    return dict(repair_mode=mode, checks=checks, test_ms=test_ms,
+                coding_wall_ms=(end - times["code"]["start"]) / 1e6)
 
 
 def prompt_prefixes(root, props, raw_turns, check):
@@ -53,6 +76,9 @@ def prompt_prefixes(root, props, raw_turns, check):
     previous, shared, hashes = [], [], []
     for label, raw in raw_turns.items():
         prompt = call("/apply-template", raw["request"])["prompt"]
+        if label == "repair":
+            reasoning = raw_turns["code"]["response"]["reasoning"].strip()
+            check(f"<|im_start|>assistant\n<think>{reasoning}</think>" in prompt, "rendered code reasoning")
         ids = call("/tokenize", dict(content=prompt, add_special=True, parse_special=True))["tokens"]
         check(len(ids) == raw["response"]["usage"]["prompt_tokens"], label + " rendered count")
         shared.append(next((i for i, (x, y) in enumerate(zip(previous, ids)) if x != y),
@@ -83,13 +109,18 @@ def report(path, detailed=False, token_root=None):
     repo = "repo_revision" in meta
     check(repo or not token_root, "--token-root requires a repository session")
     raw_turns = {}
+    metrics = {}
     if repo:
+        check(turns and turns[0]["timings"]["cache_n"] == 0 and 49000 <= turns[0]["timings"]["prompt_n"] <= 53000,
+              "uncached repository prompt")
+    if "repo_repair" in meta:
+        check(repo, "repair requires repository history")
+        metrics = repair_metrics(path, meta, turns, check)
+    elif repo:
         expected = list(repo_session.ANSWERS)
         if meta.get("repo_code"):
             expected.append("code")
         check(labels == expected, "repository turn order")
-        check(turns[0]["timings"]["cache_n"] == 0 and 49000 <= turns[0]["timings"]["prompt_n"] <= 53000,
-              "uncached repository prompt")
     else:
         expected = ["file", "append", "edit", "repeat"]
         check(labels in (expected, ["lookup", *expected]), "turn order")
@@ -149,7 +180,8 @@ def report(path, detailed=False, token_root=None):
                 **{key: [t["timings"][key] for t in turns] for key in
                    ("cache_n", "prompt_n", "predicted_n", "prompt_ms", "predicted_ms")})
     if repo:
-        verify_repo(meta, raw_turns, check)
+        row.update(metrics)
+        verify_repo(meta, raw_turns, check, metrics.get("checks"))
         def option(*names):
             return next((int(cmd[i+1]) for i in range(len(cmd)-2, 0, -1) if cmd[i] in names), None)
 

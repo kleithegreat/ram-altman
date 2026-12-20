@@ -14,6 +14,7 @@ import urllib.request
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bench import repo_session
 from bench.agent_report import untruncated
+from bench.check_turns import grade
 from bench.serve_memory import delta, snapshot
 from tools import chat_bench
 
@@ -34,7 +35,7 @@ def free_mib():
 
 def request(args, pid, label, messages):
     payload = dict(model="qwen4", messages=messages, stream=True, stream_options={"include_usage": True},
-                   tools=[TOOL], seed=args.seed, max_tokens=repo_session.CODE_LIMIT if label == "code" else 1024,
+                   tools=[TOOL], seed=args.seed, max_tokens=repo_session.CODE_LIMIT if label in ("code", "repair") else 1024,
                    reasoning_effort="high",
                    temperature=1.0, top_p=.95, top_k=20, min_p=0.0)
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
@@ -97,6 +98,27 @@ def conversation(args, pid, source):
             raise ValueError(f"{label}: incorrect default or incomplete reply")
 
 
+def repository(args, pid, source):
+    checks, boundaries = {}, {}
+
+    def ask(label, messages):
+        if label in ("code", "repair"):
+            boundaries[label] = {"start": time.monotonic_ns()}
+        return request(args, pid, label, messages)
+
+    def test(label, content):
+        boundaries[label]["test"] = time.monotonic_ns()
+        checks[label] = grade(content)
+        boundaries[label]["end"] = time.monotonic_ns()
+        print(f"{label}: {checks[label]}", flush=True)
+        return checks[label]
+
+    repo_session.conversation(source, ask, code=args.repo_code, repair=args.repo_repair, grade=test)
+    if args.repo_repair:
+        (args.out / "checks.json").write_text(json.dumps(dict(checks=checks, boundaries_ns=boundaries)))
+    return len(repo_session.ANSWERS) + args.repo_code + ("repair" in checks)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--port", type=int, default=18081)
@@ -106,9 +128,12 @@ def main():
     mode.add_argument("--lookup", type=Path, help="start with the same saved lookup.json tool call on a fresh slot")
     mode.add_argument("--repo", action="store_true", help="replay the pinned 50K repository tool history")
     mode.add_argument("--repo-code", action="store_true", help="append a coding task to --repo; save without executing")
+    mode.add_argument("--repo-repair", choices=["feedback", "review"],
+                      help="test generated source in Bubblewrap and retry once with or without failure details")
     p.add_argument("out", type=Path)
     p.add_argument("options", nargs=argparse.REMAINDER)
     args = p.parse_args()
+    args.repo_code = args.repo_code or bool(args.repo_repair)
     args.repo = args.repo or args.repo_code
     args.chat, args.timeout = False, 900
     root = f"http://127.0.0.1:{args.port}"
@@ -151,15 +176,17 @@ def main():
             if args.repo:
                 meta["repo_revision"] = repo_session.REVISION
                 meta["repo_code"] = args.repo_code
+                if args.repo_repair:
+                    meta["repo_repair"] = args.repo_repair
             meta["cache_max_batch"] = int(os.getenv("RAM_CACHE_MAX_BATCH", 32))
             if os.getenv("GGML_OP_OFFLOAD_MIN_BATCH"):
                 meta["offload_min_batch"] = int(os.environ["GGML_OP_OFFLOAD_MIN_BATCH"])
             (args.out / "meta.json").write_text(json.dumps(meta))
             if args.repo:
-                repo_session.conversation(source, lambda label, messages: request(args, proc.pid, label, messages),
-                                          code=args.repo_code)
+                expected = repository(args, proc.pid, source)
             else:
                 conversation(args, proc.pid, source)
+                expected = 4 if args.lookup else 5
         finally:
             proc.terminate()
             try:
@@ -171,7 +198,6 @@ def main():
             proc.stdout.close()
         if proc.returncode:
             raise RuntimeError(f"server exited with {proc.returncode}")
-    expected = len(repo_session.ANSWERS) + args.repo_code if args.repo else (4 if args.lookup else 5)
     if not untruncated((args.out / "server.log").read_text(), expected):
         raise RuntimeError(f"expected {expected} untruncated requests")
 

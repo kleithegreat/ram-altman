@@ -3,6 +3,11 @@ import hashlib
 import json
 import subprocess
 
+if __package__:
+    from .turn_cases import CASES
+else:
+    from turn_cases import CASES
+
 REVISION = "e792e7afcebee4a20c6cd62ef9adcb22706ad144"
 FILES = """bench/hardware.cu bench/cpu.cpp bench/paired.py bench/pairs_report.py
 bench/agent_report.py bench/audit_server.py bench/pressure.sh bench/serve_agent.py
@@ -59,7 +64,26 @@ def correct(label, content):
     return json.dumps(value) == json.dumps(ANSWERS[label])
 
 
-def conversation(files, ask, code=False):
+def repair_prompt(mode, result):
+    cases, fenced = result["cases"], result["fenced"]
+    if (mode not in ("feedback", "review") or type(fenced) is not bool or not isinstance(cases, list)
+            or len(cases) != len(CASES) or not all(type(ok) is bool for ok in cases)):
+        raise ValueError("invalid repair mode or test results")
+    if all(cases) and not fenced:
+        return None
+    lines = ["Review your previous module and correct any errors."]
+    if mode == "feedback":
+        lines.append(f"Local tests: {sum(cases)}/{len(cases)} passed.")
+        for ok, (rows, expected) in zip(cases, CASES):
+            if not ok:
+                lines.append(f"FAILED: summarize({rows!r}) should return {expected!r}.")
+        if fenced:
+            lines.append("FAILED: the source was wrapped in Markdown fences.")
+    lines.append("Return the entire corrected Python module as raw source only. No Markdown, explanation or tools.")
+    return "\n".join(lines)
+
+
+def conversation(files, ask, code=False, repair=None, grade=None):
     history = [user("Read the benchmark, build, inference and client files in this checkout "
                     "for a review of the runtime defaults. Do not run any code.")]
     for i, path in enumerate(FILES):
@@ -89,7 +113,16 @@ def conversation(files, ask, code=False):
         answer(label, tool + [user(f"In that same file, {question} Reply with only the integer. No tools.")])
     branch = storage("What iodepth does the sequential read use?")
     rewind = answer("rewind", branch)
-    if code:
-        msg, finish = ask("code", branch + [rewind, user(CODE)])
+    if not code:
+        return
+    history = branch + [rewind, user(CODE)]
+    for label in ("code", "repair"):
+        msg, finish = ask(label, history)
         if finish != "stop" or "tool_calls" in msg or not msg["content"].strip():
-            raise ValueError("code: expected a complete source response")
+            raise ValueError(f"{label}: expected a complete source response")
+        if not repair:
+            return
+        prompt = repair_prompt(repair, grade(label, msg["content"]))
+        if not prompt or label == "repair":
+            return
+        history = history + [msg, user(prompt)]

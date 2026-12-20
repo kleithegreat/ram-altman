@@ -119,6 +119,7 @@
           cp -r ${./tests} tests
           mkdir bench
           cp ${./bench/repo_session.py} bench/repo_session.py
+          cp ${./bench/turn_cases.py} bench/turn_cases.py
           python3 -B -m unittest discover -s tests
           touch $out
         '';
