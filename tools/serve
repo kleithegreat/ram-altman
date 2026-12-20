@@ -6,14 +6,16 @@ while (( $# )); do
     case "$1" in
         --plan) export RAM_PLAN_ONLY=1 ;;
         --lean-host) export RAM_LEAN_HOST=1 ;;
+        --decode) export RAM_DECODE_PROFILE=1 ;;
         --agent) export RAM_AGENT_PROFILE=1 ;;
         --long) export RAM_LONG_CONTEXT=1 ;;
         -h|--help)
-            echo "ram-server [--plan] [--agent|--long] [--lean-host] [--q3-xl] [llama-server options]"
+            echo "ram-server [--plan] [--agent|--long] [--decode|--lean-host] [--q3-xl] [llama-server options]"
             echo "  --plan    show GPU placement and exit"
             echo "  --agent   65536 F16, 1024-token batches and eight closely spaced checkpoints"
             echo "  --long    262144 positions, Q8_0 KV/index (default: 65536 F16)"
             echo "  --lean-host  favor more static GPU layers within the same budget"
+            echo "  --decode  favor sustained single-slot IQ3_XXS decode when RAM and VRAM allow (F16 KV)"
             echo "  --q3-xl   use tools/fetch-q3-xl's cached weights"
             echo "  --fit-target MiB   GPU reserve (896, or 1280 with --long)"
             echo "  --moe-cache-mib N  expert budget (0 = auto)"
@@ -33,7 +35,7 @@ slots=(--parallel 1)
 for arg in "$@"; do
     case "$arg" in
         -np|--parallel|-np=*|--parallel=*) slots=() ;;
-        --plan|--lean-host|--agent|--long|--q3-xl)
+        --plan|--lean-host|--decode|--agent|--long|--q3-xl)
             echo "Put $arg before llama-server options such as --parallel or -c" >&2
             exit 1 ;;
     esac

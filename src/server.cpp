@@ -8,7 +8,10 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <sys/eventfd.h>
 #include <thread>
@@ -29,6 +32,33 @@ size_t ram_prefetch(size_t bytes) {
 }
 
 static constexpr int64_t MiB = 1 << 20;
+
+// One-slot decode can trade static layers for cache when the host can keep mapped experts hot.
+static bool decode_headroom() {
+    constexpr int64_t min_mib = 12800;
+    std::ifstream mem("/proc/meminfo");
+    std::string key, unit;
+    int64_t value;
+    while (mem >> key >> value >> unit) {
+        if (key == "MemAvailable:") break;
+    }
+    if (!mem || key != "MemAvailable:" || unit != "kB" || value < min_mib*1024) return false;
+
+    std::ifstream groups("/proc/self/cgroup");
+    for (std::string line; std::getline(groups, line);) {
+        if (!line.starts_with("0::/")) continue;
+        std::filesystem::path group("/sys/fs/cgroup");
+        for (const auto & part : std::filesystem::path(line.substr(4))) {
+            if (part == "..") return false;
+            group /= part;
+            std::ifstream limit(group / "memory.max");
+            std::string cap;
+            if (!(limit >> cap) || cap != "max") return false;
+        }
+        return true;
+    }
+    return false;
+}
 
 static common_memory_breakdown_row measure(common_params & p) {
     auto mp = common_model_params_to_llama(p);
@@ -81,11 +111,22 @@ static void plan(common_params & p) {
         place(layers);
         if (!layers) row = measure(p);
     } else {
-        for (int candidate : {10, 6, 3, 0}) {
-            place(candidate);
+        const bool decode = std::getenv("RAM_DECODE_PROFILE");
+        const bool headroom = decode && decode_headroom();
+        if (headroom) {
+            place(0);
             row = measure(p);
-            layers = candidate;
-            if (!auto_layers || budget(row) >= target) break;
+        }
+        if (headroom && budget(row) >= 3800 + 32) {
+            std::fprintf(stderr, "ram: decode placement, dynamic expert cache\n");
+        } else {
+            if (decode) std::fprintf(stderr, "ram: decode fallback, insufficient %s headroom\n", headroom ? "GPU" : "host");
+            for (int candidate : {10, 6, 3, 0}) {
+                place(candidate);
+                row = measure(p);
+                layers = candidate;
+                if (!auto_layers || budget(row) >= target) break;
+            }
         }
     }
     const int64_t available = budget(row);
@@ -171,6 +212,14 @@ int main(int argc, char ** argv) try {
         throw std::runtime_error("expected mmap and Qwen4 + PLE");
     if (p.n_parallel != 1 && p.n_parallel != 2 && p.n_parallel != 4)
         throw std::runtime_error("use --parallel 1, 2 or 4 for fixed-size slots");
+    if (std::getenv("RAM_DECODE_PROFILE")) {
+        if (p.n_parallel != 1 || p.model.path.find("IQ3_XXS") == std::string::npos ||
+            p.cache_type_k != GGML_TYPE_F16 || p.cache_type_v != GGML_TYPE_F16)
+            throw std::runtime_error("--decode requires one IQ3_XXS slot with F16 KV");
+        if (std::getenv("RAM_LEAN_HOST") || p.moe_cache_size ||
+            (!p.tensor_buft_overrides.empty() && p.tensor_buft_overrides.front().pattern))
+            throw std::runtime_error("use --decode without --lean-host, explicit expert budgets or tensor placement");
+    }
     if (const char * prime = std::getenv("RAM_PRIME_SLOTS")) {
         if (std::string_view(prime) != "1" || p.n_parallel != 2)
             throw std::runtime_error("prefix priming requires RAM_PRIME_SLOTS=1 and --parallel 2");

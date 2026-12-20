@@ -7,7 +7,7 @@ nix run .#server -- --plan
 nix run .#server
 ```
 
-Wait for `listening on ...`, then visit <http://127.0.0.1:18080/>. Stop with Ctrl+C. For a stable command path, `nix build .#server -o build/server` and use `build/server/bin/ram-server`. Put launcher flags (`--plan`, `--agent`, `--long`, `--lean-host`, `--q3-xl`) before upstream options such as `--port 18081`. The server uses the existing ISTA IQ3_XXS and Q8_0 PLE files in the Magnitude cache or [explicit `MODEL` and `PLE` paths](runner.md#run). No Magnitude service is required.
+Wait for `listening on ...`, then visit <http://127.0.0.1:18080/>. Stop with Ctrl+C. For a stable command path, `nix build .#server -o build/server` and use `build/server/bin/ram-server`. Put launcher flags (`--plan`, `--agent`, `--long`, `--decode`, `--lean-host`, `--q3-xl`) before upstream options such as `--port 18081`. The server uses the existing ISTA IQ3_XXS and Q8_0 PLE files in the Magnitude cache or [explicit `MODEL` and `PLE` paths](runner.md#run). No Magnitude service is required.
 
 ## Trying ISTA Q3_K_XL
 
@@ -72,6 +72,21 @@ At startup the planner uses `common_fit_measure` with weight allocation disabled
 `--fit-target` is the minimum projected spare VRAM in MiB: 896 by default, 1,280 with `--long`. The automatic cache leaves an additional 32 MiB for variation between the two measurements. Increase the reserve if the desktop or CUDA graphs grow after startup. During an early long-profile test with only 896 MiB reserved, reported free VRAM fell from 841 to 361 MiB after the 8,749-token request. Free VRAM includes changes from other applications. The startup reserve is not a hard memory limit.
 
 Linux uses spare RAM for mapped weight pages. A process RSS reading doesn't show all reusable file pages; watch `MemAvailable`, swap activity, actual reads and latency. Pinning the whole model or PLE would displace useful pages. `RAM_READAHEAD=auto` samples process reads every 16 single-position layer-zero cache callbacks, using the [runner's hysteresis](tuning.md#adaptive-readahead). This is process-wide: prefill and intervening requests can affect the next decision. Use `off` or `on` for controls. The shutdown line reports aggregate expert traffic and hint calls, including warm-up.
+
+## Single-agent decode
+
+For sustained generation in one IQ3_XXS slot with F16 KV, try:
+
+```sh
+nix run .#server -- --plan --decode
+nix run .#server -- --decode
+```
+
+Look for `decode placement, dynamic expert cache` and `static=0`. The planner spends the expert budget on a shared pool of recently used experts across all 40 layers instead of keeping a suffix permanently on the GPU. This can cut uploads during generation but needs more mapped pages on the host. It keeps the requested context, sampling, reasoning and checkpoint settings. With `--agent --decode`, the larger prefill batches still take priority over expert cache space.
+
+The profile requires at least 3,800 MiB for the dynamic cache **after** reserve and sizing allowance, 12,800 MiB of Linux `MemAvailable` at planning time and no detected cgroup v2 `memory.max` limit on the process or its ancestors. These are startup heuristics for this machine. A `decode fallback` line means the ordinary suffix search ran instead. Check the actual startup log because available memory can change after `--plan`. For a [memory-constrained host](tuning.md#memory-limited-host) prefer static layers. Choose automatic placement for `--decode`; it rejects `--lean-host`, manual tensor placement and nonzero `--moe-cache-mib`.
+
+Keep the ordinary profile for import-heavy sessions. A larger dynamic cache can slow initial prefill and change generated answers at the same seed: some small prefill batches use different expert computation paths depending on how many slots fit in each cache group.
 
 ## Live checks
 
