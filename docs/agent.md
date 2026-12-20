@@ -151,6 +151,8 @@ Across 17 coding turns, three distinct solutions generated 1,031–1,480 tokens 
 
 The [checker](../bench/check_turns.py) strips one enclosing Python fence if present and scores the extracted function against [seven cases](../bench/turn_cases.py). The first six cover empty and warmup-only inputs, singletons, pooled rates, null versus zero, and interleaved groups. All three solutions passed those. After inspecting seed 42 we added a valid empty-string session key; **seeds 42 and 44 rejected it**. Seed 43 passed all seven. Seeds 42 and 43 used Markdown fences against instructions. No seed met both the raw format and all seven functional checks. Repeated runs of one solution are not independent quality samples.
 
+The [live repair benchmark](repair.md) continues this history with one optional revision, tests the result on unseen inputs, and compares a generic review with explicit failures and exact substring edits.
+
 ### Reproducing the routing and code runs
 
 ```sh

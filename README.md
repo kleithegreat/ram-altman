@@ -15,7 +15,7 @@ Open [Llama Chat](http://127.0.0.1:18080/) or use model `qwen4` with the OpenAI 
 
 For large repository prompts, try `nix run .#server -- --agent` instead. It keeps 65,536 F16 positions and uses larger batches and more frequent checkpoints. On the [50K repository test](docs/agent.md#repository-results), mean prefill fell from 114.4 to 52.9 seconds. Short follow-ups were slower and generated reasoning differed.
 
-The [50K coding benchmark](docs/agent.md#short-turns-and-sustained-code) measured about 68 committed tokens/s with automatic placement. It covers short-turn tuning, reasoning, executable checks and observed code failures.
+The [50K coding benchmark](docs/agent.md#short-turns-and-sustained-code) measured about 68 committed tokens/s with automatic placement. The [repair benchmark](docs/repair.md) tests the generated module in isolation and measures time to a passing revision with the same slot and reasoning history.
 
 For 262,144 positions, use `nix run .#server -- --long`. The Q8_0 cache can change outputs. Leave room for both reasoning and the answer.
 
