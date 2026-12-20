@@ -15,7 +15,7 @@ Open [Llama Chat](http://127.0.0.1:18080/) or use model `qwen4` with the OpenAI 
 
 For sustained single-agent generation, try `nix run .#server -- --decode`. [Warm decode](docs/decode.md) rose from **70.4 to 82.8 committed tokens/s** on short prompts. The larger expert cache can change answers and slow large imports.
 
-On the RTX 3080, `nix run .#server-iq3 -- --decode` also uses a [specialized CUDA kernel](docs/decode.md#sm86-expert-rows). At fixed cache sizes it raised warm decode from **83.0 to 88.0 committed tokens/s** and 50K coding from **70.9 to 74.1**. All tested short-prompt token IDs and 50K answers matched the stock backend.
+Our fastest tested warm single-agent setup on the RTX 3080 is `nix run .#server-hc -- --decode`. It combines [specialized expert rows](docs/decode.md#sm86-expert-rows) with [fused hyper-connections](docs/decode.md#sm86-hyper-connections). At a fixed 4,400 MiB cache, fusion raised warm decode from **90.5 to 93.7 committed tokens/s** with matching token IDs. At 50K, coding was faster but the full session including the import was slower.
 
 For large repository prompts, try `nix run .#server -- --agent` instead. It keeps 65,536 F16 positions and uses larger batches and more frequent checkpoints. On the [50K repository test](docs/agent.md#repository-results), mean prefill fell from 114.4 to 52.9 seconds. Short follow-ups were slower and generated reasoning differed.
 

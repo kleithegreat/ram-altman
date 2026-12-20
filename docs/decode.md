@@ -2,6 +2,91 @@
 
 Use [`--decode`](serving.md#single-agent-decode) when most of the wait is generation. At nearly identical projected VRAM it raised warm throughput **17.6%** on the short prompts. With a 50K repository it saved about a second on a coding request but cost nearly eight seconds on the first prefill. For one import and a short coding session, prefer `--agent` alone.
 
+## SM86 hyper-connections
+
+For sustained generation on the RTX 3080, try `nix run .#server-hc -- --decode`. This combines the [IQ3_S expert optimization](#sm86-expert-rows) with two single-token CUDA fusions. Against `server-iq3` it improved warm short decode **90.49 → 93.75 committed tok/s (+3.6%)**. After a 50K import, coding improved **75.36 → 77.28 (+2.5%)** but the whole session took **2.24 s longer** on average. For import-heavy work keep `--agent` alone on the ordinary server.
+
+### Where the time went
+
+The [HTTP traces](../results/hc-trace.jsonl) now group each of the 32 most expensive kernels by grid and block dimensions. Same [64-step window](#what-the-scheduler-waited-for), HC first. With IQ3_S alone the 248,320-row Q6_K output head took 584 µs/step (417,177,600 weight bytes, about 714 effective GB/s). This is close to the [693 GB/s read benchmark](benchmarks.md), a different workload, not a measured DRAM counter or a hard limit. The other nine Q6_K calls took 120 µs together. Q5_K's 20, 3 and 14 calls at 2,048, 8,192 and 12,288 rows took 227, 54 and 367 µs respectively. The better opening was repeated small operations.
+
+Each of 40 layers has two hyper-connection blocks. The [fusion matcher](../kernels/fusion.patch) and [kernels](../kernels/hc.cuh) target two graph sequences:
+
+- Scale all 260 FP32 values by ¼, retaining the four injection weights. Apply SiLU and quantize the first 256 in the same launch. A second kernel uses GGML's Q8_0 dot and XOR reduction, one warp per output row. Only the scale and codes of the private Q8_1 buffer are consumed.
+- Compute `2 × sigmoid(inject)` and combine each of four residual streams with the block output in one launch. The pinned backend's existing fusion expects a scale immediately before sigmoid; here scaling already happened before the split.
+
+The matcher checks the graph edges and intermediate uses, shapes, types, scale parameters, memory layout and concurrency. Other cases use the pinned backend. The scale remains an output of the first sequence so later users of the injection weights still see it.
+
+| Instrumented, per decode step | IQ3_S | IQ3_S + HC |
+|---|---:|---:|
+| Kernel launches | 2,519 | 2,199 |
+| Standalone Q8_1 quantizations | 441 | 361 |
+| All kernels, union | 8.054 ms | 7.625 ms |
+| Pre-router waits | 7.055 ms | 6.673 ms |
+| H2D copies, union | 0.693 ms | 0.677 ms |
+
+The new prepare, up and post kernels each ran 80 times per step, totaling 92, 378 and 101 µs respectively. Kernel and H2D overlap was zero. Rates below are from separate runs without either probe.
+
+### Paired HTTP results
+
+20 December 2026, NixOS, i5-11400, RTX 3080 10 GB, 16 GB RAM. Server `b12977-1579b02`, ISTA IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2`, lazy Q8_0 PLE `537fac73…`, embedded Jinja `32f281fe…`. One 65,536-position F16 slot, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. Zero static layers, 32/32 routing, adaptive readahead, direct uploads. Serial fresh servers, 9,436 MiB GPU free at planning, no OS cache reset. A = `backend-iq3` (`c4e174b3…`), B = `backend-hc` (`09695b3f…`). Compare within this round; the earlier IQ3_S runs had different reads and available memory.
+
+**[Eight short sessions](../results/hc-short.jsonl)**, manual 4,400 MiB cache, 8,138 MiB projected, batch/ubatch 256. [Same counting rules](#short-prompts): exclude the first request, pool `predicted_n − 1` over server decode seconds. No prompt reuse. The expert cache persisted between requests. All 32 capped requests matched prompt and generated IDs by task; these are 768-token reasoning prefixes. Each session filled 69.78 GiB.
+
+| Order | Warm tok/s A → B | Warm HTTP s/process | Warm reads MB/process |
+|---|---:|---:|---:|
+| ABBA | 89.37 → 92.22 | 26.86 → 26.06 | 356 → 405 |
+| BAAB | 91.64 → 95.33 | 26.16 → 25.24 | 74 → 95 |
+| Pooled | **90.49 → 93.75** | **26.51 → 25.65** | 215 → 250 |
+
+SQL, prose and repeated code improved 89.13 → 93.06, 90.71 → 94.50 and 91.67 → 93.69 tok/s. Mean HTTP time including the first request was 35.93 → 34.44 s. Warm prompt evaluation averaged 1.08 → 1.10 s/process, major faults 506 → 440 and maximum sampled warm swap 628 → 267 MiB.
+
+**[50K repository](../results/hc-repo.jsonl) and [reverse order](../results/hc-repo-reverse.jsonl)**, `--agent`, 1,024 batch/ubatch, eight checkpoints with zero minimum spacing, manual 3,600 MiB dynamic cache, 8,120 MiB projected. Seed 43 then 42 in each block. All 56 turns stopped naturally. Within each seed, requests, reconstructed prompt IDs, cache and evaluation counts, generated counts, reasoning and answer text, and fill bytes matched. This does not establish generated-ID equality at 50K. All eight coding answers were fenced; sandbox checks after extraction passed 11/11 for seed 43 and 9/11 for seed 42 with both plugins.
+
+| Order | Coding tok/s A → B | Coding HTTP s | Import prefill s | Seven requests s |
+|---|---:|---:|---:|---:|
+| BAAB | 75.57 → 77.16 | 16.46 → 16.20 | 58.08 → 60.32 | 78.13 → 80.55 |
+| ABBA | 75.16 → 77.40 | 16.56 → 16.09 | 56.65 → 59.59 | 77.09 → 79.14 |
+| Pooled | **75.36 → 77.28** | **16.51 → 16.15** | 57.37 → 59.95 | 77.61 → 79.85 |
+
+Coding decode improved in all four pairs. Mean first output / first content was 640 / 2,064 → 675 / 2,063 ms; mean client p95 / p99 output gaps 25.0 / 29.6 → 24.4 / 29.2 ms. Mean coding reads 262 → 295 MB, major faults 2,393 → 2,179, peak sampled session swap 998 → 1,052 MiB and mean session fills 51.35 GiB in both arms. Import reads averaged 3.14 → 3.30 GB. Prefill was slower in three of four pairs. These single-token kernels do not target bulk prefill; the reason for the import difference is unresolved.
+
+### Reproduce the HC comparison
+
+The [direct graph test](../bench/hc.cpp) matched 3,212,288 FP32 values byte-for-byte across the regular path, a nonzero view offset and externally visible intermediates. It includes zero, negative zero, random and large inputs. [Full vocabulary logits](../results/hc-logits.jsonl) matched before sampling on all 512 rows. Both diagnostic workloads matched the uninstrumented ID prefixes. The six [live API checks](serving.md#live-checks) passed on `server-hc --decode` with an automatic 4,764 MiB cache.
+
+Run in Bash with the GPU idle. The [pair driver](../bench/backend_pair.py) checks plugin hashes, budgets, instrumentation, identical fills and the underlying decode or agent reports. It prints JSONL on stdout. `--audit` rechecks existing runs without timing. Use separate output directories for reversed repository pairs.
+
+```bash
+set -euo pipefail
+mkdir -p build
+for p in server backend-iq3 backend-hc probe; do nix build ".#$p" --builders '' -o "build/$p"; done
+nix build .#trace --builders '' -o build/http-trace
+nix develop -c bash -c 'g++ -std=c++20 -O2 -isystem "$LLAMA_SRC/ggml/src" bench/hc.cpp -lggml -lggml-base -o build/hc-check'
+A=build/backend-iq3/lib/ggml-cuda.so
+B=build/backend-hc/lib/ggml-cuda.so
+out=$(mktemp -d build/hc-XXXXXX)
+build/hc-check "$A" > "$out/ref.bin"
+build/hc-check "$B" | cmp "$out/ref.bin" -
+for mode in logits trace short repo; do
+    python3 -B bench/backend_pair.py "$mode" "$out" "$A" "$B" > "$out/$mode.jsonl"
+done
+python3 -B bench/backend_pair.py repo "$out/reverse" "$B" "$A" > "$out/reverse.jsonl"
+# Start a matching server on port 18080 in another terminal after timing.
+audit=(--audit --token-root http://127.0.0.1:18080)
+python3 -B bench/backend_pair.py repo "$out" "$A" "$B" "${audit[@]}"
+python3 -B bench/backend_pair.py repo "$out/reverse" "$B" "$A" "${audit[@]}"
+nix develop -c python3 -B - "$out" <<'PY'
+import json, sys
+from pathlib import Path
+from bench.check_turns import grade, CASES, HOLDOUT
+for p in sorted(Path(sys.argv[1]).rglob("repo-*/code.json")):
+    print(p, grade(json.loads(p.read_bytes())["response"]["content"], CASES + HOLDOUT))
+PY
+```
+
+Recorded directories were `build/hc` and `build/hc-reverse`. The live API and first reconstruction checks ran between repository blocks.
+
 ## SM86 expert rows
 
 An opt-in CUDA plugin improves warm generation **82.99 → 87.96 committed tok/s** at the same 4,400 MiB expert budget on the RTX 3080. For the [50K coding workload](agent.md#short-turns-and-sustained-code) at 3,600 MiB it improved **70.87 → 74.07**. Keep the stock plugin for control runs. To try it with automatic placement:
