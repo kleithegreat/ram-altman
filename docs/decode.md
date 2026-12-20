@@ -102,7 +102,64 @@ The audit requires the exact rendered prompt and **160 + width + 252 + 4** posit
 
 At width 6 the smaller cache first lost lookup eligibility on layers 1, 2, 12, 13 and 26. Those projections ran on CPU; the larger cache still ran them on GPU. The largest logit difference was 3.256. At width 17 both placements had CPU projections but on different layers. Lowering the CUDA threshold to 5 covered the entire observed gap without disabling lookups. All 32 matched across placements despite different lookup counts. This locates the first sensitive **width**, not a first differing intermediate tensor.
 
-The candidate does **not** preserve the old dynamic-only logits at widths 13–31. At 17, both 5/32 rows match both 16/8 rows; the 32/32 dynamic-only sample also happens to be 9764, but its logits differ. The threshold affects other eligible operations too. These results apply to the tested prompts, checkpoints and cache sizes, not all plans or seeds. Raw directories: `build/sweep-{32-32,16-8,5-32}` in file order.
+The candidate does **not** preserve the old dynamic-only logits at widths 13–31. At 17, both 5/32 rows match both 16/8 rows; the 32/32 dynamic-only sample also happens to be 9764, but its logits differ. The top logit was for token 760 in all six runs, so a first-token greedy check would miss the issue. The threshold affects other eligible operations too. These results apply to the tested prompts, checkpoints and cache sizes, not all plans or seeds. Raw directories: `build/sweep-{32-32,16-8,5-32}` in file order.
+
+### Early offload control
+
+**Use 5/32 experimentally for small chat prefills, not as a sustained decode optimization.** Changing `GGML_OP_OFFLOAD_MIN_BATCH` to 5 with the stock lookup limit reduced latency where the smaller cache would have forced CPU work. It also changed some first-token distributions (see above). Keep the default for reference comparisons.
+
+**[Eight uninstrumented chat sessions](../results/prefill-latency.jsonl)** repeated the sweep, running ten static then dynamic-only at each threshold in order 32, 5, 5, 32. All 256 rendered ID arrays and returned `choices` matched their respective diagnostic runs. Each process served the original 433-position request first, then the other 31 widths without KV reuse. No OS cache reset. Mean server prompt evaluation in ms for the warm variants:
+
+| Middle width | Ten static: 32 → 5 | Dynamic only: 32 → 5 |
+|---|---:|---:|
+| 1–5 | 841 → 816 | 896 → 924 |
+| 6–12 | 852 → 818 | 875 → 887 |
+| 13–31 except 17 | **968 → 899** | **918 → 870** |
+| All warm, including 32 | 920 → 868 | 902 → 882 |
+
+At widths 13–31 both placements had CPU fallback at 32/32. Both improved in both orders: the per-process means were 975, 898, 899, 961 ms with ten static and 908, 871, 869, 927 ms with zero. Mean HTTP wall time for that subset was 970 → 900 and 919 → 872 ms respectively. Reads varied (1.29 → 0.66 and 1.37 → 2.60 MB/request); the first static control also swapped. The first request ranged from 1.26 to 3.22 s. These are one-token requests with a synthetic tail, not decode rates or complete answers.
+
+**[Four matched-ID sessions](../results/serve-early.jsonl)** (zero static, 4,605 MiB, same short setup as above). All 16 capped requests matched IDs by task. **[Four 50K sessions](../results/agent-early.jsonl)** used `--agent`, zero static, 3,800 MiB. Within each seed the seven requests, rendered IDs, cached and generated counts and reasoning-plus-answer text matched. All 28 replies stopped naturally. Seed 43 passed 11/11 sandbox cases; seed 42 passed 9/11 in both arms, all after fence extraction. The six live API checks also passed with automatic `--decode` at 5/32 (0 + 4,700 MiB).
+
+| Metric | 32/32 | 5/32 |
+|---|---:|---:|
+| Warm pooled committed tok/s | 84.62 | 83.77 |
+| Warm HTTP sum / prompt evaluation sum, s per process | 28.35 / 1.15 | 28.79 / 1.31 |
+| Warm reads MB / major faults per process | 282 / 3,854 | 489 / 1,083 |
+| Max sampled warm swap MiB / whole-process fills GiB | 568 / 64.48 | 474 / 64.48 |
+| 50K first prefill / seven requests, mean s | 58.07 / 79.64 | 58.36 / 79.81 |
+| Coding pooled committed tok/s / mean request s | 72.15 / 17.21 | 72.33 / 17.19 |
+| Coding first output / first visible content ms, seeds 43; 42 | 631 / 1,819; 639 / 2,400 | 673 / 1,868; 645 / 2,419 |
+| Coding p95 / p99 event gaps ms, seeds 43; 42 | 26.2 / 30.6; 26.2 / 30.9 | 26.5 / 30.6; 26.1 / 30.4 |
+| Coding reads MB / major faults, seeds 43; 42 | 243 / 712; 317 / 1,174 | 281 / 957; 298 / 991 |
+| 50K max sampled swap MiB / mean process fills GiB | 976 / 47.66 | 1,055 / 47.66 |
+
+The 33-position follow-up changed in opposite directions by seed (469 → 434 and 587 → 633 ms to first output). Neither suite establishes an end-to-end speedup. Only the sweep tests placement consistency across all 32 widths. The timing suites used the same model, PLE, template, sampling, paging and cache policies as the corresponding placement tests, with 9,371 MiB free at planning. Raw sessions are `build/{latency,early,early-repo}-{0..3}`.
+
+To compare 32/32 and 5/32 without instrumentation, keep all 40 layers host-backed and pin the cache separately for the short and 50K profiles. Use the [same prerequisites and sandbox grading](#reproduce) as the placement comparison. In Bash:
+
+```bash
+out=$(mktemp -d build/early-XXXXXX)
+export RAM_CACHE_MAX_BATCH=32
+off=(32 5 5 32)
+for i in 0 1 2 3; do
+    python3 -B bench/prefill_sweep.py --timing --offload "${off[i]}" "$out/latency-$i"
+done
+# Add --audit to the preceding command to recheck saved sessions offline.
+for i in 0 1 2 3; do
+    GGML_OP_OFFLOAD_MIN_BATCH=${off[i]} python3 -B bench/serve_decode.py \
+        "$out/early-$i" --n-cpu-moe 40 --moe-cache-mib 4605
+done
+python3 -B bench/decode_report.py "$out"/early-{0..3}
+off=(5 32 32 5)
+seed=(43 43 42 42)
+for i in 0 1 2 3; do
+    GGML_OP_OFFLOAD_MIN_BATCH=${off[i]} python3 -B bench/serve_agent.py \
+        --repo-code --seed "${seed[i]}" "$out/early-repo-$i" --agent --n-cpu-moe 40 --moe-cache-mib 3800
+done
+# Start a matching server on port 18080 after timing.
+python3 -B bench/agent_report.py --detailed --token-root http://127.0.0.1:18080 "$out"/early-repo-{0..3}
+```
 
 ### Server profiling
 

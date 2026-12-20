@@ -88,6 +88,8 @@ The profile requires at least 3,800 MiB for the dynamic cache **after** reserve 
 
 Keep the ordinary profile for import-heavy sessions. A larger dynamic cache can slow initial prefill and change generated answers at the same seed: some small prefill batches use different expert computation paths depending on how many slots fit in each cache group. See the [paired measurements and numerical controls](decode.md).
 
+For frequent small chat prefills, try `GGML_OP_OFFLOAD_MIN_BATCH=5 RAM_CACHE_MAX_BATCH=32 nix run .#server -- --decode`. This moves eligible host-weight operations to CUDA earlier, retaining expert lookups where they fit. In the [width sweep](decode.md#early-offload-control) it cut warm prompt evaluation by 47–70 ms for the 13–31-position subgroup and matched first-sample logits across the two tested placements at every width. It changed some logits relative to the default and showed no sustained decode gain.
+
 ## Live checks
 
 ```sh

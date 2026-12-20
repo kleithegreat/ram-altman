@@ -22,7 +22,7 @@ Check for `decode placement` and `static=0`. A [memory fallback](serving.md#sing
 
 ### Next experiment
 
-The [433-position chat divergence](decode.md#tool-prompt-probe) reproduced. Across the two pinned placements, 32/32 first-sample logits differed at widths 6–31; 16/8 still differed at 6–15. **5/32 matched at all 32 widths**, but changes some logits relative to 32/32. Keep it experimental. A raw `/completion` replay misses the chat checkpoint.
+The [433-position chat divergence](decode.md#tool-prompt-probe) reproduced. Across the two pinned placements, 32/32 first-sample logits differed at widths 6–31; 16/8 still differed at 6–15. **5/32 matched at all 32 widths**, but changes some logits relative to 32/32. [Early offload](decode.md#early-offload-control) saved 47–70 ms on warm synthetic chats with middle widths 13–31, excluding the first request. No sustained gain: 84.62 → 83.77 warm tok/s and 72.15 → 72.33 at 50K with dynamic-only placement. Keep it experimental. A raw `/completion` replay misses the chat checkpoint.
 
 1. **Break down the scheduler wait.** The [HTTP probe](decode.md#server-profiling) measured 8.05 of 12.20 ms per warm step in backend sync calls outside the router's immediate readback sync, versus 1.83 ms in cache fills and 0.29 ms sampling. Correlate the pre-copy scheduler wait with actual kernels, H2D and idle time on the same stream. Existing [CUPTI evidence](tuning.md#activity-tracing) is from the runner; `.#profile` does not instrument HTTP serving. A wait for useful GPU work is not removable overhead.
 2. **Test the numerical boundary under memory pressure.** Sweep additional budgets, especially when the smallest group holds fewer than 32 experts. Record per-layer CPU/GPU paths and compare pre-sampling logits on matched chat prefixes before comparing sampled output. Preserve checkpoint boundaries, host memory guards and reasoning.
@@ -30,7 +30,7 @@ The [433-position chat divergence](decode.md#tool-prompt-probe) reproduced. Acro
 
 **Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging and readahead](../src/staging.cpp). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`. Inspect `tools/server/server-context.cpp` (checkpoint splits), `src/llama-moe-cache.cpp` (lookup eligibility and `copy`) and `common/sampling.cpp` under that source root.
 
-**Last checks at the baseline:** `nix flake check`, 28 Python tests, separate SM86 build, six [live API checks](serving.md#live-checks) with `--decode`, and the [decode and repository audits](decode.md#local-evidence) passed. For GPU changes build `nix build .#backend --builders '' -o build/backend` and exercise the rebuilt server; flake checks alone do not run CUDA.
+**Last checks:** `nix flake check`, 28 Python tests, separate SM86 and probe builds, six [live API checks](serving.md#live-checks) with `--decode` at 5/32, and the [width, decode and repository audits](decode.md#early-offload-control) passed. For GPU changes build `nix build .#backend --builders '' -o build/backend` and exercise the rebuilt server; flake checks alone do not run CUDA.
 
 ## Optimization order
 

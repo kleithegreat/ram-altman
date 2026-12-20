@@ -8,11 +8,13 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from bench.parallel_bench import configuration
+from bench.parallel_bench import configuration, events, verify_turn
 from bench.serve_agent import TOOL, digest, repo_session, server
+from bench.serve_memory import delta, snapshot
 from tools.prime_slots import call, render
 
 PLACEMENTS = [(30, 1449), (40, 4605)]
@@ -29,24 +31,33 @@ def request(width):
 
 def collect(args, host, cache):
     path = args.out / f"host{host}"
-    os.environ.update(LD_PRELOAD=str(args.probe.resolve(strict=True)),
-                      RAM_PROBE_LOGITS=str((path / "logits.bin").resolve()),
-                      GGML_OP_OFFLOAD_MIN_BATCH=str(args.offload), RAM_CACHE_MAX_BATCH=str(args.lookup))
+    os.environ.update(GGML_OP_OFFLOAD_MIN_BATCH=str(args.offload), RAM_CACHE_MAX_BATCH=str(args.lookup))
+    if args.timing:
+        if any(k in os.environ for k in ("LD_PRELOAD", "RAM_PROBE_LOGITS", "LLAMA_MOE_CACHE_TRACE")):
+            raise ValueError("unset profiling and tracing options for timing")
+    else:
+        os.environ.update(LD_PRELOAD=str(args.probe.resolve(strict=True)),
+                          RAM_PROBE_LOGITS=str((path / "logits.bin").resolve()))
     options = ["--n-cpu-moe", str(host), "--moe-cache-mib", str(cache)]
     root = f"http://127.0.0.1:{args.port}"
-    with server(SimpleNamespace(out=path, server=args.server, options=options, port=args.port)) as (_, props, cmd, _):
+    with server(SimpleNamespace(out=path, server=args.server, options=options, port=args.port)) as (pid, props, cmd, _):
         (path / "meta.json").write_text(json.dumps(dict(props=props, command=cmd)))
         for width in WIDTHS:
             body = request(width)
             ids = render(root, body)
             if len(ids) != 416 + width:
                 raise ValueError(f"width {width}: got {len(ids)} rendered tokens")
-            reply = call(root, "/v1/chat/completions", body)
-            record = dict(body=body, ids=ids, reply=reply)
+            record = dict(body=body, ids=ids)
+            if args.timing:
+                record["before"] = snapshot(pid)
+                start = time.perf_counter()
+            record["reply"] = call(root, "/v1/chat/completions", body)
+            if args.timing:
+                record.update(elapsed_ms=1000*(time.perf_counter()-start), after=snapshot(pid))
             (path / f"{width}.json").write_text(json.dumps(record))
 
 
-def read(path, host, cache):
+def session(path, host, cache):
     def check(ok, what):
         if not ok:
             raise ValueError(f"{path}: {what}")
@@ -56,6 +67,31 @@ def read(path, host, cache):
     config = configuration(path, meta["props"], log, check, meta["command"])
     check(config["static"] == 40-host and config["cache_mib"] == cache and config["slots"] == 1
           and config["batch"] == config["ubatch"] == 256 and config["ctx_per_slot"] == 65536, "plan")
+    return config, log, check
+
+
+def timing(path, host, cache):
+    config, log, check = session(path, host, cache)
+    releases, evals = events(log, check)
+    check("probe:" not in log and len(releases) == len(WIDTHS), "instrumented or incomplete timing")
+    turns, ids = [], []
+    for i, width in enumerate(WIDTHS):
+        rec = json.loads((path / f"{width}.json").read_bytes())
+        reply = rec["reply"]
+        t = reply["timings"]
+        check(rec["body"] == request(width) and len(rec["ids"]) == t["prompt_n"] == 416+width
+              and t["predicted_n"] == 1 and not t["cache_n"] and 0 < t["prompt_ms"] <= rec["elapsed_ms"],
+              f"timing {width}")
+        verify_turn(check, str(width), 0, dict(server_timings=t, usage=reply["usage"]),
+                    releases[i:i+1], evals[2*i:2*i+2])
+        ids.append(rec["ids"])
+        turns.append(dict(width=width, prompt_ms=t["prompt_ms"], elapsed_ms=round(rec["elapsed_ms"], 3),
+                          swap_kib=rec["after"]["swap_kib"], **delta(rec["before"], rec["after"])))
+    return dict(session=path.parent.name, **config, prompts_sha256=digest(json.dumps(ids).encode()), turns=turns)
+
+
+def read(path, host, cache):
+    config, log, check = session(path, host, cache)
     records = re.findall(r"^probe: (.*)$", log, re.M)
     # Drop model warm-up, then require exactly four batches, one logit row and one sample per chat.
     start = next((i for i, line in enumerate(records) if line.startswith("batch 0 ") and len(line.split()) == 163), None)
@@ -115,9 +151,16 @@ if __name__ == "__main__":
     p.add_argument("--offload", type=int, default=32)
     p.add_argument("--lookup", type=int, default=32)
     p.add_argument("--audit", action="store_true")
+    p.add_argument("--timing", action="store_true", help="time the same chats without the diagnostic probe")
     args = p.parse_args()
     if not args.audit:
         for host, cache in PLACEMENTS:
             collect(args, host, cache)
-    for row in sorted(compare(args.out), key=lambda r: r["width"]):
+    if args.timing:
+        rows = [timing(args.out / f"host{h}", h, c) for h, c in PLACEMENTS]
+        if rows[0]["prompts_sha256"] != rows[1]["prompts_sha256"]:
+            raise ValueError("prompt IDs differ across placements")
+    else:
+        rows = sorted(compare(args.out), key=lambda r: r["width"])
+    for row in rows:
         print(json.dumps(row, separators=(",", ":")))
