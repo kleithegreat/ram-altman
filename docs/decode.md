@@ -92,6 +92,18 @@ python3 -B bench/prefill_sweep.py --audit "$out/32-32"
 
 The audit requires the exact rendered prompt and **160 + width + 252 + 4** positions in both runs. The two bulk batches schedule GPU projections for layers 0–38; the final four positions use lookup on all host-backed layers and ordinary GPU projections on the static suffix. In each middle batch's route string, character `i` is layer `i`: `L` = GPU cache bank, `G` = other GPU projection (including bulk copies), `C` = CPU. These are scheduled nodes, not hits or kernel counts. In batches without output positions the final FFN has no output rows; layer 39 still appears in the graph (`C` on dynamic-only, `G` on static). Logit equality is byte-for-byte; `max_abs` is the largest absolute logit difference across the vocabulary. Compare placements **within** a width, never two different prompts as if they were the same history.
 
+**Results, 20 December.** [96 paired comparisons](../results/prefill-widths.jsonl), same hardware, revision, PLE, template, context and sampling as [the short runs](#short-prompts). Ten static + 1,449 MiB vs zero + 4,605 MiB. The original four 96-token chat probes also reproduced the split and first IDs above. The 16/8 pair matched all 95 logged decode IDs and response choices. The one-token sweep reveals differences that this control missed:
+
+| CUDA minimum / lookup maximum | Widths with unequal logits | Unequal first IDs | Original width 17: max absolute difference |
+|---|---|---:|---:|
+| 32 / 32 | 6–31 | 12/32 | 1.827 |
+| 16 / 8 | 6–15 | 4/32 | 0 |
+| **5 / 32** | **none** | **0/32** | **0** |
+
+At width 6 the smaller cache first lost lookup eligibility on layers 1, 2, 12, 13 and 26. Those projections ran on CPU; the larger cache still ran them on GPU. The largest logit difference was 3.256. At width 17 both placements had CPU projections but on different layers. Lowering the CUDA threshold to 5 covered the entire observed gap without disabling lookups. All 32 matched across placements despite different lookup counts. This locates the first sensitive **width**, not a first differing intermediate tensor.
+
+The candidate does **not** preserve the old dynamic-only logits at widths 13–31. At 17, both 5/32 rows match both 16/8 rows; the 32/32 dynamic-only sample also happens to be 9764, but its logits differ. The threshold affects other eligible operations too. These results apply to the tested prompts, checkpoints and cache sizes, not all plans or seeds. Raw directories: `build/sweep-{32-32,16-8,5-32}` in file order.
+
 ### Server profiling
 
 For host timing without dumping logits, preload the same probe in a separate dynamic-only diagnostic. `decode_report.py` checks sampled IDs against the response and requires 40 eight-ID readbacks per timed step. It sums the warm SQL, prose and repeated-code steps, excluding the first sample of each. Keep the preload local to this command.
@@ -103,6 +115,8 @@ python3 -B bench/decode_report.py "$out/profile"
 ```
 
 `read_ns` measures 32-byte I32 get calls; `read_sync_ns` measures the next explicit backend sync. `other_sync_ns` includes scheduler waits **before** the copy callback, which can already have drained earlier GPU work. `fill_ns` and `map_ns` time the cache-bank and slot-map set calls. These host intervals inside `llama_process` can include paging and device waits; they do not measure GPU execution time or potential savings. `sampling_ns` times the common sampler after synchronizing, outside `llama_process`. The probe adds overhead; never use these runs to rank throughput.
+
+[One instrumented session](../results/serve-profile.jsonl) (`build/profile-decode1`, 32/32, zero static + 4,605 MiB, same setup as the short runs). Across 2,301 warm decode steps the mean server interval was 12.20 ms. Other backend sync calls accounted for **8.05 ms**, cache fills 1.83 ms (20.30 MiB), CPU sampling 0.291 ms, 40 router get calls 0.220 ms, their following sync calls 0.015 ms and slot-map uploads 0.066 ms per step. The scheduler's `ggml_backend_sched_copy_input` waits on the split backend before invoking the weight callback. Counting only the sync inside `llama_moe_cache::impl::copy` misses that wait. Profile device activity across the scheduler boundary before trying to remove waits required for buffer reuse.
 
 ## Local evidence
 
