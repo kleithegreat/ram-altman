@@ -30,14 +30,17 @@
         buildPhase = "cmake --build . --parallel 4 --target ggml-cuda";
         installPhase = "cmake --install . --component plugin";
       };
-      iq3Backend = compiledBackend.overrideAttrs (old: {
-        name = "ggml-cuda-sm86-iq3-${llama.version}";
+      tunedBackend = hc: compiledBackend.overrideAttrs (_: {
+        name = "ggml-cuda-sm86-${if hc then "hc" else "iq3"}-${llama.version}";
         postPatch = ''
           cp -r ${llama.src}/ggml ggml-src
           chmod u+w ggml-src/src/ggml-cuda
           cp ${./kernels/iq3.cuh} ggml-src/src/ggml-cuda/iq3.cuh
           patch -F0 ggml-src/src/ggml-cuda/mmvq.cu < ${./kernels/mmvq.patch}
           cmakeFlagsArray+=("-DGGML_SOURCE=$PWD/ggml-src")
+        '' + pkgs.lib.optionalString hc ''
+          cp ${./kernels/hc.cuh} ggml-src/src/ggml-cuda/hc.cuh
+          patch -F0 ggml-src/src/ggml-cuda/fusion.cu < ${./kernels/fusion.patch}
         '';
       });
       # Replace the sandbox's link-only driver stub with the running NixOS driver.
@@ -149,9 +152,11 @@
     in {
       packages.${system} = rec {
         inherit hardware backend cpu probe trace;
-        backend-iq3 = mkBackend iq3Backend;
+        backend-iq3 = mkBackend (tunedBackend false);
+        backend-hc = mkBackend (tunedBackend true);
         server = mkServer backend;
         server-iq3 = mkServer backend-iq3;
+        server-hc = mkServer backend-hc;
         default = runner;
         profile = mkRunner true;
       };
