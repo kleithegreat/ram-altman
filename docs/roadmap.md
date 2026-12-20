@@ -19,7 +19,7 @@ These are goals on this desktop, not forecasts. The [baseline observations](serv
 
 | Metric | Starting observation | Goal |
 |---|---|---|
-| Warm short-context decode | 72 committed tok/s on repeated code | 100–120 tok/s |
+| Warm short-context decode | [70.4 → 82.8 committed tok/s](decode.md) with `--decode` across SQL, prose and code | 100–120 tok/s |
 | Decode near 200K | 14.7 tok/s over only 47 gaps after repetitive filler | 40+ tok/s on realistic history |
 | Warm follow-up | [486–729 ms client first output](agent.md#placement-comparison) for 37 evaluated positions after 4,400 reused | <200 ms client first output on short cached turns, report p95 |
 | Process start through `/props` | [5.88–6.63 s](agent.md) across four fresh launches | <2 s without shifting the delay into first response |
@@ -38,6 +38,8 @@ Report first visible content separately from reasoning, p95/p99 stream gaps (p95
 | Use target sampling with recurrent rollback for MTP and DFlash2. | [Long runs](experiments.md#5-longer-answers-with-natural-stopping): depth 3 gained 14.4% on two requests at equal **expert cache**. The plain decoder can spend the draft VRAM on more experts. Batched logits differ; a suffix test and two good answers cannot establish quality parity. |
 
 ## Resume here
+
+**Single-agent decode first.** [Dynamic-only placement](decode.md) reduced recorded expert uploads from 153 to 64 GiB per four-request session. Keep it opt-in: the 50K import cost more time than one coding answer saved, and a tool prompt changed output. Sweep prefill widths 1–32 with matched checkpoints and compare logits before sampling. Try `16/8` routing as a control. Then profile router synchronization, upload gaps and CPU sampling on the faster configuration. Recheck at 50K with real tools and enough generation to amortize prefill.
 
 The [multi-slot server](parallel.md) supports two or four separate histories, including cancellation with an active peer. Two short streams delivered 83 combined tok/s and four delivered 86. [Two independent 230K histories](parallel.md#independent-long-histories) passed synthetic recall with Q4_0 KV. Next let each agent choose its own files, searches and tests on a multi-file change. Compare Q4_0 and Q8_0 on matched histories where both fit, then test deeper independent exploration. Measure correct edits, reasoning, tool replay and time through passing tests. [One prefill for both slots](parallel.md#load-a-common-repository-once) is optional when the initial context happens to match. For [staggered requests](parallel.md#staggered-requests), deferring a large import protects the active stream but delays the importer.
 

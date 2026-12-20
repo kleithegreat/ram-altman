@@ -13,6 +13,8 @@ nix run .#server             # 65,536 positions, F16 KV
 
 Open [Llama Chat](http://127.0.0.1:18080/) or use model `qwen4` with the OpenAI base URL `http://127.0.0.1:18080/v1` or Anthropic base URL `http://127.0.0.1:18080`. Run `python3 bench/serve_smoke.py` in another terminal to check the APIs and a tool round trip.
 
+For sustained single-agent generation, try `nix run .#server -- --decode`. [Warm decode](docs/decode.md) rose from **70.4 to 82.8 committed tokens/s** on short prompts. The larger expert cache can change answers and slow large imports.
+
 For large repository prompts, try `nix run .#server -- --agent` instead. It keeps 65,536 F16 positions and uses larger batches and more frequent checkpoints. On the [50K repository test](docs/agent.md#repository-results), mean prefill fell from 114.4 to 52.9 seconds. Short follow-ups were slower and generated reasoning differed.
 
 The [50K coding benchmark](docs/agent.md#short-turns-and-sustained-code) measured about 68 committed tokens/s with automatic placement. The [repair benchmark](docs/repair.md) tests the generated module in isolation and measures time to a passing revision with the same slot and reasoning history.

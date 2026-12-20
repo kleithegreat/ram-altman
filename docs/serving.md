@@ -86,7 +86,7 @@ Look for `decode placement, dynamic expert cache` and `static=0`. The planner sp
 
 The profile requires at least 3,800 MiB for the dynamic cache **after** reserve and sizing allowance, 12,800 MiB of Linux `MemAvailable` at planning time and no detected cgroup v2 `memory.max` limit on the process or its ancestors. These are startup heuristics for this machine. A `decode fallback` line means the ordinary suffix search ran instead. Check the actual startup log because available memory can change after `--plan`. For a [memory-constrained host](tuning.md#memory-limited-host) prefer static layers. Choose automatic placement for `--decode`; it rejects `--lean-host`, manual tensor placement and nonzero `--moe-cache-mib`.
 
-Keep the ordinary profile for import-heavy sessions. A larger dynamic cache can slow initial prefill and change generated answers at the same seed: some small prefill batches use different expert computation paths depending on how many slots fit in each cache group.
+Keep the ordinary profile for import-heavy sessions. A larger dynamic cache can slow initial prefill and change generated answers at the same seed: some small prefill batches use different expert computation paths depending on how many slots fit in each cache group. See the [paired measurements and numerical controls](decode.md).
 
 ## Live checks
 

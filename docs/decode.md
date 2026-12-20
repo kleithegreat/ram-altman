@@ -1,0 +1,89 @@
+# Single-agent decode measurements
+
+Use [`--decode`](serving.md#single-agent-decode) when most of the wait is generation. At nearly identical projected VRAM it raised warm throughput **17.6%** on the short prompts. With a 50K repository it saved about a second on a coding request but cost nearly eight seconds on the first prefill. For one import and a short coding session, prefer `--agent` alone.
+
+## Short prompts
+
+[12 hardware sessions](../results/serve-decode.jsonl), 20 December 2026. i5-11400, RTX 3080 10 GB, 16 GB RAM, NixOS. ISTA IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2`, Q8_0 PLE `537fac73…`, embedded Jinja `32f281fe…`, server `b12977-1579b02`. One persistent 65,536-position F16 slot, batch/ubatch 256, four checkpoints, minimum step 8,192. High reasoning, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. Demand paging, direct uploads, adaptive readahead, default 32/32 routing. Serial runs, fresh processes, no deliberate OS page-cache reset or priming. All plans saw 9,276 MiB free on the GPU.
+
+Each process served code (seed 42), SQL (223), prose (101) and the same code again. Native `/completion` received rendered IDs with `cache_prompt=false`. The expert cache persisted. All **48** requests reached the 768-token cap. Prompt and generated IDs matched by task across all placements, including both code requests. These are reasoning prefixes, not completed answers or a quality evaluation.
+
+Warm rates pool SQL, prose and repeated code across two processes per placement: `1000 × sum(predicted_n − 1) / sum(predicted_ms)`. The first token comes from prefill. Wall time is the mean sum of those three HTTP requests, including prompt evaluation. Uploads are the shutdown counter for expert-cache fills over the **whole process**, including warm-up and first code, not total PCIe traffic.
+
+| Pair (baseline → dynamic only) | Static layers | Cache MiB | Projected MiB | Warm tok/s | Wall s | Upload GiB |
+|---|---:|---:|---:|---:|---:|---:|
+| Default → `--decode` | 10 → 0 | 1,449 → 4,605 | 8,344 → 8,345 | **70.40 → 82.79** | 34.15 → 29.19 | 153.0 → 64.5 |
+| Same, `--fit-target 1700` | 6 → 0 | 1,909 → 3,801 | 7,539 → 7,539 | 69.83 → 80.21 | 35.42 → 29.93 | 144.5 → 89.5 |
+| Manual 4,400 MiB expert budget | 10 → 0 | 1,244 → 4,400 | 8,134 → 8,138 | 66.62 → 84.16 | 36.10 → 28.75 | 179.2 → 69.8 |
+
+At the default reserve the first code request ran at 69.4 and 70.3 tok/s versus 73.8 and 82.6 with `--decode`. The warm requests averaged 672 versus 717 MB of process reads per session. The maximum sampled process swap after a warm turn rose from 499 to 744 MiB. `MemAvailable` at readiness was 13,174–13,493 MiB. The drop in GPU uploads need not imply fewer storage reads. The [memory guard](serving.md#single-agent-decode) is conservative; the 1,700 MiB GPU reserve test did not constrain host RAM. A 10 GiB `MemoryMax` scope and a 2,300 MiB GPU reserve each triggered the expected fallback in separate `--plan` checks.
+
+## Repository and tool calls
+
+[Six seven-turn sessions](../results/agent-decode.jsonl) used the [50K repository workload](agent.md#short-turns-and-sustained-code), same model and sampling, `--agent` (1,024 batch/ubatch, eight checkpoints, zero minimum step). The first four compare six static layers + 1,908 MiB with zero + 3,800 MiB at 8,324 MiB projected. Seed 42 ran static first, then seed 43 ran dynamic first. Final coding turns reused 50,464 or 50,488 positions and evaluated another 275.
+
+| Metric | Six static | Dynamic only |
+|---|---:|---:|
+| Mean first prefill, 49,957 positions | 53.43 s | 61.24 s |
+| Pooled coding decode | 67.16 tok/s | **71.50 tok/s** |
+| Mean coding request | 18.45 s | 17.39 s |
+| Coding p95 output-event gaps, seeds 42 / 43 | 27.4 / 28.0 ms | 26.1 / 26.7 ms |
+| Coding process reads, seeds 42 / 43 | 74 / 72 MB | 429 / 262 MB |
+| Mean sum of seven request times | **75.04 s** | 82.99 s |
+
+The last two runs repeated seed 43 with the automatic profiles. `--agent --decode` selected zero + 3,820 MiB and reached 71.19 tok/s; `--agent` selected six + 1,928 MiB and reached 67.30. The seven requests took 77.95 versus 74.84 s. The stream gaps are client observations; only server decode timings enter throughput.
+
+All 42 responses stopped naturally. Within each seed we matched request hashes, reconstructed prompt IDs, generated counts and reasoning-plus-answer text, not logits or generated IDs. Seed 42 generated 1,362 tokens on the coding turn and passed 9/11 sandbox cases after fence extraction. Seed 43 generated 1,031 and passed 11/11. Both used fences against instructions.
+
+### When answers differ
+
+A separate fresh Chat Completions request with the `read_file` tool available, `[repo_session.user(repo_session.CODE)]` and seed 42 took different paths. The default 10 + 1,449 and dynamic 0 + 4,605 runs stopped naturally after 3,598 and 1,642 tokens. The first returned malformed Python (0/11); the second passed 11/11. This single divergence establishes neither a speedup nor a quality advantage. Also excluded: a manual pilot with ten static layers and just 644 MiB of cache diverged on all three short tasks.
+
+In diagnostic reruns (`-lv 5`, `LLAMA_MOE_CACHE_TRACE`), chat split the 433 positions into **160 + 17 + 252 + 4**. The 17-position batch used the cache lookup path in 19 layers with ten static versus 33 with zero. The pinned cache requires enough compatible slots for up to `min(17 × 8, 256)` experts per layer. The first generated ID already differed. Replaying the rendered IDs through `/completion` without the user-message checkpoint instead split **177 + 252 + 4** and matched the first 64 sampled and 64 greedy IDs across placements. With [experimental 16/8 thresholds](agent.md#short-turns-and-sustained-code), the original chat split gave identical 96-token capped response text and all 95 logged decode IDs. This isolates a sensitive batch boundary; it does not prove general equivalence.
+
+## Reproduce
+
+From the repo root in Bash with the GPU idle, use new output directories. The manual controls preceded the launcher change. `--plan` can select different budgets on a busy desktop.
+
+```bash
+nix build .#server -o build/server
+run() { python3 -B bench/serve_decode.py "build/decode-$1" "${@:2}"; }
+for i in 0 1 2 3; do
+    if (( i == 0 || i == 3 )); then
+        run high-$i --n-cpu-moe 30 --moe-cache-mib 1244
+    else
+        run high-$i --n-cpu-moe 40 --moe-cache-mib 4400
+    fi
+done
+run final-0 --decode
+run final-1
+run final-2
+run final-3 --decode
+run low-0 --fit-target 1700
+run low-1 --decode --fit-target 1700
+run low-2 --decode --fit-target 1700
+run low-3 --fit-target 1700
+python3 -B bench/decode_report.py build/decode-{high,final,low}-{0..3}
+```
+
+The [reporter](../bench/decode_report.py) checks raw request/response counts, template, sampling, server timings, release records and exact ID arrays before printing anything. A mismatch invalidates the matched comparison. Keep raw files in ignored `build/`.
+
+```bash
+repo() { python3 -B bench/serve_agent.py --repo-code --seed "$2" "build/one-repo-$1" --agent "${@:3}"; }
+repo 0 42 --n-cpu-moe 34 --moe-cache-mib 1908
+repo 1 42 --n-cpu-moe 40 --moe-cache-mib 3800
+repo 2 43 --n-cpu-moe 40 --moe-cache-mib 3800
+repo 3 43 --n-cpu-moe 34 --moe-cache-mib 1908
+repo 4 43 --decode
+repo 5 43
+# Start a matching server on port 18080 in another terminal for prompt reconstruction.
+python3 -B bench/agent_report.py --detailed --token-root http://127.0.0.1:18080 build/one-repo-{0..5}
+nix develop -c python3 -B - <<'PY'
+import json
+from pathlib import Path
+from bench.check_turns import grade, CASES, HOLDOUT
+for i in range(6):
+    raw = json.loads(Path(f"build/one-repo-{i}/code.json").read_bytes())
+    print(i, grade(raw["response"]["content"], CASES + HOLDOUT))
+PY
+```

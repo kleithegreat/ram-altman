@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Audit saved bench/serve_decode.py sessions offline; print one JSON line each. See docs/serving.md."""
+import argparse
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from bench.parallel_bench import configuration, events, verify_turn
+from bench.serve_agent import digest
+from bench.serve_decode import TASKS
+from bench.serve_memory import delta
+
+FILES = sorted([f"{i}.json" for i in range(len(TASKS))] + ["meta.json"])
+NEUTRAL = dict(temperature=1, top_k=20, min_p=0, typical_p=1, top_n_sigma=-1, repeat_penalty=1, presence_penalty=0,
+               frequency_penalty=0, dry_multiplier=0, xtc_probability=0, mirostat=0, ignore_eos=False, n_probs=0,
+               dynatemp_range=0, logit_bias=[], grammar="", backend_sampling=False)
+
+
+def report(path):
+    def check(ok, message):
+        if not ok:
+            raise ValueError(f"{path}: {message}")
+
+    meta = json.loads((path / "meta.json").read_bytes())
+    props, tokens, cmd = meta["props"], meta["tokens"], meta["command"]
+    log = (path / "server.log").read_text()
+    check(sorted(p.name for p in path.glob("*.json")) == FILES and props["total_slots"] == 1, "request files")
+    check(("static=manual" in log) == ("--n-cpu-moe" in cmd), "placement")
+    placement = "manual" if "--n-cpu-moe" in cmd else "auto"
+    if "--decode" in cmd:
+        fast = "ram: decode placement, dynamic expert cache" in log
+        check(fast != ("ram: decode fallback" in log), "decode mode")
+        placement = "decode" if fast else "fallback"
+    row = dict(session=path.name, placement=placement, tokens=tokens,
+               ready_s=round(meta["ready_s"], 3), **configuration(path, props, log, check, cmd),
+               available_kib=meta["initial"]["available_kib"],
+               settings=dict(effort="high", temperature=1, top_k=20, top_p=.95, min_p=0, speculative="none", cache_prompt=False))
+    if placement == "decode":
+        check(row["static"] == 0 and row["cache_mib"] >= 3800, "decode budget")
+    releases, evals = events(log, check)
+    check(len(releases) == len(TASKS), "release count")
+    ids, requests, previous = [], [], meta["initial"]
+    for i, (task, seed) in enumerate(TASKS):
+        label = f"{i} {task}"
+        rec = json.loads((path / f"{i}.json").read_bytes())
+        body, r = rec["request"], rec["response"]
+        t, g, prompt, out = r["timings"], r["generation_settings"], body["prompt"], r["tokens"]
+        text = Path(f"bench/{task}.txt").read_text()
+        rendered = ("<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n"
+                    f"<|im_start|>user\n{text}<|im_end|>\n<|im_start|>assistant\n<think>")
+        check(r["prompt"] == rendered, f"{label} template")
+        check(body == dict(prompt=prompt, seed=seed, n_predict=tokens, temperature=1, top_k=20, top_p=.95, min_p=0,
+                           cache_prompt=False, return_tokens=True), f"{label} request")
+        check(g["seed"] == seed and g["n_predict"] == tokens and abs(g["top_p"] - .95) < 1e-6
+              and g["speculative.types"] == "none" and all(g[k] == v for k, v in NEUTRAL.items()), f"{label} settings")
+        check(r["id_slot"] == 0 and r["truncated"] is False and r["stop_type"] == "limit" and t["cache_n"] == 0
+              and t["prompt_n"] == r["tokens_evaluated"] == len(prompt) > 0
+              and tokens == t["predicted_n"] == r["tokens_predicted"] == len(out) >= 2
+              and r["tokens_cached"] == len(prompt) + tokens - 1
+              and all(type(x) is int for x in prompt + out), f"{label} counts")
+        usage = dict(completion_tokens=r["tokens_predicted"], prompt_tokens=r["tokens_evaluated"],
+                     prompt_tokens_details=dict(cached_tokens=0))
+        verify_turn(check, label, 0, dict(server_timings=t, usage=usage), releases[i:i+1], evals[2*i:2*i+2])
+        check(t["predicted_ms"] > 0 and t["prompt_ms"] + t["predicted_ms"] <= 1000*rec["elapsed_s"], f"{label} elapsed")
+        delta(previous, rec["before"])  # same server process, counters in request order
+        io, previous = delta(rec["before"], rec["after"]), rec["after"]
+        ids.append((prompt, out))
+        requests.append(dict(task=task, seed=seed, elapsed_s=round(rec["elapsed_s"], 3), prompt_ms=t["prompt_ms"],
+                             predicted_ms=t["predicted_ms"], prompt_n=t["prompt_n"], predicted_n=t["predicted_n"],
+                             request_sha256=digest(json.dumps(body, sort_keys=True).encode()),
+                             tokens_sha256=digest(json.dumps(out).encode()), swap_kib=previous["swap_kib"], **io))
+    check(ids[0] == ids[3], "code requests differ in prompt or generated IDs")
+    tail = requests[1:]
+    row["requests"] = requests
+    row["decode_tps"] = 1000*sum(x["predicted_n"]-1 for x in tail)/sum(x["predicted_ms"] for x in tail)
+    return row, ids
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("sessions", type=Path, nargs="+")
+    rows = [report(path) for path in p.parse_args().sessions]
+    first, reference = rows[0]
+    for row, ids in rows[1:]:
+        for i, ((prompt, out), (prompt0, out0)) in enumerate(zip(ids, reference)):
+            if prompt != prompt0 or out != out0:
+                part = "prompt" if prompt != prompt0 else "generated"
+                raise ValueError(f"{row['session']}: {part} IDs at {i} differ from {first['session']}")
+    for row, _ in rows:
+        print(json.dumps(row, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    main()
