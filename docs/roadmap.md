@@ -2,6 +2,35 @@
 
 Prioritize [persistent local serving](serving.md) for chat and agents on the i5-11400 / RTX 3080 10 GB / 16 GB host. Optimize time to a correct, complete answer across real turns. Measure committed target tokens, including thinking, alongside end-to-end time, time to first token and p95/p99 gaps. A shorter sampled trajectory is not an engine speedup. Keep a plain reference and reject changes that silently trade away reasoning, routing, precision or the requested sampling distribution.
 
+## Resume here
+
+**20 December 2026 · Optimize single-agent decode on the native server.** `f04f962` added opt-in `--decode`; `7e74a17` added the [paired benchmarks and evidence](decode.md). The next milestone is 100 committed tok/s on warm short prompts while retaining long reasoning and correct tool use. The [multi-agent and long-context work](#other-workstreams) can resume separately.
+
+**Baseline.** One IQ3_XXS slot, Q8_0 PLE, embedded Jinja, 65,536 F16 positions, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. Keep the ordinary server as control. `--decode` traded ten fixed layers for a larger dynamic cache: **70.40 → 82.79 tok/s** with identical generated IDs by task across 48 capped requests. At 50K, matched-budget coding improved **67.16 → 71.50 tok/s**, but prefill rose from 53.43 to 61.24 s. Keep placement opt-in: a separate tool prompt changed answers.
+
+From the repo root on the measurement host, with the GPU idle:
+
+```sh
+git status -sb
+mkdir -p build
+nix build .#server --builders '' -o build/server
+build/server/bin/ram-server --plan
+build/server/bin/ram-server --plan --decode
+```
+
+Check for `decode placement` and `static=0`. A [memory fallback](serving.md#single-agent-decode) can make both commands select the same plan. Check the actual server logs too. If the planner reports `decode fallback`, skip the timing comparison: check `grep MemAvailable /proc/meminfo` (minimum 12,800 MiB), cgroup limits and free VRAM, then re-plan when resources are available. The [offline audit](decode.md#local-evidence) needs no GPU. Benchmark scripts start their own servers; stop any manually launched server first.
+
+### Next experiment
+
+1. **Reproduce the 433-position tool prompt** using the [chat probe](decode.md#tool-prompt-probe). With routing thresholds 32/32, the 17-position prefill batch used different cache paths and the first generated ID differed. The `16/8` control matched on this one example. A raw `/completion` replay skips a checkpoint and misses this case.
+2. **Find the first numerical difference.** Sweep actual prefill widths 1–32, holding rendered IDs, checkpoint splits and history fixed within each pair. Record which layers use cache lookup, CPU or GPU paths. Compare pre-sampling logits on the same prefix before comparing sampled output. The sweep and server logit capture are still to do. Keep `16/8` experimental.
+3. **Profile the faster placement.** Measure router readback/synchronization, expert uploads and CPU sampling before choosing the next optimization. Existing [CUPTI evidence](tuning.md#activity-tracing) is from the runner; `.#profile` does not instrument HTTP serving. Separate diagnostic traces from uninstrumented timings.
+4. **Validate a candidate** with the [matched-ID benchmark](decode.md#reproduce) in reversed order, then a natural-stop 50K coding session. Compare complete wall time, prefill, committed rate, p95/p99 output gaps, reads, faults, swap and uploads. Run generated code only through the [sandbox checker](agent.md#reproducing-the-routing-and-code-runs). Publish compact results and update this section.
+
+**Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging and readahead](../src/staging.cpp). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`. Inspect `tools/server/server-context.cpp` (checkpoint splits), `src/llama-moe-cache.cpp` (lookup eligibility and `copy`) and `common/sampling.cpp` under that source root.
+
+**Last checks at the baseline:** `nix flake check`, 28 Python tests, separate SM86 build, six [live API checks](serving.md#live-checks) with `--decode`, and the [decode and repository audits](decode.md#local-evidence) passed. For GPU changes build `nix build .#backend --builders '' -o build/backend` and exercise the rebuilt server; flake checks alone do not run CUDA.
+
 ## Optimization order
 
 Keep **ISTA IQ3_XXS, Q8_0 PLE and plain high-effort decoding** as the primary serving configuration. XL cost more time and storage reads on the [paired HTTP workload](serving.md#quant-comparison); one solved math problem per quant is insufficient evidence of a quality gain. Use the 65,536 F16 profile for the baseline and the 262,144 Q8_0 profile for capacity. Report precision and batch boundaries: even enabling recurrent checkpoints can change greedy output.
@@ -33,13 +62,11 @@ Report first visible content separately from reasoning, p95/p99 stream gaps (p95
 |---|---|
 | Keep the pinned llama.cpp graph and SM86 plugin as a reference. | The 11,548 MiB routed pool alone exceeds VRAM. [CUPTI traces](tuning.md#activity-tracing) showed no kernel/H2D overlap in the sampled windows. |
 | Map the original files and gather lazy Q8_0 PLE rows. The server always demand-pages; `qwen` uses `--demand` to opt in. | [Runner startup](experiments.md#1-first-touch): lower process wall time with identical outputs in the four-run test. Some I/O moved into prefill. |
-| Split the expert budget between a GPU suffix and a cache for the remaining layers. | [Initial measurements](benchmarks.md): a 10-layer suffix plus 2,700 MiB is a useful plain control. GPU-only expert execution is the starting point. Count capacity in physical bytes, excluding zram. |
+| Use the 10/6/3/0 suffix search by default; offer dynamic-only placement for single-agent decode. | [Placement comparison](decode.md): larger cache reduced recorded fills from 153.0 to 64.5 GiB per four-request process. Static layers still help imports and [under host memory pressure](tuning.md#memory-limited-host). |
 | Keep Rocket Lake IQ3_S VNNI opt-in. | [CPU checks](benchmarks.md#cpu-kernel): revised reduction matched the tested logits. It helps only when CPU experts run. Revisit if concurrent CPU misses beat uploading weights. |
 | Use target sampling with recurrent rollback for MTP and DFlash2. | [Long runs](experiments.md#5-longer-answers-with-natural-stopping): depth 3 gained 14.4% on two requests at equal **expert cache**. The plain decoder can spend the draft VRAM on more experts. Batched logits differ; a suffix test and two good answers cannot establish quality parity. |
 
-## Resume here
-
-**Single-agent decode first.** [Dynamic-only placement](decode.md) reduced recorded expert uploads from 153 to 64 GiB per four-request session. Keep it opt-in: the 50K import cost more time than one coding answer saved, and a tool prompt changed output. Sweep prefill widths 1–32 with matched checkpoints and compare logits before sampling. Try `16/8` routing as a control. Then profile router synchronization, upload gaps and CPU sampling on the faster configuration. Recheck at 50K with real tools and enough generation to amortize prefill.
+## Other workstreams
 
 The [multi-slot server](parallel.md) supports two or four separate histories, including cancellation with an active peer. Two short streams delivered 83 combined tok/s and four delivered 86. [Two independent 230K histories](parallel.md#independent-long-histories) passed synthetic recall with Q4_0 KV. Next let each agent choose its own files, searches and tests on a multi-file change. Compare Q4_0 and Q8_0 on matched histories where both fit, then test deeper independent exploration. Measure correct edits, reasoning, tool replay and time through passing tests. [One prefill for both slots](parallel.md#load-a-common-repository-once) is optional when the initial context happens to match. For [staggered requests](parallel.md#staggered-requests), deferring a large import protects the active stream but delays the importer.
 

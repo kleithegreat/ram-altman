@@ -41,13 +41,61 @@ A separate fresh Chat Completions request with the `read_file` tool available, `
 
 In diagnostic reruns (`-lv 5`, `LLAMA_MOE_CACHE_TRACE`), chat split the 433 positions into **160 + 17 + 252 + 4**. The 17-position batch used the cache lookup path in 19 layers with ten static versus 33 with zero. The pinned cache requires enough compatible slots for up to `min(17 × 8, 256)` experts per layer. The first generated ID already differed. Replaying the rendered IDs through `/completion` without the user-message checkpoint instead split **177 + 252 + 4** and matched the first 64 sampled and 64 greedy IDs across placements. With [experimental 16/8 thresholds](agent.md#short-turns-and-sustained-code), the original chat split gave identical 96-token capped response text and all 95 logged decode IDs. This isolates a sensitive batch boundary; it does not prove general equivalence.
 
-## Reproduce
+### Tool prompt probe
 
-From the repo root in Bash with the GPU idle, use new output directories. The manual controls preceded the launcher change. `--plan` can select different budgets on a busy desktop.
+To reproduce the divergence, pin the two observed placements. Run after building `build/server`, with the GPU and port 18087 free. First [check both plans](roadmap.md#resume-here). Wait for sufficient headroom if `--decode` falls back or the projected budgets cannot fit the pinned caches below. Each diagnostic starts a fresh server. The [launcher](../tools/serve) takes `--n-cpu-moe` as the **host-backed** layer count, so 30 means ten static GPU layers. Manual placement replaces `--decode` here.
 
 ```bash
+python3 -B - <<'PY'
+import json, os, re, tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from bench.serve_agent import TOOL, repo_session, server
+from tools.prime_slots import call
+
+out = Path(tempfile.mkdtemp(prefix="split-", dir="build"))
+print(out)
+body = dict(model="qwen4", messages=[repo_session.user(repo_session.CODE)],
+            tools=[TOOL], seed=42, max_tokens=96, reasoning_effort="high",
+            temperature=1, top_p=.95, top_k=20, min_p=0, stream=False)
+for offload, lookup in [(32, 32), (16, 8)]:
+    os.environ.update(GGML_OP_OFFLOAD_MIN_BATCH=str(offload), RAM_CACHE_MAX_BATCH=str(lookup))
+    for host, cache in [(30, 1449), (40, 4605)]:
+        path = out / f"{offload}-{lookup}-host{host}"
+        args = SimpleNamespace(out=path, server="build/server/bin/ram-server", port=18087,
+                               options=["--n-cpu-moe", str(host), "--moe-cache-mib", str(cache), "-lv", "5"])
+        with server(args):
+            reply = call("http://127.0.0.1:18087", "/v1/chat/completions", body)
+            (path / "response.json").write_text(json.dumps(reply))
+        log = (path / "server.log").read_text()
+        starts = re.findall(r"cached n_tokens = (\d+),", log)
+        ids = re.findall(r"slot decode token, id=(\d+)", log)
+        print(path.name, reply["usage"], starts[:4], ids[:1])
+PY
+```
+
+The original debug logs show 433 prompt tokens, starts `0, 160, 177, 429` and first IDs **1596 vs 9764** at 32/32, **9764 vs 9764** at 16/8. Compare the full logged sequences and `choices` in the saved responses as well. For per-layer traces set `os.environ["LLAMA_MOE_CACHE_TRACE"] = str((path / "routes.bin").resolve())` before `with server(args)`. Keep verbose logs and traces out of timed runs.
+
+## Local evidence
+
+The [short](../results/serve-decode.jsonl) and [repository](../results/agent-decode.jsonl) summaries are tracked. Raw responses, IDs, logs and traces are local to the measurement host under ignored `build/`. If present, audit them **without starting a server**:
+
+```bash
+python3 -B bench/decode_report.py build/decode-{high,final,low}-{0..3} | cmp - results/serve-decode.jsonl
+python3 -B bench/agent_report.py --detailed build/one-repo-{0..5} > build/rechecked-repo.jsonl
+```
+
+The second command checks the six sessions but omits prompt reconstruction; use `--token-root` below to recover those extra fields. The raw diagnostic directories are `build/decode-chat-{0,1}` (natural stops), `build/decode-split-{0,1}-{0,1}` (32/32 then 16/8; ordinary then dynamic) and `build/decode-probe-{0..3}` (route traces and native replays). `build/one-routes.bin` is an earlier exploratory code/SQL trace with different settings. Use [fresh runs](#reproduce) if local artifacts are missing.
+
+## Reproduce
+
+From the repo root in Bash with the GPU idle, use new output directories. The manual controls preceded the launcher change. `--plan` can select different budgets on a busy desktop. The repository fixture needs commit `e792e7afcebee4a20c6cd62ef9adcb22706ad144` locally.
+
+```bash
+mkdir -p build
 nix build .#server -o build/server
-run() { python3 -B bench/serve_decode.py "build/decode-$1" "${@:2}"; }
+out=$(mktemp -d build/paired-XXXXXX)
+run() { python3 -B bench/serve_decode.py "$out/decode-$1" "${@:2}"; }
 for i in 0 1 2 3; do
     if (( i == 0 || i == 3 )); then
         run high-$i --n-cpu-moe 30 --moe-cache-mib 1244
@@ -63,13 +111,14 @@ run low-0 --fit-target 1700
 run low-1 --decode --fit-target 1700
 run low-2 --decode --fit-target 1700
 run low-3 --fit-target 1700
-python3 -B bench/decode_report.py build/decode-{high,final,low}-{0..3}
+python3 -B bench/decode_report.py "$out"/decode-{high,final,low}-{0..3}
 ```
 
 The [reporter](../bench/decode_report.py) checks raw request/response counts, template, sampling, server timings, release records and exact ID arrays before printing anything. A mismatch invalidates the matched comparison. Keep raw files in ignored `build/`.
 
 ```bash
-repo() { python3 -B bench/serve_agent.py --repo-code --seed "$2" "build/one-repo-$1" --agent "${@:3}"; }
+out=$(mktemp -d build/repository-XXXXXX)
+repo() { python3 -B bench/serve_agent.py --repo-code --seed "$2" "$out/one-repo-$1" --agent "${@:3}"; }
 repo 0 42 --n-cpu-moe 34 --moe-cache-mib 1908
 repo 1 42 --n-cpu-moe 40 --moe-cache-mib 3800
 repo 2 43 --n-cpu-moe 40 --moe-cache-mib 3800
@@ -77,13 +126,13 @@ repo 3 43 --n-cpu-moe 34 --moe-cache-mib 1908
 repo 4 43 --decode
 repo 5 43
 # Start a matching server on port 18080 in another terminal for prompt reconstruction.
-python3 -B bench/agent_report.py --detailed --token-root http://127.0.0.1:18080 build/one-repo-{0..5}
-nix develop -c python3 -B - <<'PY'
-import json
+python3 -B bench/agent_report.py --detailed --token-root http://127.0.0.1:18080 "$out"/one-repo-{0..5}
+nix develop -c python3 -B - "$out" <<'PY'
+import json, sys
 from pathlib import Path
 from bench.check_turns import grade, CASES, HOLDOUT
 for i in range(6):
-    raw = json.loads(Path(f"build/one-repo-{i}/code.json").read_bytes())
+    raw = json.loads((Path(sys.argv[1]) / f"one-repo-{i}/code.json").read_bytes())
     print(i, grade(raw["response"]["content"], CASES + HOLDOUT))
 PY
 ```

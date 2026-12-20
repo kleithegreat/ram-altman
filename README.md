@@ -17,7 +17,7 @@ For sustained single-agent generation, try `nix run .#server -- --decode`. [Warm
 
 For large repository prompts, try `nix run .#server -- --agent` instead. It keeps 65,536 F16 positions and uses larger batches and more frequent checkpoints. On the [50K repository test](docs/agent.md#repository-results), mean prefill fell from 114.4 to 52.9 seconds. Short follow-ups were slower and generated reasoning differed.
 
-The [50K coding benchmark](docs/agent.md#short-turns-and-sustained-code) measured about 68 committed tokens/s with automatic placement. The [repair benchmark](docs/repair.md) tests the generated module in isolation and measures time to a passing revision with the same slot and reasoning history.
+On the [50K coding benchmark](docs/decode.md#repository-and-tool-calls), `--agent --decode` reached 71.2 versus 67.3 committed tokens/s with `--agent` alone. Including the initial import, the seven requests took 78.0 versus 74.8 seconds. The [repair benchmark](docs/repair.md) tests generated modules in isolation and measures time to a passing revision.
 
 For 262,144 positions, use `nix run .#server -- --long`. The Q8_0 cache can change outputs. Leave room for both reasoning and the answer.
 
@@ -25,6 +25,8 @@ For two simultaneous agents, `nix run .#server -- --parallel 2` gives each a 32,
 
 ## Guides and evidence
 
+- [Resume development: current baseline, next experiment and checks](docs/roadmap.md#resume-here)
+- [Single-agent decode measurements and reproduction commands](docs/decode.md)
 - [Serving, memory planning, long-context retrieval and quant comparisons](docs/serving.md)
 - [Streaming client and timing metrics](docs/chat.md)
 - [Multi-turn agent benchmark](docs/agent.md) and [optimization roadmap](docs/roadmap.md)

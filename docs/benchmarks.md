@@ -1,6 +1,6 @@
 # Measurement log · 18 December 2026
 
-Follow-up: [demand paging, controlled 8K requests, MTP and DFlash2](experiments.md), [native HTTP serving, 300K retrieval and IQ3_XXS vs Q3_K_XL](serving.md#hardware-results). See [engineering targets](roadmap.md#engineering-targets) for goals, separate from observations.
+For current inference work start with [single-agent HTTP decode](decode.md) and the [session handoff](roadmap.md#resume-here). This log covers early runner and hardware measurements. Follow-ups: [demand paging, controlled 8K requests, MTP and DFlash2](experiments.md), [native HTTP serving, 300K retrieval and IQ3_XXS vs Q3_K_XL](serving.md#hardware-results).
 
 Host: NixOS, i5-11400 (6C/12T), 15.48 GiB physical, zstd zram excluded from capacity, RTX 3080 10 GB driving the desktop, driver 620.85.02, 320 W limit. GPU and CPU clocks were not locked. Results are snapshots, not confidence intervals. All throughput below is measured unless identified as a simulation or bound.
 
