@@ -42,12 +42,24 @@ def verify_repo(meta, raw_turns, check, checks):
                               repair=meta.get("repo_repair"), grade=lambda label, content: checks[label])
 
 
-def repair_metrics(path, meta, turns, check):
+def repair_metrics(path, meta, turns, check, recover_grade):
+    mode = meta["repo_repair"]
+    if turns[-1]["finish"] == "length" and recover_grade:
+        check(meta.get("repo_code") and [t["turn"] for t in turns] == [*repo_session.ANSWERS, "code", "repair"],
+              "incomplete repair order")
+        check(turns[-1]["timings"]["predicted_n"] == repo_session.CODE_LIMIT, "repair token limit")
+        code = json.loads((path / "code.json").read_bytes())["response"]
+        check(code["finish_reason"] == "stop" and not code["tool_calls"], "initial code response")
+        result = recover_grade(code["content"])
+        action = repo_session.strategy(mode, result)
+        check(action not in ("accept", "extract"), "unexpected retry")
+        return dict(repair_mode=mode, action=action, checks={"code": result}, repair_failure="length",
+                    test_ms=None, coding_wall_ms=None)
     data = json.loads((path / "checks.json").read_bytes())
     checks, times = data["checks"], data["boundaries_ns"]
-    mode = meta["repo_repair"]
     expected = ["code"]
-    if repo_session.repair_prompt(mode, checks["code"]):
+    action = repo_session.strategy(mode, checks["code"])
+    if action not in ("accept", "extract"):
         expected.append("repair")
     check(meta.get("repo_code") and set(checks) == set(times) == set(expected), "repair attempts")
     check([t["turn"] for t in turns] == list(repo_session.ANSWERS) + expected, "repair turn order")
@@ -60,7 +72,7 @@ def repair_metrics(path, meta, turns, check):
         check(t["test"] - t["start"] >= turn["elapsed_ms"] * 1e6, "repair duration")
         end = t["end"]
         test_ms.append((end - t["test"]) / 1e6)
-    return dict(repair_mode=mode, checks=checks, test_ms=test_ms,
+    return dict(repair_mode=mode, action=action, checks=checks, test_ms=test_ms,
                 coding_wall_ms=(end - times["code"]["start"]) / 1e6)
 
 
@@ -88,7 +100,7 @@ def prompt_prefixes(root, props, raw_turns, check):
     return dict(prompt_ids_sha256=hashes, shared_prompt_n=shared)
 
 
-def report(path, detailed=False, token_root=None):
+def report(path, detailed=False, token_root=None, recover_grade=None):
     def check(ok, field):
         if not ok:
             raise ValueError(f"{path}: inconsistent {field}")
@@ -115,7 +127,7 @@ def report(path, detailed=False, token_root=None):
               "uncached repository prompt")
     if "repo_repair" in meta:
         check(repo, "repair requires repository history")
-        metrics = repair_metrics(path, meta, turns, check)
+        metrics = repair_metrics(path, meta, turns, check, recover_grade)
     elif repo:
         expected = list(repo_session.ANSWERS)
         if meta.get("repo_code"):
@@ -181,7 +193,11 @@ def report(path, detailed=False, token_root=None):
                    ("cache_n", "prompt_n", "predicted_n", "prompt_ms", "predicted_ms")})
     if repo:
         row.update(metrics)
-        verify_repo(meta, raw_turns, check, metrics.get("checks"))
+        try:
+            verify_repo(meta, raw_turns, check, metrics.get("checks"))
+        except repo_session.RepairLimit:
+            if metrics.get("repair_failure") != "length":
+                raise
         def option(*names):
             return next((int(cmd[i+1]) for i in range(len(cmd)-2, 0, -1) if cmd[i] in names), None)
 

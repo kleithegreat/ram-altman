@@ -108,11 +108,12 @@ def grade(content, cases=CASES, original=None):
 
 
 def score(path, token_root=None):
-    row = report(path, detailed=True, token_root=token_root)
+    row = report(path, detailed=True, token_root=token_root, recover_grade=grade)
     if "code" not in row["turns"]:
         raise ValueError("expected a --repo-code or --repo-repair session")
     original = None
-    for label in row["turns"][row["turns"].index("code"):]:
+    labels = ["code", "repair"] if "repair" in row.get("checks", {}) else ["code"]
+    for label in labels:
         content = json.loads((path / f"{label}.json").read_bytes())["response"]["content"]
         result = grade(content, original=original)
         if "checks" not in row:
@@ -122,7 +123,7 @@ def score(path, token_root=None):
             raise ValueError(f"{path}: {label} sandbox results changed")
         result["holdout"] = grade(content, HOLDOUT, original)["cases"]
         row["checks"][label] = result
-        if label == "code" and row["repair_mode"] == "edit":
+        if label == "code" and row["action"] == "edit":
             original = content
     return row
 

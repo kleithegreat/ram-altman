@@ -11,7 +11,7 @@ FENCED = f"```python\n{SRC}```"
 N = len(rs.CASES)
 PASS, FAIL = dict(cases=[True] * N, fenced=False), dict(cases=[False] + [True] * (N - 1), fenced=False)
 CALL = rs.read_call(rs.EXTRA, "", 999)[0]["tool_calls"]
-MODES = ("feedback", "review", "edit")
+MODES = ("feedback", "review", "edit", "auto")
 
 
 def msg(label, content):
@@ -77,8 +77,14 @@ class Repair(unittest.TestCase):
                     self.assertNotIn("summarize(", self.prompt(seen))
 
     def test_edit_skips_fence_only_failure(self):
-        seen, graded = run("edit", {"code": dict(PASS, fenced=True)})
-        self.assertEqual((seen[-1][0], graded), ("code", [("code", FENCED)]))
+        for mode in ("edit", "auto"):
+            seen, graded = run(mode, {"code": dict(PASS, fenced=True)})
+            self.assertEqual((seen[-1][0], graded), ("code", [("code", FENCED)]))
+
+    def test_auto_sends_the_same_request_as_the_selected_control(self):
+        for result, mode in ((FAIL, "edit"), (dict(cases=[False]*N, fenced=True), "feedback")):
+            answers = {"code": result, "repair": PASS}
+            self.assertEqual(run("auto", answers), run(mode, answers))
 
     def test_edit_requires_one_unambiguous_literal_change(self):
         self.assertEqual(apply_edit("ababa", '{"old":"bab","new":"x"}'), "axa")

@@ -64,13 +64,23 @@ def correct(label, content):
     return json.dumps(value) == json.dumps(ANSWERS[label])
 
 
-def repair_prompt(mode, result):
+def strategy(mode, result):
     cases, fenced = result["cases"], result["fenced"]
-    if (mode not in ("feedback", "review", "edit") or type(fenced) is not bool or not isinstance(cases, list)
+    if (mode not in ("feedback", "review", "edit", "auto") or type(fenced) is not bool or not isinstance(cases, list)
             or len(cases) != len(CASES) or not all(type(ok) is bool for ok in cases)):
         raise ValueError("invalid repair mode or test results")
+    if mode == "auto":
+        mode = "edit" if cases.count(False) <= 1 else "feedback"
     if all(cases) and (not fenced or mode == "edit"):
+        return "extract" if fenced else "accept"
+    return mode
+
+
+def repair_prompt(mode, result):
+    mode = strategy(mode, result)
+    if mode in ("accept", "extract"):
         return None
+    cases, fenced = result["cases"], result["fenced"]
     lines = ["Review your previous module and correct any errors."]
     if mode != "review":
         lines.append(f"Local tests: {sum(cases)}/{len(cases)} passed.")
@@ -86,6 +96,10 @@ def repair_prompt(mode, result):
     else:
         lines.append("Return the entire corrected Python module as raw source only. No Markdown, explanation or tools.")
     return "\n".join(lines)
+
+
+class RepairLimit(ValueError):
+    """The repair reached its token cap before a complete answer."""
 
 
 def conversation(files, ask, code=False, repair=None, grade=None):
@@ -123,11 +137,16 @@ def conversation(files, ask, code=False, repair=None, grade=None):
     history = branch + [rewind, user(CODE)]
     for label in ("code", "repair"):
         msg, finish = ask(label, history)
+        if label == "repair" and finish == "length":
+            raise RepairLimit("repair reached the generation limit")
         if finish != "stop" or "tool_calls" in msg or not msg["content"].strip():
             raise ValueError(f"{label}: expected a complete source response")
         if not repair:
             return
-        prompt = repair_prompt(repair, grade(label, msg["content"]))
-        if not prompt or label == "repair":
+        result = grade(label, msg["content"])
+        if label == "repair":
+            return
+        prompt = repair_prompt(repair, result)
+        if not prompt:
             return
         history = history + [msg, user(prompt)]
