@@ -19,6 +19,7 @@ while (( $# )); do
             echo "  --moe-cache-mib N  expert budget (0 = auto)"
             echo "  --parallel N   1 (default), 2 or 4 slots; -c is total context, split evenly"
             echo "  RAM_PRIME_SLOTS=1  enable two-slot prefix priming (docs/parallel.md)"
+            echo "  RAM_DEFER_BULK=1   defer new prompts over 1024 uncached positions during decode (two slots)"
             echo "Local Qwen4 + PLE, fixed slots, no speculation. Upstream option reference:"
             exec "$(dirname "$0")/ram-http" --help
             ;;

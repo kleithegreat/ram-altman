@@ -12,3 +12,22 @@
 +                task->type == SERVER_TASK_TYPE_REALTIME) {
                  prompt_clear();
              }
+@@ -4016,1 +4019,2 @@
+-                    if (slot.state == SLOT_STATE_STARTED) {
++                    const bool starting = slot.state == SLOT_STATE_STARTED;
++                    if (starting) {
+@@ -4328,1 +4332,13 @@
+-                    slot.print_timings_pp();
++                    // Defer only new bulk imports, after accounting for actual checkpoint reuse.
++                    if (!generating.empty() && slot.task->type == SERVER_TASK_TYPE_COMPLETION &&
++                        slot.stats.n_prompt_processed == 0 && slot.task->n_tokens() > slot.prompt.n_tokens() + 1024 &&
++                        std::getenv("RAM_DEFER_BULK")) {
++                        if (starting) {
++                            slot.mem.seq_rm(slot.id, slot.prompt.tokens.pos_next(), -1);
++                            SLT_INF(slot, "deferring %d uncached positions for active decode\n",
++                                    int(slot.task->n_tokens() - slot.prompt.n_tokens()));
++                        }
++                        return;
++                    }
++
++                    slot.print_timings_pp();

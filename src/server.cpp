@@ -176,6 +176,11 @@ int main(int argc, char ** argv) try {
             throw std::runtime_error("prefix priming requires RAM_PRIME_SLOTS=1 and --parallel 2");
         std::fprintf(stderr, "ram: retaining child prefix for native one-token warm-ups\n");
     }
+    if (const char * defer = std::getenv("RAM_DEFER_BULK")) {
+        if (std::string_view(defer) != "1" || p.n_parallel != 2 || !p.cont_batching)
+            throw std::runtime_error("bulk deferral requires RAM_DEFER_BULK=1, --parallel 2 and continuous batching");
+        std::fprintf(stderr, "ram: defer_bulk=1024\n");
+    }
     if (p.kv_unified_per_slot || (p.n_parallel > 1 && p.kv_unified))
         throw std::runtime_error("use separate KV streams and set the total context with -c");
     if (p.n_ctx <= 0 || p.n_ctx > 1048576 || p.n_ctx % (256*p.n_parallel))

@@ -122,6 +122,49 @@ def check_cancel(a):
     return "slot 0 released and reused, slot 1 survived and stopped naturally"
 
 
+def check_bulk(a):
+    check(a.slots == 2, "bulk deferral requires two slots")
+    tokens = call(a, "POST", "/tokenize", {"content": " example" * 3080})["tokens"]
+    check(len(tokens) >= 3080, "need 3080 test positions")
+
+    def append(size, new):
+        r = call(a, "POST", "/completion", dict(prompt=tokens[:size], id_slot=1, n_predict=1,
+                                               cache_prompt=True, temperature=0))
+        t = r["timings"]
+        check(not r["truncated"] and t["cache_n"] == size-new and t["prompt_n"] == new,
+              f"expected {new} fresh positions in {size}, got {t}")
+
+    append(2048, 2048)
+    long = body(a, ask("Count from 1 to 3000, one number per line, skipping nothing."), 0, True, 4096)
+    with open_request(a, "POST", CHAT, long) as r:
+        check(any(d and (d[0] or d[1]) for d in deltas(r)), "no active decoder")
+        pending = dict(prompt=tokens[:3073], id_slot=1, n_predict=1, cache_prompt=True, stream=True)
+        with open_request(a, "POST", "/completion", pending):
+            start = time.monotonic()
+            first = None
+            while True:
+                slots = {s["id"]: s for s in call(a, "GET", "/slots")}
+                check(all(s["is_processing"] for s in slots.values()), "expected two active slots")
+                peer = slots[1]
+                check(peer["n_prompt_tokens_cache"] == 2048 and peer["n_prompt_tokens_processed"] == 0,
+                      "1025-position append was not deferred")
+                decoded = slots[0]["next_token"][0]["n_decoded"]
+                if first is None:
+                    first = decoded
+                if decoded >= first + 16:
+                    break
+                check(time.monotonic()-start < a.cancel_wait, "foreground stalled")
+                time.sleep(.1)
+        deadline = time.monotonic() + a.cancel_wait
+        while busy(a)[1] and time.monotonic() < deadline:
+            time.sleep(.1)
+        check(busy(a) == {0: True, 1: False}, "deferred request did not cancel")
+        append(3072, 1024)
+        append(3080, 8)
+        check(busy(a)[0], "cached appends waited for the foreground to finish")
+    return "deferred and cancelled 1025 new positions; 1024 and 8 ran during peer decode"
+
+
 CHECKS = [("props", check_props), ("concurrent codes", check_codes), ("disconnect cancel", check_cancel)]
 
 
@@ -134,9 +177,11 @@ def main():
     p.add_argument("--timeout", type=float, default=300, help="seconds per generation request")
     p.add_argument("--cancel-wait", type=float, default=5, help="deadline for slot 0 to free after disconnect")
     p.add_argument("--api-key", default=None, help="optional bearer / x-api-key value")
+    p.add_argument("--defer-bulk", action="store_true", help="also check RAM_DEFER_BULK=1 on two slots")
     a = p.parse_args()
     a.slots, failed = None, []
-    for name, fn in CHECKS:
+    checks = CHECKS + ([("bulk deferral", check_bulk)] if a.defer_bulk else [])
+    for name, fn in checks:
         try:
             print(f"PASS {name}: {fn(a)}", flush=True)
         except Exception as e:  # report every check, then exit non-zero
@@ -144,7 +189,7 @@ def main():
             print(f"FAIL {name}: {e}", file=sys.stderr, flush=True)
             if not a.slots:
                 break
-    print(f"{len(CHECKS) - len(failed)}/{len(CHECKS)} checks passed")
+    print(f"{len(checks) - len(failed)}/{len(checks)} checks passed")
     sys.exit(1 if failed else 0)
 
 

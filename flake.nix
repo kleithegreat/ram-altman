@@ -54,13 +54,14 @@
           ${./bench/cpu.cpp} -lggml-base -o $out/bin/ram-cpu
         install -Dm644 ${llama.src}/LICENSE $out/share/licenses/ggml/LICENSE
       '';
-      # Keep only server_slot::release and its dependencies from the pinned server context.
+      # Keep only the release and scheduling hooks from the pinned server context.
       slot = pkgs.runCommandCC "ram-slot" { buildInputs = [ llama ]; } ''
         patch -F0 -o slot.cpp ${llama.src}/tools/server/server-context.cpp < ${./src/slot.patch}
         g++ -std=c++17 -DNDEBUG -O2 -ffunction-sections -fdata-sections \
           -I${llama.src}/tools/server -I${llama.src}/tools/mtmd -I${llama.src}/common \
           -I${llama.src}/vendor -I${llama.src} -c slot.cpp -o slot.o
-        ld -r --gc-sections --undefined=_ZN11server_slot7releaseEv slot.o -o $out
+        ld -r --gc-sections --undefined=_ZN11server_slot7releaseEv \
+          --undefined=_ZN19server_context_impl10pre_decodeEv slot.o -o $out
         objcopy --strip-unneeded $out
         nm $out | grep -q ' W _ZN11server_slot7releaseEv$'
       '';
@@ -98,12 +99,13 @@
         g++ main.o "''${libs[@]}" -o $out/bin/ram
         g++ main.o dot.o "''${libs[@]}" -Wl,--export-dynamic-symbol=ggml_vec_dot_iq3_s_q8_K -o $out/bin/ram-vnni
         ${pkgs.lib.optionalString (!profile) ''
-          sed -i 's/local: /_ZNK15llama_moe_cache12build_lookupE*; _ZN11server_slot7releaseEv; local: /' exports.map
+          sed -i 's/local: /_ZNK15llama_moe_cache12build_lookupE*; _ZN11server_slot7releaseEv; _ZN19server_context_impl10pre_decodeEv; local: /' exports.map
           g++ "''${flags[@]}" -isystem ${llama.src}/common -isystem ${llama.src}/vendor \
             -DLLAMA_PLUGINS='"${llama}/bin"' ${./src}/server.cpp ${slot} -lllama-server-impl -lmtmd \
-            -Wl,--export-dynamic-symbol=_ZN11server_slot7releaseEv \
+            -Wl,--export-dynamic-symbol=_ZN11server_slot7releaseEv,--export-dynamic-symbol=_ZN19server_context_impl10pre_decodeEv \
             "''${libs[@]}" -o $out/bin/ram-http
           nm -D $out/bin/ram-http | grep -q ' W _ZN11server_slot7releaseEv$'
+          nm -D $out/bin/ram-http | grep -q ' W _ZN19server_context_impl10pre_decodeEv$'
         ''}
         install -m755 ${./tools/qwen} $out/bin/qwen
         install -m644 ${./tools/model-paths.sh} $out/bin/model-paths.sh
