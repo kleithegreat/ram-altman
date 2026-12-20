@@ -53,7 +53,9 @@ For a future common endpoint across engines, treat this as a single local backen
 | `--long` | 262,144 | Q8_0 | 128 / 128 |
 | `--long -c 307200` (capacity test) | 307,200 | Q8_0 | 128 / 128 |
 
-One active slot, six CPU threads, flash attention, plain decoding, embedded Qwen4 Jinja template, high reasoning, temperature 1, top-k 20, top-p .95, min-p 0. No draft or per-request model switching. The slot reuses common prefixes and recurrent checkpoints. The separate host cache for saving idle slots is disabled. Client history still matters: a reused prefix can be shorter than the conversation if the template or tool list changes.
+The table assumes **one slot** (default). With `--parallel 2` or `--parallel 4`, `-c` is the **total** context divided evenly across separate slots. See [concurrent agents](parallel.md) for examples, measurements and checks.
+
+Six CPU threads, flash attention, plain decoding, embedded Qwen4 Jinja template, high reasoning, temperature 1, top-k 20, top-p .95, min-p 0. No draft or per-request model switching. Each slot reuses common prefixes and recurrent checkpoints. The separate host cache for saving idle slots is disabled. Client history still matters: a reused prefix can be shorter than the conversation if the template or tool list changes.
 
 For large code imports and edits across recent tool calls, try `nix run .#server -- --agent`. This selects `-b 1024 -ub 1024 --ctx-checkpoints 8 --checkpoint-min-step 0`. The default and `--long` use four checkpoints and 8,192-token minimum spacing. Zero spacing allows nearby checkpoints to survive eviction, at the cost of less coverage of older turns. Each checkpoint logged about 63 MiB on the tested model. Larger batches also need more GPU scratch space and can change generated reasoning. On the [repository test](agent.md#repository-results) this profile halved prefill time but lost on short follow-ups. Keep the default for regular chat. Choose one of `--agent` and `--long`; check `--plan` for effective settings and projected memory.
 

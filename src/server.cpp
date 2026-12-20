@@ -167,9 +167,14 @@ int main(int argc, char ** argv) try {
     if (!common_params_parse(argc, argv, p, LLAMA_EXAMPLE_SERVER)) return 1;
     if (!ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU))
         throw std::runtime_error("CUDA backend unavailable");
-    if (p.n_parallel != 1 || p.n_ctx <= 0 || p.n_ctx > 1048576 || p.n_ctx % 256 ||
-        p.model.get_paths().size() != 2 || p.load_mode != LLAMA_LOAD_MODE_MMAP)
-        throw std::runtime_error("expected one slot, mmap, Qwen4 + PLE and a 256-aligned context up to the trained limit");
+    if (p.model.get_paths().size() != 2 || p.load_mode != LLAMA_LOAD_MODE_MMAP)
+        throw std::runtime_error("expected mmap and Qwen4 + PLE");
+    if (p.n_parallel != 1 && p.n_parallel != 2 && p.n_parallel != 4)
+        throw std::runtime_error("use --parallel 1, 2 or 4 for fixed-size slots");
+    if (p.kv_unified_per_slot || (p.n_parallel > 1 && p.kv_unified))
+        throw std::runtime_error("use separate KV streams and set the total context with -c");
+    if (p.n_ctx <= 0 || p.n_ctx > 1048576 || p.n_ctx % (256*p.n_parallel))
+        throw std::runtime_error("total context must be within the trained limit and a multiple of 256 per slot");
     if (p.speculative.has_dft() || p.speculative.types != std::vector{COMMON_SPECULATIVE_TYPE_NONE})
         throw std::runtime_error("server memory planning requires plain decoding");
     p.fit_params = false;
@@ -187,6 +192,7 @@ int main(int argc, char ** argv) try {
     }
     llama_backend_init();
     llama_numa_init(p.numa);
+    std::fprintf(stderr, "ram: slots=%d ctx_per_slot=%d\n", p.n_parallel, p.n_ctx / p.n_parallel);
     plan(p);
     std::fprintf(stderr, "ram: batch=%d ubatch=%d checkpoints=%d min_step=%d readahead=%s\n",
                  p.n_batch, p.n_ubatch, p.n_ctx_checkpoints, p.checkpoint_min_step, policy.data());

@@ -19,6 +19,8 @@ The [50K coding benchmark](docs/agent.md#short-turns-and-sustained-code) measure
 
 For 262,144 positions, use `nix run .#server -- --long`. The Q8_0 cache can change outputs. Leave room for both reasoning and the answer.
 
+For two simultaneous agents, `nix run .#server -- --parallel 2` gives each a 32,768-position slot. See [concurrent serving](docs/parallel.md) for two 65,536-position slots and the throughput tradeoff.
+
 ## Guides and evidence
 
 - [Serving, memory planning, long-context retrieval and quant comparisons](docs/serving.md)
