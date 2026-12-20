@@ -53,7 +53,7 @@ For a future common endpoint across engines, treat this as a single local backen
 | `--long` | 262,144 | Q8_0 | 128 / 128 |
 | `--long -c 307200` (capacity test) | 307,200 | Q8_0 | 128 / 128 |
 
-The table assumes **one slot** (default). With `--parallel 2` or `--parallel 4`, `-c` is the **total** context divided evenly across separate slots. See [concurrent agents](parallel.md) for examples, measurements and checks.
+The table assumes **one slot** (default). With `--parallel 2` or `--parallel 4`, `-c` is the **total** context divided evenly across separate slots. See [concurrent agents](parallel.md) for examples, measurements, cancellation checks and opt-in [shared repository prefill](parallel.md#load-a-common-repository-once).
 
 Six CPU threads, flash attention, plain decoding, embedded Qwen4 Jinja template, high reasoning, temperature 1, top-k 20, top-p .95, min-p 0. No draft or per-request model switching. Each slot reuses common prefixes and recurrent checkpoints. The separate host cache for saving idle slots is disabled. Client history still matters: a reused prefix can be shorter than the conversation if the template or tool list changes.
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run one local coding conversation on a fresh single-slot server. See docs/agent.md."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -123,27 +124,11 @@ def repository(args, pid, source):
     return len(repo_session.ANSWERS) + args.repo_code + ("repair" in checks)
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--port", type=int, default=18081)
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--server", default="build/server/bin/ram-server")
-    mode = p.add_mutually_exclusive_group()
-    mode.add_argument("--lookup", type=Path, help="start with the same saved lookup.json tool call on a fresh slot")
-    mode.add_argument("--repo", action="store_true", help="replay the pinned 50K repository tool history")
-    mode.add_argument("--repo-code", action="store_true", help="append a coding task to --repo; save without executing")
-    mode.add_argument("--repo-repair", choices=["feedback", "review", "edit", "auto"],
-                      help="test generated source in Bubblewrap and retry once with or without failure details")
-    p.add_argument("out", type=Path)
-    p.add_argument("options", nargs=argparse.REMAINDER)
-    args = p.parse_args()
-    args.repo_code = args.repo_code or bool(args.repo_repair)
-    args.repo = args.repo or args.repo_code
+@contextmanager
+def server(args):
     args.chat, args.timeout = False, 900
     root = f"http://127.0.0.1:{args.port}"
     args.base_url = root + "/v1"
-    source = repo_session.load() if args.repo else Path(SOURCE).read_text()
-    fingerprint = repo_session.fingerprint(source) if args.repo else digest(source.encode())
     args.out.mkdir(parents=True, exist_ok=False)
     cmd = [args.server, *args.options, "--port", str(args.port)]
     started = time.perf_counter()
@@ -171,26 +156,9 @@ def main():
             with urllib.request.urlopen(root + "/props", timeout=10) as f:
                 props = json.load(f)
             settings = props["default_generation_settings"]
-            if (props["total_slots"] != 1 or "IQ3_XXS" not in props["model_path"]
-                    or settings["params"]["speculative.types"] != "none"):
-                raise ValueError("expected one plain IQ3_XXS slot")
-            meta = dict(ready_s=time.perf_counter()-started, command=cmd, source_sha256=fingerprint,
-                        readahead=os.getenv("RAM_READAHEAD", "auto"), staging_mib=int(os.getenv("RAM_STAGING_MIB", 0)),
-                        props=props, seed=args.seed, initial=snapshot(proc.pid), free_mib=free_mib())
-            if args.repo:
-                meta["repo_revision"] = repo_session.REVISION
-                meta["repo_code"] = args.repo_code
-                if args.repo_repair:
-                    meta["repo_repair"] = args.repo_repair
-            meta["cache_max_batch"] = int(os.getenv("RAM_CACHE_MAX_BATCH", 32))
-            if os.getenv("GGML_OP_OFFLOAD_MIN_BATCH"):
-                meta["offload_min_batch"] = int(os.environ["GGML_OP_OFFLOAD_MIN_BATCH"])
-            (args.out / "meta.json").write_text(json.dumps(meta))
-            if args.repo:
-                expected = repository(args, proc.pid, source)
-            else:
-                conversation(args, proc.pid, source)
-                expected = 4 if args.lookup else 5
+            if "IQ3_XXS" not in props["model_path"] or settings["params"]["speculative.types"] != "none":
+                raise ValueError("expected plain IQ3_XXS")
+            yield proc.pid, props, cmd, time.perf_counter()-started
         finally:
             proc.terminate()
             try:
@@ -202,6 +170,46 @@ def main():
             proc.stdout.close()
         if proc.returncode:
             raise RuntimeError(f"server exited with {proc.returncode}")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--port", type=int, default=18081)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--server", default="build/server/bin/ram-server")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--lookup", type=Path, help="start with the same saved lookup.json tool call on a fresh slot")
+    mode.add_argument("--repo", action="store_true", help="replay the pinned 50K repository tool history")
+    mode.add_argument("--repo-code", action="store_true", help="append a coding task to --repo; save without executing")
+    mode.add_argument("--repo-repair", choices=["feedback", "review", "edit", "auto"],
+                      help="test generated source in Bubblewrap and retry once with or without failure details")
+    p.add_argument("out", type=Path)
+    p.add_argument("options", nargs=argparse.REMAINDER)
+    args = p.parse_args()
+    args.repo_code = args.repo_code or bool(args.repo_repair)
+    args.repo = args.repo or args.repo_code
+    source = repo_session.load() if args.repo else Path(SOURCE).read_text()
+    fingerprint = repo_session.fingerprint(source) if args.repo else digest(source.encode())
+    with server(args) as (pid, props, cmd, ready_s):
+        if props["total_slots"] != 1:
+            raise ValueError("expected one slot")
+        meta = dict(ready_s=ready_s, command=cmd, source_sha256=fingerprint,
+                    readahead=os.getenv("RAM_READAHEAD", "auto"), staging_mib=int(os.getenv("RAM_STAGING_MIB", 0)),
+                    props=props, seed=args.seed, initial=snapshot(pid), free_mib=free_mib())
+        if args.repo:
+            meta["repo_revision"] = repo_session.REVISION
+            meta["repo_code"] = args.repo_code
+            if args.repo_repair:
+                meta["repo_repair"] = args.repo_repair
+        meta["cache_max_batch"] = int(os.getenv("RAM_CACHE_MAX_BATCH", 32))
+        if os.getenv("GGML_OP_OFFLOAD_MIN_BATCH"):
+            meta["offload_min_batch"] = int(os.environ["GGML_OP_OFFLOAD_MIN_BATCH"])
+        (args.out / "meta.json").write_text(json.dumps(meta))
+        if args.repo:
+            expected = repository(args, pid, source)
+        else:
+            conversation(args, pid, source)
+            expected = 4 if args.lookup else 5
     if not untruncated((args.out / "server.log").read_text(), expected):
         raise RuntimeError(f"expected {expected} untruncated requests")
 

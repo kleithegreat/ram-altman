@@ -19,7 +19,7 @@ The [50K coding benchmark](docs/agent.md#short-turns-and-sustained-code) measure
 
 For 262,144 positions, use `nix run .#server -- --long`. The Q8_0 cache can change outputs. Leave room for both reasoning and the answer.
 
-For two simultaneous agents, `nix run .#server -- --parallel 2` gives each a 32,768-position slot. See [concurrent serving](docs/parallel.md) for two 65,536-position slots and the throughput tradeoff.
+For two simultaneous agents, `nix run .#server -- --parallel 2` gives each a 32,768-position slot. With two 65,536-position slots, [experimental shared prefill](docs/parallel.md#load-a-common-repository-once) cut the time to load the same 50K repository and answer both initial questions from 136 to 70 seconds.
 
 ## Guides and evidence
 
