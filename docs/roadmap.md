@@ -4,9 +4,9 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 
 ## Resume here
 
-**20 December 2026 · Optimize single-agent decode on the native server.** `f04f962` added opt-in `--decode`; `7e74a17` added the [paired benchmarks and evidence](decode.md); `7431935` added the [HTTP probe and prefill sweep](decode.md#prefill-width-sweep). The next milestone is 100 committed tok/s on warm short prompts while retaining long reasoning and correct tool use. The [multi-agent and long-context work](#other-workstreams) can resume separately.
+**20 December 2026 · Optimize single-agent decode on the native server.** `9233645` added the [SM86 IQ3_S kernel and HTTP CUPTI trace](decode.md#sm86-expert-rows). Try `nix run .#server-iq3 -- --decode`. The next milestone is 100 committed tok/s on warm short prompts while retaining long reasoning and correct tool use. The [multi-agent and long-context work](#other-workstreams) can resume separately.
 
-**Baseline.** One IQ3_XXS slot, Q8_0 PLE, embedded Jinja, 65,536 F16 positions, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. Keep the ordinary server as control. `--decode` traded ten fixed layers for a larger dynamic cache: **70.40 → 82.79 tok/s** with identical generated IDs by task across 48 capped requests. At 50K, matched-budget coding improved **67.16 → 71.50 tok/s**, but prefill rose from 53.43 to 61.24 s. Keep placement opt-in: a separate tool prompt changed answers.
+**Baseline.** One IQ3_XXS slot, Q8_0 PLE, embedded Jinja, 65,536 F16 positions, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. Compare stock and specialized backends at fixed dynamic-only placement. At 4,400 MiB, warm decode rose **82.99 → 87.96 tok/s** with identical generated IDs across 32 capped requests. The gain varied with run order and reads. At 3,600 MiB, 50K coding improved **70.87 → 74.07 tok/s** with matching reasoning and answers. The separate [placement change](decode.md#short-prompts) to `--decode` can slow large prefills and change answers.
 
 From the repo root on the measurement host, with the GPU idle:
 
@@ -14,8 +14,9 @@ From the repo root on the measurement host, with the GPU idle:
 git status -sb
 mkdir -p build
 nix build .#server --builders '' -o build/server
+nix build .#server-iq3 --builders '' -o build/server-iq3
 build/server/bin/ram-server --plan
-build/server/bin/ram-server --plan --decode
+build/server-iq3/bin/ram-server --plan --decode
 ```
 
 Check for `decode placement` and `static=0`. A [memory fallback](serving.md#single-agent-decode) can make both commands select the same plan. Check the actual server logs too. If the planner reports `decode fallback`, skip the timing comparison: check `grep MemAvailable /proc/meminfo` (minimum 12,800 MiB), cgroup limits and free VRAM, then re-plan when resources are available. The [offline audit](decode.md#local-evidence) needs no GPU. Benchmark scripts start their own servers; stop any manually launched server first.
@@ -24,13 +25,13 @@ Check for `decode placement` and `static=0`. A [memory fallback](serving.md#sing
 
 The [433-position chat divergence](decode.md#tool-prompt-probe) reproduced. Across the two pinned placements, 32/32 first-sample logits differed at widths 6–31; 16/8 still differed at 6–15. **5/32 matched at all 32 widths**, but changes some logits relative to 32/32. [Early offload](decode.md#early-offload-control) saved 47–70 ms on warm synthetic chats with middle widths 13–31, excluding the first request. No sustained gain: 84.62 → 83.77 warm tok/s and 72.15 → 72.33 at 50K with dynamic-only placement. Keep it experimental. A raw `/completion` replay misses the chat checkpoint.
 
-1. **Break down the scheduler wait.** The [HTTP probe](decode.md#server-profiling) measured 8.05 of 12.20 ms per warm step in backend sync calls outside the router's immediate readback sync, versus 1.83 ms in cache fills and 0.29 ms sampling. Correlate the pre-copy scheduler wait with actual kernels, H2D and idle time on the same stream. Existing [CUPTI evidence](tuning.md#activity-tracing) is from the runner; `.#profile` does not instrument HTTP serving. A wait for useful GPU work is not removable overhead.
+1. **Separate the output head from smaller projections.** [HTTP CUPTI](decode.md#what-the-scheduler-waited-for) found kernels during ~95% of pre-router wait. IQ3_S fell from 1.260 to 0.608 ms/step. On the optimized backend, group Q6_K and Q5_K by launch dimensions as well as name; distinguish the 417 MB Q6_K head from the nine smaller calls. Compare effective bandwidth with the [hardware measurements](benchmarks.md) before tuning. Also check whether adjacent projections can reuse the same Q8_1 activations (441 quantizations, 0.560 ms/step).
 2. **Test the numerical boundary under memory pressure.** Sweep additional budgets, especially when the smallest group holds fewer than 32 experts. Record per-layer CPU/GPU paths and compare pre-sampling logits on matched chat prefixes before comparing sampled output. Preserve checkpoint boundaries, host memory guards and reasoning.
-3. **Validate a candidate** with the [matched-ID benchmark](decode.md#reproduce) in reversed order, then a natural-stop 50K coding session. Compare complete wall time, prefill, committed rate, p95/p99 output gaps, reads, faults, swap and uploads. Run generated code only through the [sandbox checker](agent.md#reproducing-the-routing-and-code-runs). Publish compact results and update this section.
+3. **Validate a candidate** against `.#backend-iq3` with [full logits, matched IDs and reversed order](decode.md#reproduce-the-kernel-checks), then natural-stop 50K coding. Compare complete wall time, prefill, committed rate, p95/p99 output gaps, reads, faults, swap and uploads. Run generated code only through the [sandbox checker](agent.md#reproducing-the-routing-and-code-runs). Publish compact results and update this section.
 
 **Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging and readahead](../src/staging.cpp). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`. Inspect `tools/server/server-context.cpp` (checkpoint splits), `src/llama-moe-cache.cpp` (lookup eligibility and `copy`) and `common/sampling.cpp` under that source root.
 
-**Last checks:** `nix flake check`, 28 Python tests, separate SM86 and probe builds, six [live API checks](serving.md#live-checks) with `--decode` at 5/32, and the [width, decode and repository audits](decode.md#early-offload-control) passed. For GPU changes build `nix build .#backend --builders '' -o build/backend` and exercise the rebuilt server; flake checks alone do not run CUDA.
+**Last checks:** `nix flake check`, 28 Python tests, separate CUDA and trace builds, six [live API checks](serving.md#live-checks) with `server-iq3 --decode` at 32/32 and the [projection, logit, decode and repository audits](decode.md#reproduce-the-kernel-checks) passed. Flake checks alone do not run CUDA.
 
 ## Optimization order
 

@@ -136,7 +136,7 @@
           -isystem ${cuda.cuda_crt}/include -L${cuda.cuda_cupti.lib}/lib \
           ${./bench}/http_probe.cpp -lllama -lggml-base -lcupti -o $out/lib/trace.so
       '';
-      server = pkgs.runCommand "ram-server" {
+      mkServer = plugin: pkgs.runCommand "ram-server" {
         nativeBuildInputs = [ pkgs.makeWrapper ];
         meta.mainProgram = "ram-server";
       } ''
@@ -144,12 +144,14 @@
         ln -s ${runner}/bin/ram-http $out/bin/ram-http
         ln -s ${runner}/bin/model-paths.sh $out/bin/model-paths.sh
         install -m755 ${./tools/serve} $out/bin/ram-server
-        wrapProgram $out/bin/ram-server --set-default GGML_BACKEND_PATH ${backend}/lib/ggml-cuda.so
+        wrapProgram $out/bin/ram-server --set-default GGML_BACKEND_PATH ${plugin}/lib/ggml-cuda.so
       '';
     in {
-      packages.${system} = {
-        inherit hardware backend cpu server probe trace;
+      packages.${system} = rec {
+        inherit hardware backend cpu probe trace;
         backend-iq3 = mkBackend iq3Backend;
+        server = mkServer backend;
+        server-iq3 = mkServer backend-iq3;
         default = runner;
         profile = mkRunner true;
       };

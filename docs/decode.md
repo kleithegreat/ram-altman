@@ -2,6 +2,107 @@
 
 Use [`--decode`](serving.md#single-agent-decode) when most of the wait is generation. At nearly identical projected VRAM it raised warm throughput **17.6%** on the short prompts. With a 50K repository it saved about a second on a coding request but cost nearly eight seconds on the first prefill. For one import and a short coding session, prefer `--agent` alone.
 
+## SM86 expert rows
+
+An opt-in CUDA plugin improves warm generation **82.99 → 87.96 committed tok/s** at the same 4,400 MiB expert budget on the RTX 3080. For the [50K coding workload](agent.md#short-turns-and-sustained-code) at 3,600 MiB it improved **70.87 → 74.07**. Keep the stock plugin for control runs. To try it with automatic placement:
+
+```bash
+nix run .#server-iq3 -- --decode
+```
+
+`server-iq3` runs the same server as `server` with a different default CUDA plugin. An explicit `GGML_BACKEND_PATH` overrides either default. The measurements below use that override to select and verify each build.
+
+The **IQ3_XXS** model contains several weight formats. The [patch](../kernels/mmvq.patch) selects a [specialized IQ3_S kernel](../kernels/iq3.cuh) for unfused single-token, eight-expert projections at two shapes. It uses the same GGML dot products, weights, Q8_1 activations and expert IDs. At K=512 only 16 of 128 original threads had work: each half-warp now handles one row. At K=2048 a warp handles one row, adding the same two rounded contributions per lane before the original XOR reduction. `__fadd_rn` prevents contracting the second contribution into the add. No slot-map or scheduler waits were removed.
+
+### What the scheduler waited for
+
+[Two CUPTI diagnostics](../results/warp-trace.jsonl), optimized first, 4,400 MiB, four 256-token prompts. The [HTTP trace](../bench/http_trace.hpp) enables activity recording after sample 944, and measures the last 64 decode steps of the repeated code request (samples 961–1024). It timestamps `ggml_backend_synchronize` using CUPTI's clock and pairs the last sync on the same backend with each eight-ID read. All 2,560 32-byte device-to-host transfers used one CUDA context and stream. Within those waits, intersect the union of recorded work on that stream with the host intervals. The stats below are per step; uncovered time includes anything not captured by these kernel and copy records.
+
+| Instrumented interval | Stock | Specialized |
+|---|---:|---:|
+| Scheduler waits before router copies | 7.770 ms | 7.124 ms |
+| In those waits: kernels on the router stream | 7.371 ms | 6.751 ms |
+| In those waits: uncovered | 0.388 ms | 0.362 ms |
+| IQ3_S, 66 calls, summed kernel duration | 1.260 ms | **0.608 ms** |
+| All kernels, union | 8.730 ms | 8.079 ms |
+| Host-to-device copies, union | 0.665 ms | 0.684 ms |
+
+About 95% of the wait coincided with kernel execution. The 36 wide and 30 narrow calls took 345 and 263 µs per step respectively. No kernel/H2D overlap was observed. Tracing changes wall time. The next two largest kernel specializations were Q6_K and Q5_K, 706 and 648 µs per step, followed by 441 Q8_1 quantization calls totaling 560 µs.
+
+The GGUF directories list ten Q6_K tensors: the output head (2,048 × 248,320, 417,177,600 bytes) and nine 4,096 × 2,048 projections. Q5_K has 20 projections at 4,096 × 2,048, 14 at 2,048 × 12,288 and three at 2,048 × 8,192. These counts match the 10 and 37 calls per step. The trace groups by kernel name, so it does not isolate the head's duration.
+
+### Uninstrumented measurements
+
+20 December 2026, i5-11400, RTX 3080 10 GB, 16 GB RAM, NixOS. ISTA IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2`, lazy Q8_0 PLE `537fac73…`, embedded Jinja `32f281fe…`, `b12977-1579b02`. One 65,536 F16 slot, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. Demand paging, adaptive readahead, direct uploads, 32/32 routing, zero static layers. Fresh processes, 9,208 MiB free on GPU at planning, no deliberate OS cache reset. Pin the cache within each pair. The harness checks the explicit plugin mapping in `/proc` and records its SHA-256 (stock `3a91226b…`, specialized `c4e174b3…`).
+
+**[Eight short sessions](../results/warp-short.jsonl)** with the [same tasks and counting rules](#short-prompts), 256 batch/ubatch, projected 8,138 MiB. All 32 capped requests matched rendered and generated IDs by task. Each process recorded identical 69.78 GiB fills. Warm rates improved on SQL (81.71 → 86.78), prose (82.87 → 87.90) and repeated code (84.43 → 89.25). These are reasoning prefixes.
+
+| Order (A stock, B specialized) | Warm tok/s A → B | Warm HTTP s per process | Warm reads MB |
+|---|---:|---:|---:|
+| ABBA | 81.92 → 90.07 | 29.57 → 26.67 | 737 → 292 |
+| BAAB | 84.09 → 85.95 | 28.83 → 28.39 | 638 → 550 |
+| Pooled | **82.99 → 87.96** | **29.20 → 27.53** | 687 → 421 |
+
+Warm prompt evaluation summed to 1.47 → 1.36 s per process, major faults averaged 5,214 → 1,785, maximum sampled warm swap was 725 MiB in both. Mean wall time including the first request was 39.42 → 37.86 s overall but **38.90 → 39.51 s** in BAAB. Reads and faults varied substantially. The pooled 6.0% gain is an observation, not a guaranteed kernel-only speedup.
+
+**[Four repository sessions](../results/warp-repo.jsonl)** used `--agent` (1,024 batch/ubatch, eight checkpoints, minimum step zero), projected 8,120 MiB. Seed 43 ran B then A, seed 42 A then B. Matched within each seed: requests, reconstructed prompt IDs, cache and evaluation counts, generated counts, reasoning plus answer text and fill bytes. All 28 turns stopped naturally. The coding answers were fenced in all four runs; sandbox scores after extraction were 11/11 for seed 43 and 9/11 for seed 42. This checks answers, not generated IDs at 50K.
+
+| Coding metric, stock → specialized | Seed 43 (1,031 tokens) | Seed 42 (1,362 tokens) |
+|---|---:|---:|
+| Committed tok/s | 71.00 → 73.31 | 70.78 → 74.66 |
+| Coding HTTP s | 15.15 → 14.73 | 19.88 → 18.88 |
+| First output / first content ms | 644 / 1,859 → 680 / 1,807 | 649 / 2,478 → 649 / 2,360 |
+| Client output gap p95 / p99 ms | 26.7 / 31.5 → 25.8 / 30.5 | 26.6 / 31.6 → 25.3 / 29.6 |
+| Reads MB / major faults | 236 / 740 → 282 / 1,066 | 385 / 1,014 → 261 / 641 |
+
+Mean import prefill 59.49 → 59.16 s, coding wall 17.52 → 16.81 s, all seven requests 80.87 → 80.09 s. Maximum sampled swap 981 → 995 MiB; mean fills 51.35 GiB in both arms. Stream gaps are client observations. The six live checks also passed with the new plugin and automatic `--decode` (4,536 MiB).
+
+### Reproduce the kernel checks
+
+Use Bash on the measurement host with the server stopped. The [synthetic projection test](../bench/iq3_rows.cpp) covers random scale/sign/grid data, zero and nonzero activations, changing expert IDs, both shapes and one or eight activation channels. All 1,310,720 FP32 results matched byte-for-byte. Separately, skipped slots produced zeros and the other outputs matched. The [logit comparison](../results/warp-logits.jsonl) matched all 512 full vocabulary rows before sampling across four 128-token requests per plugin. The logit and trace sessions also matched the corresponding ID prefixes of the uninstrumented runs.
+
+```bash
+mkdir -p build
+nix build .#server --builders '' -o build/server
+nix build .#backend --builders '' -o build/backend
+nix build .#backend-iq3 --builders '' -o build/backend-iq3
+nix build .#probe --builders '' -o build/probe
+nix build .#trace --builders '' -o build/http-trace
+nix develop -c bash -c 'g++ -std=c++20 -O2 -isystem "$LLAMA_SRC/ggml/src" bench/iq3_rows.cpp -lggml -lggml-base -o build/iq3-rows'
+out=$(mktemp -d build/warp-XXXXXX)
+A=$PWD/build/backend/lib/ggml-cuda.so
+B=$PWD/build/backend-iq3/lib/ggml-cuda.so
+build/iq3-rows "$A" > "$out/ref.bin"
+build/iq3-rows "$B" | cmp "$out/ref.bin" -
+build/iq3-rows "$B" --skip > "$out/skip.bin"
+short() {
+    GGML_BACKEND_PATH="$1" python3 -B bench/serve_decode.py --tokens "$2" \
+        "$out/rows-$3" --n-cpu-moe 40 --moe-cache-mib 4400
+}
+plugins=("$A" "$B")
+for i in 0 1; do
+    LD_PRELOAD="$PWD/build/probe/lib/probe.so" RAM_PROBE_LOGITS="$out/rows-logits-$i/logits.bin" \
+        short "${plugins[i]}" 128 logits-$i
+done
+python3 -B bench/decode_report.py "$out"/rows-logits-{0,1}
+for i in 0 1; do
+    LD_PRELOAD="$PWD/build/http-trace/lib/trace.so" short "${plugins[1-i]}" 256 trace-$i
+done
+python3 -B bench/decode_report.py "$out"/rows-trace-{0,1}
+order=(0 1 1 0 1 0 0 1)
+for i in {0..7}; do short "${plugins[order[i]]}" 768 short-$i; done
+python3 -B bench/decode_report.py "$out"/rows-short-{0..7}
+seed=(43 43 42 42)
+for i in {0..3}; do
+    GGML_BACKEND_PATH="${plugins[1-order[i]]}" python3 -B bench/serve_agent.py --repo-code \
+        --seed "${seed[i]}" "$out/rows-repo-$i" --agent --n-cpu-moe 40 --moe-cache-mib 3600
+done
+# Start a matching server on port 18080 after timing. Grade as below, replacing one-repo with rows-repo and 6 with 4.
+python3 -B bench/agent_report.py --detailed --token-root http://127.0.0.1:18080 "$out"/rows-repo-{0..3}
+```
+
+The recorded runs used `build/rows-*` directly; the second short block ran after the repository tests. Use separate reporter invocations for each output cap. For the diagnostic build only, `RAM_CUPTI_API=1` also collects intrusive runtime traces.
+
 ## Short prompts
 
 [12 hardware sessions](../results/serve-decode.jsonl), 20 December 2026. i5-11400, RTX 3080 10 GB, 16 GB RAM, NixOS. ISTA IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2`, Q8_0 PLE `537fac73…`, embedded Jinja `32f281fe…`, server `b12977-1579b02`. One persistent 65,536-position F16 slot, batch/ubatch 256, four checkpoints, minimum step 8,192. High reasoning, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. Demand paging, direct uploads, adaptive readahead, default 32/32 routing. Serial runs, fresh processes, no deliberate OS page-cache reset or priming. All plans saw 9,276 MiB free on the GPU.
