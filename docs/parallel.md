@@ -18,6 +18,37 @@ Use the [usual API](serving.md#clients). For local Chat Completions, set the lla
 
 With an otherwise idle server, run `python3 bench/serve_parallel.py`. It needs `/slots` enabled (default). The [probe](../bench/serve_parallel.py) checks distinct identifiers across concurrent conversations and reuse of at least the previous prompt. It disconnects a stream while two slots are generating, requires the cancelled slot to go idle while its peer remains active, reuses it and checks the peer's natural stop. Passed on both `--agent --parallel 2 -c 131072` and `--parallel 4`. The standard [six HTTP checks](serving.md#live-checks) also passed on the two-slot and default profiles.
 
+## Independent long histories
+
+Agents can start with different instructions and read different files as they go. The client controls tool access and returns results to the requesting agent. Give each active conversation a distinct slot and replay its own complete history. Neither a shared prompt nor a curated list of files is required.
+
+| Configuration | Positions per agent | Evidence on the 10 GB desktop GPU |
+|---|---:|---|
+| `--long --parallel 2` | 131,072 | Q8_0, planner fit |
+| `--long --parallel 4` | 65,536 | Q8_0, planner fit |
+| `--long --parallel 2 -c 307200` | 153,600 | Q8_0, planner fit with less room for experts |
+| `--long --parallel 4 -c 307200` | 76,800 | Q8_0, planner fit with less room for experts |
+| Two slots with Q4_0 as below | 262,144 | Live capacity check with 230K in **each** slot |
+
+```bash
+opts=(--long --parallel 2 -c 524288 -ctk q4_0 -ctv q4_0 --n-cpu-moe 40 --moe-cache-mib 512)
+nix run .#server -- --plan "${opts[@]}"
+nix run .#server -- "${opts[@]}"
+```
+
+This changes the attention and index cache, keeping IQ3_XXS weights and Q8_0 PLE. Q4_0 can change model outputs. It is experimental for coding and reasoning. At this size Q8_0 failed the budget. Even Q4_0 did not fit two 307,200-position slots with the long-profile reserve. The [300K single-slot result](serving.md#chat-and-long-context) doesn't carry over to multiple agents.
+
+**Capacity check, 19 December 2026.** Same host, revision, Jinja, high reasoning, sampling and plain decoding as the initial measurements below. Fresh server, separate streams, no priming, 128-token batches, four checkpoints, demand paging, automatic readahead. The planner saw 8,674 MiB free, projected 3,731 MiB of context state and left 1,458 MiB spare with the minimum 512 MiB expert cache. Check the plan against current desktop usage.
+
+Two concurrent Chat Completions requests used the [three-word probe](../bench/serve_context.py) pattern with 230,000 repeated words each and a 1,024-token generation cap. Slot 0 had PERSIMMON/LANTERN/MARBLE among green/blue/red fillers; slot 1 had ORCHID/COMPASS/WALNUT among white/black/yellow. After both completed, replay each history including assistant reasoning and ask for its words in reverse order. All four answers were correct and stopped naturally without truncation.
+
+| Slot | Uncached prompt | Initial generation | Initial wall s | Follow-up cached + new | Follow-up generation | Follow-up wall s |
+|---|---:|---:|---:|---:|---:|---:|
+| 0 | 230,076 | 35 | 394.68 | 230,110 + 29 | 28 | 3.92 |
+| 1 | 230,075 | 28 | 726.94 | 230,102 + 29 | 27 | 3.93 |
+
+The initial pair took 726.95 s; the cached pair took 3.94 s. The two initial prefills ran largely in sequence. About 32K positions per agent remained for further exploration, reasoning and answers. Short tool and cancellation checks also passed on this configuration. Repetitive filler tests capacity and simple recall, not repository comprehension or sustained coding throughput.
+
 ## Load a common repository once
 
 For a coordinated pair of agents starting with a long **identical prefix**, use the experimental [prefix helper](../tools/prime_slots.py). Start a fresh server, before either worker sends a request:
