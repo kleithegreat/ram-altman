@@ -66,20 +66,25 @@ def correct(label, content):
 
 def repair_prompt(mode, result):
     cases, fenced = result["cases"], result["fenced"]
-    if (mode not in ("feedback", "review") or type(fenced) is not bool or not isinstance(cases, list)
+    if (mode not in ("feedback", "review", "edit") or type(fenced) is not bool or not isinstance(cases, list)
             or len(cases) != len(CASES) or not all(type(ok) is bool for ok in cases)):
         raise ValueError("invalid repair mode or test results")
-    if all(cases) and not fenced:
+    if all(cases) and (not fenced or mode == "edit"):
         return None
     lines = ["Review your previous module and correct any errors."]
-    if mode == "feedback":
+    if mode != "review":
         lines.append(f"Local tests: {sum(cases)}/{len(cases)} passed.")
         for ok, (rows, expected) in zip(cases, CASES):
             if not ok:
                 lines.append(f"FAILED: summarize({rows!r}) should return {expected!r}.")
-        if fenced:
+        if fenced and mode != "edit":
             lines.append("FAILED: the source was wrapped in Markdown fences.")
-    lines.append("Return the entire corrected Python module as raw source only. No Markdown, explanation or tools.")
+    if mode == "edit":
+        lines.append('The harness removes outer Markdown fences. Return only one JSON object with string keys '
+                     '"old" and "new". Copy one unique exact substring from the Python source into "old" and '
+                     'its corrected replacement into "new". Keep the edit minimal. No Markdown, explanation or tools.')
+    else:
+        lines.append("Return the entire corrected Python module as raw source only. No Markdown, explanation or tools.")
     return "\n".join(lines)
 
 

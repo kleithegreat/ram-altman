@@ -118,8 +118,7 @@
           cp -r ${./tools} tools
           cp -r ${./tests} tests
           mkdir bench
-          cp ${./bench/repo_session.py} bench/repo_session.py
-          cp ${./bench/turn_cases.py} bench/turn_cases.py
+          cp ${./bench}/{repo_session,turn_cases,repair_cases,check_turns,agent_report}.py bench/
           python3 -B -m unittest discover -s tests
           touch $out
         '';

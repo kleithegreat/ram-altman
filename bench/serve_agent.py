@@ -100,6 +100,7 @@ def conversation(args, pid, source):
 
 def repository(args, pid, source):
     checks, boundaries = {}, {}
+    original = None
 
     def ask(label, messages):
         if label in ("code", "repair"):
@@ -107,8 +108,11 @@ def repository(args, pid, source):
         return request(args, pid, label, messages)
 
     def test(label, content):
+        nonlocal original
         boundaries[label]["test"] = time.monotonic_ns()
-        checks[label] = grade(content)
+        checks[label] = grade(content, original=original)
+        if label == "code" and args.repo_repair == "edit":
+            original = content
         boundaries[label]["end"] = time.monotonic_ns()
         print(f"{label}: {checks[label]}", flush=True)
         return checks[label]
@@ -128,7 +132,7 @@ def main():
     mode.add_argument("--lookup", type=Path, help="start with the same saved lookup.json tool call on a fresh slot")
     mode.add_argument("--repo", action="store_true", help="replay the pinned 50K repository tool history")
     mode.add_argument("--repo-code", action="store_true", help="append a coding task to --repo; save without executing")
-    mode.add_argument("--repo-repair", choices=["feedback", "review"],
+    mode.add_argument("--repo-repair", choices=["feedback", "review", "edit"],
                       help="test generated source in Bubblewrap and retry once with or without failure details")
     p.add_argument("out", type=Path)
     p.add_argument("options", nargs=argparse.REMAINDER)
