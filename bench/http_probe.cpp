@@ -9,6 +9,10 @@
 #include <dlfcn.h>
 #include <string>
 
+#ifdef RAM_CUPTI
+#include "http_trace.hpp"
+#endif
+
 namespace {
 using clock_type = std::chrono::steady_clock;
 long elapsed(clock_type::time_point start) {
@@ -38,6 +42,9 @@ thread_local std::string routes;
 int32_t llama_process(llama_context * ctx, llama_process_type type, llama_batch_ext * batch) {
     static auto fn = next<decltype(&llama_process)>("llama_process");
     stats = {};
+#ifdef RAM_CUPTI
+    trace::pending = {};
+#endif
     routes.clear();
     active = true;
     int32_t rc = fn(ctx, type, batch);
@@ -69,6 +76,9 @@ ggml_status ggml_backend_graph_compute_async(ggml_backend_t backend, ggml_cgraph
 void ggml_backend_tensor_get_async(ggml_backend_t b, const ggml_tensor * t, void * data, size_t off, size_t n) {
     static auto fn = next<decltype(&ggml_backend_tensor_get_async)>("ggml_backend_tensor_get_async");
     if (!active || t->type != GGML_TYPE_I32 || n != 8*sizeof(int32_t)) return fn(b, t, data, off, n);
+#ifdef RAM_CUPTI
+    if (trace::recording) trace::router(b);
+#endif
     auto start = clock_type::now();
     fn(b, t, data, off, n);
     stats.read_ns += elapsed(start);
@@ -79,11 +89,17 @@ void ggml_backend_tensor_get_async(ggml_backend_t b, const ggml_tensor * t, void
 void ggml_backend_synchronize(ggml_backend_t b) {
     static auto fn = next<decltype(&ggml_backend_synchronize)>("ggml_backend_synchronize");
     if (!active) return fn(b);
+#ifdef RAM_CUPTI
+    const auto begin = trace::recording ? profile::timestamp() : 0;
+#endif
     auto & ns = stats.syncing ? stats.sync_ns : stats.other_sync_ns;
     stats.syncing = false;
     auto start = clock_type::now();
     fn(b);
     ns += elapsed(start);
+#ifdef RAM_CUPTI
+    if (trace::recording) trace::pending = {b, begin, profile::timestamp()};
+#endif
 }
 
 void ggml_backend_tensor_set_async(ggml_backend_t b, ggml_tensor * t, const void * data, size_t off, size_t n) {
@@ -113,5 +129,8 @@ llama_token common_sampler_sample(struct common_sampler * sampler, llama_context
     const auto token = fn(sampler, ctx, idx, grammar_first);
     std::fprintf(stderr, "probe: sample %d %ld %zu %ld %ld %zu %ld %ld %ld\n", token, elapsed(start),
                  stats.reads, stats.read_ns, stats.sync_ns, stats.bytes, stats.upload_ns, stats.map_ns, stats.other_sync_ns);
+#ifdef RAM_CUPTI
+    trace::sample();
+#endif
     return token;
 }

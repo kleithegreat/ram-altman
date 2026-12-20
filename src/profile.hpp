@@ -22,6 +22,7 @@ struct Span {
     uint64_t start, end, bytes;
     Kind kind;
     const std::string * name = nullptr;
+    uint32_t context = 0, stream = 0;
 };
 static std::vector<Span> spans;
 static std::set<std::string, std::less<>> names;
@@ -51,12 +52,12 @@ static void CUPTIAPI complete(CUcontext, uint32_t, uint8_t * buffer, size_t, siz
             const char * name = k->name ? k->name : "(unnamed)";
             auto it = names.find(name);
             if (it == names.end()) it = names.emplace(name).first;
-            spans.push_back({k->start,k->end,0,kernel,&*it});
+            spans.push_back({k->start,k->end,0,kernel,&*it,k->contextId,k->streamId});
         } else if (record->kind == CUPTI_ACTIVITY_KIND_MEMCPY) {
             auto * m = reinterpret_cast<CUpti_ActivityMemcpy7 *>(record);
             Kind type = m->copyKind == CUPTI_ACTIVITY_MEMCPY_KIND_HTOD ? h2d :
                         m->copyKind == CUPTI_ACTIVITY_MEMCPY_KIND_DTOH ? d2h : other;
-            spans.push_back({m->start,m->end,m->bytes,type});
+            spans.push_back({m->start,m->end,m->bytes,type,nullptr,m->contextId,m->streamId});
         } else if (record->kind == CUPTI_ACTIVITY_KIND_RUNTIME) {
             auto * a = reinterpret_cast<CUpti_ActivityAPI *>(record);
             Kind type = other_api;

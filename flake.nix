@@ -30,15 +30,26 @@
         buildPhase = "cmake --build . --parallel 4 --target ggml-cuda";
         installPhase = "cmake --install . --component plugin";
       };
+      iq3Backend = compiledBackend.overrideAttrs (old: {
+        name = "ggml-cuda-sm86-iq3-${llama.version}";
+        postPatch = ''
+          cp -r ${llama.src}/ggml ggml-src
+          chmod u+w ggml-src/src/ggml-cuda
+          cp ${./kernels/iq3.cuh} ggml-src/src/ggml-cuda/iq3.cuh
+          patch -F0 ggml-src/src/ggml-cuda/mmvq.cu < ${./kernels/mmvq.patch}
+          cmakeFlagsArray+=("-DGGML_SOURCE=$PWD/ggml-src")
+        '';
+      });
       # Replace the sandbox's link-only driver stub with the running NixOS driver.
-      backend = pkgs.runCommand "ram-sm86" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
+      mkBackend = compiled: pkgs.runCommand "ram-sm86" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
         mkdir -p $out/lib
         plugin=$out/lib/ggml-cuda.so
-        install -m755 ${compiledBackend}/lib/ggml-cuda.so "$plugin"
+        install -m755 ${compiled}/lib/ggml-cuda.so "$plugin"
         rpath=$(patchelf --print-rpath "$plugin" | tr : '\n' | grep -v '/stubs$' | paste -sd:)
         patchelf --set-rpath "/run/opengl-driver/lib:$rpath" "$plugin"
         install -Dm644 ${llama.src}/LICENSE $out/share/licenses/ggml/LICENSE
       '';
+      backend = mkBackend compiledBackend;
       hardware = pkgs.runCommandCC "ram-hardware" {
         nativeBuildInputs = [ cuda.cuda_nvcc pkgs.makeWrapper ];
         NVCC_PREPEND_FLAGS = cudaFlags;
@@ -117,6 +128,14 @@
         g++ -std=c++20 -Wall -Wextra -O2 -fPIC -shared -isystem ${llama.src}/src \
           ${./bench/http_probe.cpp} -lllama -lggml-base -o $out/lib/probe.so
       '';
+      trace = pkgs.runCommandCC "ram-http-trace" { buildInputs = [ llama ]; } ''
+        mkdir -p $out/lib
+        g++ -std=c++20 -Wall -Wextra -O2 -fPIC -shared -DRAM_CUPTI \
+          -isystem ${llama.src}/src -isystem ${llama.src}/vendor -I${./src} \
+          -isystem ${cuda.cuda_cupti.include}/include -isystem ${cuda.cuda_cudart}/include \
+          -isystem ${cuda.cuda_crt}/include -L${cuda.cuda_cupti.lib}/lib \
+          ${./bench}/http_probe.cpp -lllama -lggml-base -lcupti -o $out/lib/trace.so
+      '';
       server = pkgs.runCommand "ram-server" {
         nativeBuildInputs = [ pkgs.makeWrapper ];
         meta.mainProgram = "ram-server";
@@ -128,7 +147,12 @@
         wrapProgram $out/bin/ram-server --set-default GGML_BACKEND_PATH ${backend}/lib/ggml-cuda.so
       '';
     in {
-      packages.${system} = { inherit hardware backend cpu server probe; default = runner; profile = mkRunner true; };
+      packages.${system} = {
+        inherit hardware backend cpu server probe trace;
+        backend-iq3 = mkBackend iq3Backend;
+        default = runner;
+        profile = mkRunner true;
+      };
       checks.${system} = {
         inherit runner cpu;
         tools = pkgs.runCommand "ram-tests" {

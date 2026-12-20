@@ -191,6 +191,9 @@ def report(path, detailed=False, token_root=None, recover_grade=None):
                                  ("request_sha256", "text_sha256", "first_output_ms", "first_content_ms", "elapsed_ms")},
                 **{key: [t["timings"][key] for t in turns] for key in
                    ("cache_n", "prompt_n", "predicted_n", "prompt_ms", "predicted_ms")})
+    if (path / "backend.sha256").exists():
+        row["backend_sha256"] = (path / "backend.sha256").read_text().strip()
+        check(re.fullmatch("[0-9a-f]{64}", row["backend_sha256"]), "backend digest")
     if repo:
         row.update(metrics)
         try:

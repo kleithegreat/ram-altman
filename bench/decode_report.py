@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Audit saved bench/serve_decode.py sessions offline; print one JSON line each. See docs/serving.md."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -18,14 +19,32 @@ NEUTRAL = dict(temperature=1, top_k=20, min_p=0, typical_p=1, top_n_sigma=-1, re
                dynatemp_range=0, logit_bias=[], grammar="", backend_sampling=False)
 
 
-def profile(log, ids, check):
+def profile(path, log, ids, check):
     samples = [list(map(int, s.split())) for s in re.findall(r"^probe: sample (.*)$", log, re.M)]
     check([s[0] for s in samples] == [t for _, tokens in ids for t in tokens], "probe sample IDs")
     n = len(ids[0][1])
     warm = [s[1:] for i, s in enumerate(samples) if i >= n and i % n]
     fields = ("sampling_ns", "router_reads", "read_ns", "read_sync_ns", "fill_bytes", "fill_ns", "map_ns", "other_sync_ns")
     check(all(len(s) == len(fields) and s[1] == 40 and min(s) >= 0 for s in warm), "probe decode counts")
-    return dict(steps=len(warm), **dict(zip(fields, map(sum, zip(*warm)))))
+    result = dict(steps=len(warm), **dict(zip(fields, map(sum, zip(*warm)))))
+    if "probe: logits" in log:
+        rows = re.findall(r"^probe: logits (\d+)$", log, re.M)
+        check(rows == ["248320"]*len(samples), "logit rows")
+        with (path / "logits.bin").open("rb") as f:
+            check(f.seek(0, 2) == len(samples)*248320*4, "logit bytes")
+            f.seek(0)
+            result["logits_sha256"] = hashlib.file_digest(f, "sha256").hexdigest()
+    if "probe: cupti" in log:
+        data, = re.findall(r"^probe: cupti (.+)$", log, re.M)
+        trace = json.loads(data)
+        wait = trace["pre_router"]
+        covered = wait["ns"] - wait["uncovered_ns"]
+        check(n == 256 and wait["count"] == 64*40 and 0 < wait["ns"] <= trace["window_ns"]
+              and 0 < wait["kernel_ns"] <= covered <= min(wait["ns"], trace["busy_ns"])
+              and covered <= sum(wait[k+"_ns"] for k in ("kernel", "h2d", "d2h", "other_copy")),
+              "pre-router activity")
+        result["cupti"] = trace
+    return result
 
 
 def report(path):
@@ -82,9 +101,12 @@ def report(path):
                              request_sha256=digest(json.dumps(body, sort_keys=True).encode()),
                              tokens_sha256=digest(json.dumps(out).encode()), swap_kib=previous["swap_kib"], **io))
     check(ids[0] == ids[3], "code requests differ in prompt or generated IDs")
+    if (path / "backend.sha256").exists():
+        row["backend_sha256"] = (path / "backend.sha256").read_text().strip()
+        check(re.fullmatch("[0-9a-f]{64}", row["backend_sha256"]), "backend digest")
     if "probe:" in log:
-        check(row["static"] == 0 and "probe: logits" not in log, "profile requires dynamic-only timing probe")
-        row["probe"] = profile(log, ids, check)
+        check(row["static"] == 0, "profile requires dynamic-only placement")
+        row["probe"] = profile(path, log, ids, check)
     tail = requests[1:]
     row["requests"] = requests
     row["decode_tps"] = 1000*sum(x["predicted_n"]-1 for x in tail)/sum(x["predicted_ms"] for x in tail)
@@ -97,6 +119,8 @@ def main():
     rows = [report(path) for path in p.parse_args().sessions]
     first, reference = rows[0]
     for row, ids in rows[1:]:
+        if row.get("probe", {}).get("logits_sha256") != first.get("probe", {}).get("logits_sha256"):
+            raise ValueError(f"{row['session']}: missing or different logits vs {first['session']}")
         for i, ((prompt, out), (prompt0, out0)) in enumerate(zip(ids, reference)):
             if prompt != prompt0 or out != out0:
                 part = "prompt" if prompt != prompt0 else "generated"

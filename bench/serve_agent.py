@@ -158,7 +158,14 @@ def server(args):
             settings = props["default_generation_settings"]
             if "IQ3_XXS" not in props["model_path"] or settings["params"]["speculative.types"] != "none":
                 raise ValueError("expected plain IQ3_XXS")
-            yield proc.pid, props, cmd, time.perf_counter()-started
+            ready_s = time.perf_counter()-started
+            if plugin := os.getenv("GGML_BACKEND_PATH"):
+                mapped = Path(f"/proc/{proc.pid}/maps").read_text().splitlines()
+                target = Path(plugin).resolve(strict=True)
+                if not any(line.endswith(" " + str(target)) for line in mapped):
+                    raise ValueError(f"server did not load requested backend {target}")
+                (args.out / "backend.sha256").write_text(digest(target.read_bytes()) + "\n")
+            yield proc.pid, props, cmd, ready_s
         finally:
             proc.terminate()
             try:
