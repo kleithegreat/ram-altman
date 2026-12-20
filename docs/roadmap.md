@@ -39,6 +39,8 @@ Report first visible content separately from reasoning, p95/p99 stream gaps (p95
 
 ## Resume here
 
+The [multi-slot experiment](parallel.md) measured 83 combined tok/s with two short histories and 86 with four. Two real 50K histories fit but loading both cost 124 s. Prioritize explicit separate slots, cancellation with an active peer, cached turns and placement at two slots. Compare matched committed output budgets and check naturally stopped answers separately. Avoid copying a full repository into each worker when a smaller task description suffices.
+
 The [50K code and routing tests](agent.md#short-turns-and-sustained-code) split the 33-position follow-up into 2 + 27 + 4. Earlier CUDA offload helped the middle batch; sustained coding decode stayed near 68 committed tok/s with automatic placement. Keep the thresholds experimental. The [repair benchmark](repair.md) found large savings on one recurring validation bug, but forcing a single replacement for multiple failures hit the output limit. Next test a different coding task with independent failure modes and real edit-tool arguments. Compare time to a checked result, raw format, older rewinds and actual batch widths around 8, 16 and 32. Then repeat on larger real histories with the long profile. Keep lifecycle and routing outside inference.
 
 On the measurement host use the [agent report check](agent.md#reproduce-and-check), `python3 bench/audit_server.py` for [HTTP evidence](serving.md#hardware-results) and `python3 bench/audit.py` for [runner controls](tuning.md#checking-the-original-run-records).

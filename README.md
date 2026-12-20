@@ -24,6 +24,7 @@ For 262,144 positions, use `nix run .#server -- --long`. The Q8_0 cache can chan
 - [Serving, memory planning, long-context retrieval and quant comparisons](docs/serving.md)
 - [Streaming client and timing metrics](docs/chat.md)
 - [Multi-turn agent benchmark](docs/agent.md) and [optimization roadmap](docs/roadmap.md)
+- [Concurrent agent throughput and coding checks](docs/parallel.md)
 - [Single-request runner and build steps](docs/runner.md)
 - [Hardware and CPU benchmarks](docs/benchmarks.md), [speculative decoding](docs/experiments.md) and [GPU profiling](docs/tuning.md)
 - [Architecture, source review and other backends](docs/research.md)
