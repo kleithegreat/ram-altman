@@ -111,18 +111,10 @@ def run(args):
                 print(json.dumps([label, delta(before, snapshot(pid))["read_bytes"]]), file=reads, flush=True)
 
 
-def report(path, workload):
-    props = json.loads((path / "props.json").read_bytes())
+def configuration(path, props, log, check, cmd=None):
     slots = props["total_slots"]
     settings = props["default_generation_settings"]
     ctx = settings["n_ctx"]
-    bodies = requests(workload, slots)
-    log = (path / "server.log").read_text()
-
-    def check(ok, message):
-        if not ok:
-            raise ValueError(f"{path}: {message}")
-
     check(f"n_slots = {slots}, n_ctx_slot = {ctx}, kv_unified = 'false'" in log, "slot allocation")
     check(settings["params"]["speculative.types"] == "none" and "IQ3_XXS" in props["model_path"], "model")
     plan = re.search(r"ram: ctx=(\d+) K=f16 V=f16 static=(\w+) free=(\d+)", log)
@@ -133,23 +125,56 @@ def report(path, workload):
     check(plan and cache and config and limits and shutdown and int(plan[1]) == ctx*slots, "plan or shutdown")
     layers = plan[2]
     if layers == "manual":
-        cmd = json.loads((path / "command.json").read_bytes())
+        if cmd is None:
+            cmd = json.loads((path / "command.json").read_bytes())
         layers = 40 - int(cmd[cmd.index("--n-cpu-moe")+1])
-    row = dict(session=path.name, workload=workload, slots=slots, ctx_per_slot=ctx,
+    return dict(slots=slots, ctx_per_slot=ctx,
                revision=Path(props["model_path"]).parent.name, build=props["build_info"],
                template_sha256=digest(props["chat_template"].encode()), static=int(layers),
                plan_free_mib=int(plan[3]), cache_mib=int(cache[1]), projected_mib=int(cache[2]),
                batch=int(config[1]), ubatch=int(config[2]), checkpoints=int(config[3]), min_step=int(config[4]),
                readahead=config[5], cache_max_batch=int(limits[1]), offload_min_batch=int(limits[2]),
                uploads_bytes=int(shutdown[1]), hint_calls=int(shutdown[2]))
+
+
+def events(log, check):
+    releases = re.findall(r" I slot +release: id +(\d+) \| task \d+ \| stop processing: n_tokens = (\d+), truncated = (\d+)", log)
+    evals = re.findall(r" I slot +print_timing: id +(\d+) \| task \d+ \|\s+(prompt )?eval time =\s+([\d.]+) ms /\s+(\d+) tokens", log)
+    check(len(evals) == 2*len(releases), "evaluation count")
+    return releases, evals
+
+
+def verify_turn(check, label, i, r, releases, evals):
+    t, u = r["server_timings"], r["usage"]
+    n, prompt, cached = t["predicted_n"], t["prompt_n"], t["cache_n"]
+    check(n == u["completion_tokens"] and cached + prompt == u["prompt_tokens"]
+          and cached == u["prompt_tokens_details"]["cached_tokens"], f"{label} usage")
+    check((str(i), str(cached+prompt+n-1), "0") in releases, f"{label} release")
+    for phase in ("prompt", "predicted"):
+        matches = [(ms, count) for slot, prefix, ms, count in evals
+                   if slot == str(i) and bool(prefix) == (phase == "prompt")]
+        check(len(matches) == 1 and int(matches[0][1]) == t[phase+"_n"]
+              and abs(float(matches[0][0])-t[phase+"_ms"]) <= .0051, f"{label} {phase} timings")
+    return n, prompt, cached
+
+
+def report(path, workload):
+    props = json.loads((path / "props.json").read_bytes())
+    slots = props["total_slots"]
+    bodies = requests(workload, slots)
+    log = (path / "server.log").read_text()
+
+    def check(ok, message):
+        if not ok:
+            raise ValueError(f"{path}: {message}")
+
+    row = dict(session=path.name, workload=workload, **configuration(path, props, log, check))
     reads = path / "reads.jsonl"
     if reads.exists():
         counts = list(map(json.loads, reads.read_bytes().splitlines()))
         check([k for k, _ in counts] == ORDER and all(v >= 0 for _, v in counts), "read counters")
         row["read_bytes"] = dict(counts)
-    releases = re.findall(r" I slot +release: id +(\d+) \| task \d+ \| stop processing: n_tokens = (\d+), truncated = (\d+)", log)
-    evals = re.findall(r" I slot +print_timing: id +(\d+) \| task \d+ \|\s+(prompt )?eval time =\s+([\d.]+) ms /\s+(\d+) tokens", log)
-    check(len(evals) == 2*len(releases), "evaluation count")
+    releases, evals = events(log, check)
     if (path / "prime.json").exists():
         row["prime"] = json.loads((path / "prime.json").read_bytes())
         size = row["prime"]["prefix_n"]
@@ -168,16 +193,9 @@ def report(path, workload):
             rec = json.loads((path / f"{label}-{i}.json").read_bytes())
             check(rec["request"] == payload(path, workload, label, i, body), f"{label} slot {i} request")
             r = rec["response"]
-            t, u, c = r["server_timings"], r["usage"], r["client"]
-            n, prompt, cached = t["predicted_n"], t["prompt_n"], t["cache_n"]
-            check(n == u["completion_tokens"] and cached + prompt == u["prompt_tokens"]
-                  and cached == u["prompt_tokens_details"]["cached_tokens"], f"{label} usage")
-            check((str(i), str(cached+prompt+n-1), "0") in releases[turn*slots:(turn+1)*slots], f"{label} release")
-            for phase in ("prompt", "predicted"):
-                matches = [(ms, count) for slot, prefix, ms, count in evals[2*turn*slots:2*(turn+1)*slots]
-                           if slot == str(i) and bool(prefix) == (phase == "prompt")]
-                check(len(matches) == 1 and int(matches[0][1]) == t[phase+"_n"]
-                      and abs(float(matches[0][0])-t[phase+"_ms"]) <= .0051, f"{label} {phase} timings")
+            c = r["client"]
+            lo, hi = turn*slots, (turn+1)*slots
+            n, prompt, cached = verify_turn(check, label, i, r, releases[lo:hi], evals[2*lo:2*hi])
             start, stop = rec["start"], rec["stop"]
             check(start >= previous and 0 < c["first_output_ms"] <= c["last_output_ms"] <= c["elapsed_ms"]
                   <= 1000*(stop-start) < c["elapsed_ms"] + 500 and not r["tool_calls"], f"{label} response")

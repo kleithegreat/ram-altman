@@ -51,6 +51,47 @@ With the same split in both arms, the [greedy comparison](../bench/prime_ids.py)
 
 The placement pilot `slots-three-a` used three static layers and a 1,000 MiB expert cache. The planned zero-layer / 1,950 MiB comparison no longer fit the desktop reserve; the planner rejected it before inference. The four matched runs used the smaller fixed budget instead. No placement default changed.
 
+## Staggered requests
+
+When one agent is already streaming, a second agent loading a repository can cause long gaps between visible pieces of code. Use the default continuous batching if the importer's reply is urgent. To favor the current stream, try:
+
+```sh
+RAM_DEFER_BULK=1 nix run .#server -- --agent --parallel 2 -c 131072
+```
+
+The [scheduler hook](../src/slot.patch) counts **remaining** prompt positions after prefix and checkpoint reuse. With more than 1,024 positions left, a new completion waits for the other slot to finish decoding or disconnect. It still occupies its slot. A short append to a large history can start immediately. A prefill that has already processed tokens keeps running. The threshold is experimental and does not bound latency: long reasoning can make an importer wait a long time. This setting requires `--parallel 2` and continuous batching. Upstream `--no-cont-batching` instead holds back all new prompts during decode, including short ones.
+
+On a running two-slot server with `RAM_DEFER_BULK=1`, `python3 bench/serve_parallel.py --defer-bulk` also checks the boundary. With 2,048 positions cached, the probe saw 1,025 new positions wait while the peer generated at least 16 more tokens. It cancelled the waiting request, confirmed slot reuse, then completed appends of 1,024 and eight positions before the peer finished. This passed with prefix priming enabled too.
+
+### Measured scheduling tradeoff
+
+**Deferral halved the time from first visible code to the end of the answer, but delayed the importer by 50 seconds on average.** In each continuous run, 53 gaps between visible answer fragments exceeded 500 ms. With either queuing policy, the longest gap was under 45 ms. Blocking the import did not improve time to finish both jobs.
+
+| Policy | Runs | Coding request s | From first visible code to finish s | Import request s | Both done s | Worst visible gap ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Continuous (default) | 3 | 187.4 | 112.8 | 67.1 | 187.4 | 3,166 |
+| `--no-cont-batching` | 2 | 130.4 | 56.6 | 117.9 | 191.7 | 42 |
+| `RAM_DEFER_BULK=1` | 2 | 130.6 | 56.3 | 117.2 | 191.5 | 44 |
+
+[Seven fresh processes in run order](../results/stagger.jsonl), same hardware, IQ3_XXS revision, Q8_0 PLE, Jinja, sampling and cache policy as the initial measurements below. Two 65,536-position F16 slots, `--agent`, zero static expert layers, 1,400 MiB expert cache, no prompt reuse. Times are client wall means, excluding process startup. Each request is timed from its own submission. The joint clock starts with the coding request. Gaps are between SSE events containing visible text, not token times. The selective wait is included in server prompt timing, whereas `--no-cont-batching` waits before that timer starts.
+
+The first four runs alternated continuous / queue / queue / continuous before adding the scheduler hook. `select-a` used the prototype, `select-b` the final hook with cache trimming on entry, and `live-c` the final build with deferral off. The latter reproduced both original continuous answer hashes and the 53 pauses. Desktop activity and OS cache varied; these runs measure one workload, not a general ordering of total throughput.
+
+All seven pairs stopped naturally, returned the correct identifier and passed all eleven [sandbox cases](repair.md) after removing the code fence. All missed the raw-source format. The request hashes matched across policies. Continuous batching produced 5,697 and 16 committed tokens; both queuing policies produced 6,164 and 64, with identical response hashes between those two policies. Batch composition changed the answers even at the same seed.
+
+### Reproduce staggered requests
+
+Run on an otherwise idle GPU, one command at a time with a fresh directory. The [probe](../bench/stagger.py) starts a server and submits the [summarizer task](repair.md) to slot 0. On its first visible answer fragment, it sends a 50,497-position repository prompt to slot 1. The second agent has to recall its identifier. The reporter checks both requests, usage, server timings, slot releases, natural stops, stream traces and recall. Use `--score` in the Nix shell to grade the generated module in Bubblewrap after timing.
+
+```bash
+nix build .#server -o build/server
+opts=(--agent --parallel 2 -c 131072 --n-cpu-moe 40 --moe-cache-mib 1400)
+python3 bench/stagger.py build/live "${opts[@]}" --cont-batching
+python3 bench/stagger.py build/queue "${opts[@]}" --no-cont-batching
+RAM_DEFER_BULK=1 python3 bench/stagger.py build/select "${opts[@]}" --cont-batching
+nix develop -c python3 bench/stagger.py --report --score build/select
+```
+
 ## Initial measurements
 
 The first four [records](../results/parallel.jsonl) used a temporary build of `378506f` that allowed explicit slot counts, with separate KV streams, `id_slot` on each request, idle host caching and context shift disabled. The raw pilot logs lack per-round storage counters; the `full` launch arguments were reconstructed from the recorded command. The table compares serial and concurrent execution **on the same multi-slot process**, not against a separately optimized single-slot server.
