@@ -25,7 +25,7 @@ static void fill_cache(ggml_tensor * t, std::mt19937 & rng) {
     ggml_backend_tensor_set(t, data.data(), 0, data.size());
 }
 
-static void check(ggml_backend_t backend, ggml_type type, int length) {
+static void check_attention(ggml_backend_t backend, ggml_type type, int length) {
     auto * ctx = ggml_init({ggml_graph_overhead() + 32768, nullptr, true});
     const int padded = GGML_PAD(length, 256);
     auto * q = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 256, 1, 16);
@@ -76,6 +76,56 @@ static void check(ggml_backend_t backend, ggml_type type, int length) {
     ggml_free(ctx);
 }
 
+static void check_indexer(ggml_backend_t backend, ggml_type type, bool expose) {
+    auto * ctx = ggml_init({ggml_graph_overhead() + 32768, nullptr, true});
+    const int pools = expose ? 64 : 50048;
+    auto * bank = ggml_new_tensor_2d(ctx, type, 256, pools * 4);
+    auto * pooled = ggml_view_2d(ctx, bank, 128, pools * 4, bank->nb[1], ggml_row_size(type, 128));
+    auto * cells = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, pools);
+    auto * rows = ggml_get_rows(ctx, pooled, cells);
+    auto * keys = ggml_reshape_3d(ctx, rows, 128, 1, pools);
+    auto * q = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 128, 4);
+    auto * weights = ggml_fill(ctx, ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 4), 1.0f / std::sqrt(128.0f));
+    auto * mask = ggml_new_tensor_1d(ctx, GGML_TYPE_F16, pools);
+    auto * scores = ggml_lightning_indexer(ctx, q, keys, weights, mask);
+    auto * graph = ggml_new_graph(ctx);
+    ggml_build_forward_expand(graph, scores);
+    if (expose) ggml_set_output(rows);
+    auto * buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
+    GGML_ASSERT(buf && ggml_backend_supports_op(backend, scores));
+    std::mt19937 rng(3080);
+    fill_cache(bank, rng);
+    std::vector<float> query(512);
+    for (auto & x : query) x = (int(rng() % 65536) - 32768) / 8192.0f;
+    ggml_backend_tensor_set(q, query.data(), 0, ggml_nbytes(q));
+    std::vector<int32_t> ids(pools);
+    std::vector<ggml_fp16_t> m(pools, ggml_fp32_to_fp16(0));
+    for (int trial = 0; trial < 3; ++trial) {
+        for (int i = 0; i < pools; ++i) {
+            ids[i] = trial ? rng() % (4 * pools) : 4 * i + 3;
+            if (trial == 2 && i >= pools - 48) {
+                ids[i] = 0;
+                m[i] = ggml_fp32_to_fp16(-INFINITY);
+            }
+        }
+        ggml_backend_tensor_set(cells, ids.data(), 0, ggml_nbytes(cells));
+        ggml_backend_tensor_set(mask, m.data(), 0, ggml_nbytes(mask));
+        GGML_ASSERT(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS);
+        for (auto * t : {scores, weights, rows}) {
+            if (t == rows && !expose) continue;
+            std::vector<float> result(ggml_nelements(t));
+            ggml_backend_tensor_get(t, result.data(), 0, ggml_nbytes(t));
+            for (size_t j = 0; j < result.size(); ++j) {
+                const bool padded = t == scores && trial == 2 && j >= size_t(pools - 48);
+                GGML_ASSERT(padded ? result[j] == -INFINITY : std::isfinite(result[j]));
+            }
+            GGML_ASSERT(std::fwrite(result.data(), sizeof(float), result.size(), stdout) == result.size());
+        }
+    }
+    ggml_backend_buffer_free(buf);
+    ggml_free(ctx);
+}
+
 int main(int argc, char ** argv) {
     GGML_ASSERT(argc == 2);
     auto reg = ggml_backend_load(argv[1]);
@@ -83,7 +133,9 @@ int main(int argc, char ** argv) {
     auto backend = ggml_backend_dev_init(ggml_backend_reg_dev_get(reg, 0), nullptr);
     GGML_ASSERT(backend);
     for (auto type : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}) {
-        for (int length : {4096, 8193, 200000}) check(backend, type, length);
+        for (int length : {4096, 8193, 200000}) check_attention(backend, type, length);
+        check_indexer(backend, type, false);
+        check_indexer(backend, type, true);
     }
     ggml_backend_free(backend);
     return std::fflush(stdout) != 0;

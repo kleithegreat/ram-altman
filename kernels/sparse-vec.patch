@@ -49,3 +49,12 @@
 +    }
 +    launch_fattn<D, cols_per_block, 1, char, char>(ctx, dst, fattn_kernel, nwarps, nbytes_shared, D,
 +        need_f16_K, need_f16_V, false, false, WARP_SIZE, false, grid_reference);
+--- fusion.cu
++++ fusion.cu
+@@ -1959,1 +1959,2 @@
+-#include "fused2.cuh"
++#include "fused2.cuh"
++#include "pooled.cuh"
+@@ -1963,1 +1964,2 @@
++        if (cgraph->nodes[i]->op == GGML_OP_GET_ROWS && ram_try_pooled(*cuda_ctx, cgraph, i)) return 3;
+         if (int n = ram_try_fused2(*cuda_ctx, cgraph, i)) return n;

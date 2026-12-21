@@ -185,6 +185,7 @@
         backend-sparse = mkBackend ((tunedBackend "fused2").overrideAttrs (old: {
           name = "ggml-cuda-sm86-sparse-${llama.version}";
           postPatch = old.postPatch + ''
+            cp ${./kernels/pooled.cuh} ggml-src/src/ggml-cuda/pooled.cuh
             patch -F0 -p0 -d ggml-src/src/ggml-cuda < ${./kernels/sparse-vec.patch}
           '';
         }));
