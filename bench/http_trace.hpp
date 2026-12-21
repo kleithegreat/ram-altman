@@ -73,7 +73,7 @@ static void sample() {
         start = profile::timestamp();
     } else if (count == 1024) {
         recording = false;
-        auto result = profile::summary(start, 32);
+        auto result = profile::summary(start, SIZE_MAX);
         result["pre_router"] = breakdown(start, start + result["window_ns"].get<uint64_t>());
         std::fprintf(stderr, "probe: cupti %s\n", result.dump().c_str());
     }

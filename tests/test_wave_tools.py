@@ -233,6 +233,13 @@ class WaveSummaryTests(unittest.TestCase):
         self.assertIn("661,172 ns (661.2 µs)", md)
         self.assertIn("| trace-1 (A) | 0+4200 | 2,079 | 321 (0.415) | 7.280 |", md)
 
+    def test_unlisted_quantization_is_not_zero_in_truncated_trace(self):
+        trace = {"kernel": {"count": 128}, "top_kernels": [{"name": "other", "calls": 64}]}
+        row = {"session": "trace-0", "probe": {"cupti": trace}}
+        self.assertIn("unlisted", wave_summary.format_trace_md([row]))
+        trace["kernel"]["count"] = 64
+        self.assertIn("0 (0.000)", wave_summary.format_trace_md([row]))
+
     def test_repo_summary_per_seed_and_pooled(self):
         sha_a = "5507d9ef" + "0" * 56
         sha_b = "5c94251f" + "1" * 56

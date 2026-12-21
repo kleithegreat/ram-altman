@@ -163,13 +163,16 @@ def _trace_row_metrics(row: dict, arm: str) -> dict:
 
     q8_calls = 0
     q8_ns = 0
-    for k in cupti.get("top_kernels", ()):
+    kernels = cupti.get("top_kernels", ())
+    for k in kernels:
         if "quantize_q8_1" in k.get("name", ""):
             q8_calls += k.get("calls", 0)
             q8_ns += k.get("ns", 0)
 
     h2d = cupti.get("h2d") or {}
     kernel = cupti.get("kernel") or {}
+    # Older traces save only the busiest kernels; absence there doesn't imply zero launches.
+    q8_known = q8_calls > 0 or sum(k["calls"] for k in kernels) == kernel.get("count")
     return {
         "session": row.get("session", "-"),
         "arm": arm,
@@ -177,8 +180,8 @@ def _trace_row_metrics(row: dict, arm: str) -> dict:
         "backend": (row.get("backend_sha256") or "-")[:8],
         "steps": steps,
         "launches": kernel.get("count", 0) / steps,
-        "q8_calls": q8_calls / steps,
-        "q8_ms": q8_ns / 1e6 / steps,
+        "q8_calls": q8_calls / steps if q8_known else None,
+        "q8_ms": q8_ns / 1e6 / steps if q8_known else None,
         "kernel_ms": kernel.get("ns", 0) / 1e6 / steps,
         "h2d_ms": h2d.get("ns", 0) / 1e6 / steps,
         "h2d_mb": h2d.get("bytes", 0) / 1e6 / steps,
@@ -215,9 +218,10 @@ def format_trace_md(rows: list[dict], title: str | None = None, arm_a: str | Non
     )
     lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|")
     for m in data["rows"]:
+        q8 = "unlisted" if m["q8_calls"] is None else f"{m['q8_calls']:.0f} ({m['q8_ms']:.3f})"
         lines.append(
             f"| {m['session']} ({m['arm']}) | {m['placement']} | {m['launches']:,.0f} | "
-            f"{m['q8_calls']:.0f} ({m['q8_ms']:.3f}) | {m['kernel_ms']:.3f} | "
+            f"{q8} | {m['kernel_ms']:.3f} | "
             f"{m['h2d_ms']:.3f} ({m['h2d_mb']:.2f}) | {_fmt_overlap(m['kernel_h2d_ns'])} | "
             f"{m['busy_ms']:.3f} | {m['pre_router_ms']:.3f} |"
         )
