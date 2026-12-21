@@ -107,6 +107,8 @@ The [fixed-prefix pair](../results/wave3-200k-prefix.jsonl) ran the Wave 3 dense
 
 Sparse decode was **93.34% faster** on this prefix, but prefill dominated and elapsed time fell only **4.50%**. Both servers uploaded 98,842,443,776 bytes. The request and response text hashes matched, including 5,630 reasoning characters. All three codes appeared in reasoning; both requests hit the cap before visible output, so neither passed visible recall.
 
+**[Reverse order, natural stop](../results/wave3-200k-stop.jsonl).** With the same prompt and a 12,288-token limit, sparse ran first. Both stopped after 2,373 tokens, with identical text (`dc02e057…`) extending the capped prefix and 154,432,544,768 upload bytes each. Decode was **37.36 → 71.81 committed tok/s (+92.18%)** dense → sparse, taking 63.48 → 33.03 s. Prefill took 332.56 → 334.38 s, HTTP 396.22 → 367.60 s, and client p95/p99 gaps were 31.99/48.72 → 19.34/24.83 ms. Neither returned a visible answer: both streams contained 8,537 reasoning characters, all three codes in reasoning and zero content deltas. These are times to stop, **not** times to a correct answer. Raising the cap alone did not fix the failure.
+
 ### Long-context A/B protocol
 
 Freeze one snapshot outside the working tree. [The driver](../bench/long_decode.py) targets characters, so calibrate using `/apply-template` and `/tokenize` as in [`render`](../tools/prime_slots.py). For snapshot `00209ff`, seed 43 and the embedded template, 3.155368652422251 characters/token rendered 200,339 tokens. Check `prompt_n` in the server record. Each of the three codes occurs once, near 10%, 50% and 85% of the prompt by character. Seed 42's original codes also appear in a prior report in the snapshot. The driver now changes colliding suffixes deterministically and only passes recall for unique codes reproduced in order in **visible** text.
@@ -124,7 +126,7 @@ done
 python3 -B bench/long_decode.py --audit build/long-pair
 ```
 
-For a separate diagnostic use `--seed 42 --target-tokens 9100 --chars-per-token 3.8 --tokens 128`, `-c 16384 --moe-cache-mib 3900` and the same batch sizes. Set `LD_PRELOAD="$PWD/build/http-trace/lib/trace.so" RAM_CUPTI_EARLY=1 RAM_PROBE_LOGITS="$PWD/build/<fresh-run>/logits.bin"` with `--out build/<fresh-run>` per arm. Compare the binaries and inspect `probe: cupti` in `server.log` for steps 65–128. Keep this instrumentation out of throughput runs.
+For the natural-stop comparison use a fresh output directory, reverse the loop order and pass `--tokens 12288`. For a separate diagnostic use `--seed 42 --target-tokens 9100 --chars-per-token 3.8 --tokens 128`, `-c 16384 --moe-cache-mib 3900` and the same batch sizes. Set `LD_PRELOAD="$PWD/build/http-trace/lib/trace.so" RAM_CUPTI_EARLY=1 RAM_PROBE_LOGITS="$PWD/build/<fresh-run>/logits.bin"` with `--out build/<fresh-run>` per arm. Compare the binaries and inspect `probe: cupti` in `server.log` for steps 65–128. Keep this instrumentation out of throughput runs.
 
 ## SM86 decode fusion v2
 

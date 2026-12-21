@@ -22,7 +22,7 @@ Check for `decode placement` and `static=0` in the plan and actual logs. If the 
 
 ### Next experiment
 
-1. **Check complete answers on [sparse quantized attention and direct pooled scoring](decode.md#200k-repository-decode).** `server-sparse --long` over `server-fused2 --long` raised committed decode **37.40 → 72.31 tok/s** on 200,339 uncached repository tokens with 0 + 2,048 MiB experts and a 212,992-position Q8_0 slot. The 1,536-token prefix matched but ended in reasoning. Repeat in reverse order with room for visible recall. The separate 9,979-token trace confirmed both sparse kernels and all 128 logit rows matched.
+1. **Check visible recall on [sparse quantized attention and direct pooled scoring](decode.md#200k-repository-decode).** `server-sparse --long` over `server-fused2 --long` raised committed decode **37.40 → 72.31 tok/s** on 200,339 uncached repository tokens with 0 + 2,048 MiB experts and a 212,992-position Q8_0 slot. Reverse order with a 12,288-token cap measured **37.36 → 71.81 tok/s**. Both plugins stopped naturally after 2,373 tokens with identical reasoning and no visible answer. Check the 13 literal chat and reasoning markers in the snapshot with an otherwise identical quoted prompt. The separate 9,979-token trace confirmed both sparse kernels and all 128 logit rows matched.
 2. **Reclaim long-context memory.** Investigate compute-scratch trimming and lending unused KV space to evictable experts. Measure the gain at fixed context and total VRAM. Neither sparse kernel changes the reserved capacity.
 3. **Adaptive speculation.** Revisit updated Dec-7 ISTA MTP or upstream `858a5fe` DFlash2 with adaptive depth, verified rollback and equal VRAM against the improved plain decoder.
 
