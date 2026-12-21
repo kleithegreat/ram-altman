@@ -90,6 +90,23 @@ cmp build/dense.bin build/sparse.bin
 
 The [instrumented Q8_0 server pair](../results/wave3-q8-diagnostic.jsonl) used the same model, PLE, template and sampling as the short A/B, seed 42, 9,979 uncached prompt tokens in a 16,384-position slot, 512-token batches and 0 + 3,900 MiB experts. All **128 × 248,320 FP32 logits** matched (`47b6026f…`). Both hit the cap in reasoning. The 64-step CUPTI window confirms ten sparse VEC calls and ten `ram_pooled_scores` calls per step. The 2,560-row Q8_0 gather disappeared; the four-row gather remained. Summed kernel times per step were 708 → 656 µs for VEC and 126 → 32 µs for large gather plus indexer versus direct scoring. Both VEC launches used the same `[1,17,16]` grid.
 
+### 200K repository decode
+
+The [fixed-prefix pair](../results/wave3-200k-prefix.jsonl) ran the Wave 3 dense plugin first, then the sparse plugin, without probes. Both used the same host, weights, Q8_0 PLE, embedded template and high-effort sampling as the short comparison, with seed 43, no speculation, one 212,992-position Q8_0 KV/index slot, batch/ubatch 512 and 0 + 2,048 MiB experts. Each fresh server evaluated **200,339 uncached tokens** from 347 repository sections, with no truncation or OS cache reset. Both projected 7,605 MiB and reported 1,482 MiB free after the request.
+
+| First 1,536 generated tokens | Dense | Sparse |
+|---|---:|---:|
+| Committed decode tok/s (1,535 timed gaps) | 37.40 | **72.31** |
+| Server decode s | 41.04 | 21.23 |
+| Prompt evaluation s | 331.95 | 335.09 |
+| Client first output s | 332.12 | 335.15 |
+| Client p95 / p99 stream gap ms | 32.98 / 51.34 | 20.10 / 29.03 |
+| HTTP through cap s | 373.18 | 356.39 |
+| Physical reads GB / major faults | 8.81 / 126,331 | 12.65 / 64,245 |
+| Process swap at end MiB | 945 | 877 |
+
+Sparse decode was **93.34% faster** on this prefix, but prefill dominated and elapsed time fell only **4.50%**. Both servers uploaded 98,842,443,776 bytes. The request and response text hashes matched, including 5,630 reasoning characters. All three codes appeared in reasoning; both requests hit the cap before visible output, so neither passed visible recall.
+
 ### Long-context A/B protocol
 
 Freeze one snapshot outside the working tree. [The driver](../bench/long_decode.py) targets characters, so calibrate using `/apply-template` and `/tokenize` as in [`render`](../tools/prime_slots.py). For snapshot `00209ff`, seed 43 and the embedded template, 3.155368652422251 characters/token rendered 200,339 tokens. Check `prompt_n` in the server record. Each of the three codes occurs once, near 10%, 50% and 85% of the prompt by character. Seed 42's original codes also appear in a prior report in the snapshot. The driver now changes colliding suffixes deterministically and only passes recall for unique codes reproduced in order in **visible** text.
