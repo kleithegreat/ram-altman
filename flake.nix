@@ -41,11 +41,15 @@
         '' + pkgs.lib.optionalString (variant != "iq3") ''
           cp ${./kernels/hc.cuh} ggml-src/src/ggml-cuda/hc.cuh
           patch -F0 ggml-src/src/ggml-cuda/fusion.cu < ${./kernels/fusion.patch}
-        '' + pkgs.lib.optionalString (variant == "routed") ''
+        '' + pkgs.lib.optionalString (variant == "routed" || variant == "fused") ''
           cp ${./kernels/gate.cuh} ggml-src/src/ggml-cuda/gate.cuh
           cp ${./kernels/routed.cuh} ggml-src/src/ggml-cuda/routed.cuh
           cp ${./kernels/routed-types.cuh} ggml-src/src/ggml-cuda/routed-types.cuh
           patch -F0 -p0 -d ggml-src/src/ggml-cuda < ${./kernels/routed.patch}
+        '' + pkgs.lib.optionalString (variant == "fused") ''
+          cp ${./kernels/fused.cuh} ggml-src/src/ggml-cuda/fused.cuh
+          cp ${./kernels/fused-kernels.cuh} ggml-src/src/ggml-cuda/fused-kernels.cuh
+          patch -F0 ggml-src/src/ggml-cuda/fusion.cu < ${./kernels/fused.patch}
         '';
       });
       # Replace the sandbox's link-only driver stub with the running NixOS driver.
@@ -160,10 +164,12 @@
         backend-iq3 = mkBackend (tunedBackend "iq3");
         backend-hc = mkBackend (tunedBackend "hc");
         backend-routed = mkBackend (tunedBackend "routed");
+        backend-fused = mkBackend (tunedBackend "fused");
         server = mkServer backend;
         server-iq3 = mkServer backend-iq3;
         server-hc = mkServer backend-hc;
         server-routed = mkServer backend-routed;
+        server-fused = mkServer backend-fused;
         default = runner;
         profile = mkRunner true;
       };
