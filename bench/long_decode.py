@@ -174,12 +174,11 @@ def build_prompt(
     slices = [chunk for rel, text in files for chunk in _slice_file(rel, text)]
     body_blocks: list[str] = []
     body_len = 0
-    section_idx = 0
     pass_idx = 1
     while body_len < target_body_chars:
         progressed = False
         for rel, slice_no, chunk in slices:
-            section_idx += 1
+            section_idx = len(body_blocks) + 1
             marker = f"=== SECTION {section_idx:04d} | PASS {pass_idx:02d} | FILE {rel} | SLICE {slice_no:02d} ===\n"
             remaining = target_body_chars - body_len
             if remaining <= len(marker):
@@ -253,7 +252,7 @@ def build_prompt(
         "chars_per_token": chars_per_token,
         "source_files": len(files),
         "passes": pass_idx - 1,
-        "sections": section_idx,
+        "sections": len(body_blocks),
         "prompt_sha256": digest(prompt.encode("utf-8")),
     }
 

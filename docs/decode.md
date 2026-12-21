@@ -92,7 +92,7 @@ The [instrumented Q8_0 server pair](../results/wave3-q8-diagnostic.jsonl) used t
 
 ### 200K repository decode
 
-The [fixed-prefix pair](../results/wave3-200k-prefix.jsonl) ran the Wave 3 dense plugin first, then the sparse plugin, without probes. Both used the same host, weights, Q8_0 PLE, embedded template and high-effort sampling as the short comparison, with seed 43, no speculation, one 212,992-position Q8_0 KV/index slot, batch/ubatch 512 and 0 + 2,048 MiB experts. Each fresh server evaluated **200,339 uncached tokens** from 347 repository sections, with no truncation or OS cache reset. Both projected 7,605 MiB and reported 1,482 MiB free after the request.
+The [fixed-prefix pair](../results/wave3-200k-prefix.jsonl) ran the Wave 3 dense plugin first, then the sparse plugin, without probes. Both used the same host, weights, Q8_0 PLE, embedded template and high-effort sampling as the short comparison, with seed 43, no speculation, one 212,992-position Q8_0 KV/index slot, batch/ubatch 512 and 0 + 2,048 MiB experts. Each fresh server evaluated **200,339 uncached tokens** from 345 repository sections, with no truncation or OS cache reset. Earlier metadata counted two attempted section headers that did not fit; the actual prompt ends in section 0345. Both projected 7,605 MiB and reported 1,482 MiB free after the request.
 
 | First 1,536 generated tokens | Dense | Sparse |
 |---|---:|---:|

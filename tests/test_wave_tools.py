@@ -31,6 +31,7 @@ class LongDecodeTests(unittest.TestCase):
         self.assertEqual(a["needles"], b["needles"])
         self.assertNotEqual(a["needles"], c["needles"])
         self.assertGreater(a["sections"], 3)
+        self.assertEqual(a["sections"], a["prompt"].count("=== SECTION "))
         self.assertIn("=== SECTION 0001 | PASS 01 | FILE src/planner.py | SLICE 01 ===", a["prompt"])
         self.assertIn("PASS 02", a["prompt"])
         self.assertNotIn(" green green green", a["prompt"])
