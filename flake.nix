@@ -30,17 +30,22 @@
         buildPhase = "cmake --build . --parallel 4 --target ggml-cuda";
         installPhase = "cmake --install . --component plugin";
       };
-      tunedBackend = hc: compiledBackend.overrideAttrs (_: {
-        name = "ggml-cuda-sm86-${if hc then "hc" else "iq3"}-${llama.version}";
+      tunedBackend = variant: compiledBackend.overrideAttrs (_: {
+        name = "ggml-cuda-sm86-${variant}-${llama.version}";
         postPatch = ''
           cp -r ${llama.src}/ggml ggml-src
           chmod u+w ggml-src/src/ggml-cuda
           cp ${./kernels/iq3.cuh} ggml-src/src/ggml-cuda/iq3.cuh
           patch -F0 ggml-src/src/ggml-cuda/mmvq.cu < ${./kernels/mmvq.patch}
           cmakeFlagsArray+=("-DGGML_SOURCE=$PWD/ggml-src")
-        '' + pkgs.lib.optionalString hc ''
+        '' + pkgs.lib.optionalString (variant != "iq3") ''
           cp ${./kernels/hc.cuh} ggml-src/src/ggml-cuda/hc.cuh
           patch -F0 ggml-src/src/ggml-cuda/fusion.cu < ${./kernels/fusion.patch}
+        '' + pkgs.lib.optionalString (variant == "routed") ''
+          cp ${./kernels/gate.cuh} ggml-src/src/ggml-cuda/gate.cuh
+          cp ${./kernels/routed.cuh} ggml-src/src/ggml-cuda/routed.cuh
+          cp ${./kernels/routed-types.cuh} ggml-src/src/ggml-cuda/routed-types.cuh
+          patch -F0 -p0 -d ggml-src/src/ggml-cuda < ${./kernels/routed.patch}
         '';
       });
       # Replace the sandbox's link-only driver stub with the running NixOS driver.
@@ -152,11 +157,13 @@
     in {
       packages.${system} = rec {
         inherit hardware backend cpu probe trace;
-        backend-iq3 = mkBackend (tunedBackend false);
-        backend-hc = mkBackend (tunedBackend true);
+        backend-iq3 = mkBackend (tunedBackend "iq3");
+        backend-hc = mkBackend (tunedBackend "hc");
+        backend-routed = mkBackend (tunedBackend "routed");
         server = mkServer backend;
         server-iq3 = mkServer backend-iq3;
         server-hc = mkServer backend-hc;
+        server-routed = mkServer backend-routed;
         default = runner;
         profile = mkRunner true;
       };

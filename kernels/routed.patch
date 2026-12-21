@@ -1,0 +1,33 @@
+--- fusion.cu
++++ fusion.cu
+@@ -1957,1 +1957,2 @@
++#include "gate.cuh"
+ // try and fuse nodes and return the number of nodes to skip
+@@ -1960,1 +1961,2 @@
++        if (ram_try_gate(*cuda_ctx, cgraph, i)) return 3;
+         if (int n = ram_try_hc(*cuda_ctx, cgraph, i)) return n;
+--- mmvq.cu
++++ mmvq.cu
+@@ -1219,2 +1219,4 @@
++#include "routed.cuh"
++
+ template <ggml_type type>
+ static void mul_mat_vec_q_switch_ncols_dst(
+@@ -1232,1 +1234,17 @@
++    if constexpr (ram_routed_type(type)) {
++        if (ids && ncols_dst == 1 && nchannels_dst == 8 && nsamples_dst == 1 && stride_channel_x == 4096 &&
++                stride_channel_dst == nrows_x && !fusion.shared_up && !fusion.x_bias && !fusion.gate_bias &&
++                !fusion.x_scale && !fusion.gate_scale) {
++            const bool gated = fusion.gate && fusion.glu_op == GGML_GLU_OP_SWIGLU;
++            if ((gated && ncols_x == 2048 && nrows_x == 512 && stride_row_x == 8 && nchannels_y == 1) ||
++                    (!fusion.gate && ncols_x == 512 && nrows_x == 2048 && stride_row_x == 2 &&
++                     nchannels_y == 8 && stride_channel_y == 16)) {
++                const dim3 grid(gated ? 128 : 256, 8);
++                auto kernel = gated ? ram_routed<type,true> : ram_routed<type,false>;
++                ggml_cuda_kernel_launch(kernel, {grid, dim3(128), 0, stream}, vx, fusion.gate, (const block_q8_1 *) vy, ids, dst);
++                return;
++            }
++        }
++    }
++
+     const uint3 nchannels_y_fd   = ids ? init_fastdiv_values(nchannels_y) : make_uint3(0, 0, 0);
