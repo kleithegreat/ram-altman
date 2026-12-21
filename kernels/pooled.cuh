@@ -45,11 +45,16 @@ static bool ram_try_pooled(ggml_backend_cuda_context & ctx, ggml_cgraph * graph,
             !ram_f32(n[0], 128, pools) || n[1]->ne[0] != 128 || n[1]->ne[1] != 1 || n[1]->ne[2] != pools ||
             !ram_f32(n[2], 4) || !ram_f32(n[3], pools) || !ram_f32(q, 128, 4) || !ggml_cuda_is_aligned(q, 16) ||
             !mask || mask->type != GGML_TYPE_F16 || !ggml_is_contiguous(mask) || ggml_nelements(mask) != pools) return false;
-    // Both writes must leave the original gather inputs readable by every warp.
+    // A pooled view ends at the bank boundary; CUDA's matrix allocation padding isn't part of the read.
+    const auto overlaps = [](const ggml_tensor * a, const ggml_tensor * b) {
+        const auto x = reinterpret_cast<uintptr_t>(a->data);
+        const auto y = reinterpret_cast<uintptr_t>(b->data);
+        return x <= y ? y - x < ggml_nbytes(a) : x - y < ggml_nbytes(b);
+    };
     for (auto * src : {bank, cells, q, mask}) {
-        if (ggml_cuda_tensors_overlap(src, n[2]) || ggml_cuda_tensors_overlap(src, n[3])) return false;
+        if (overlaps(src, n[2]) || overlaps(src, n[3])) return false;
     }
-    if (ggml_cuda_tensors_overlap(n[2], n[3])) return false;
+    if (overlaps(n[2], n[3])) return false;
     ggml_cuda_op_fill(ctx, n[2]);
     auto kernel = bank->type == GGML_TYPE_Q8_0 ? ram_pooled_scores<GGML_TYPE_Q8_0> : ram_pooled_scores<GGML_TYPE_Q4_0>;
     ggml_cuda_kernel_launch(kernel, {dim3(pools / 8), dim3(32, 8), 0, ctx.stream()},
