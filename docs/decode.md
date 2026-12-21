@@ -121,6 +121,27 @@ Sparse decode was **93.34% faster** on this prefix, but prefill dominated and el
 | Physical reads GB / major faults | 14.58 / 57,449 | 13.19 / 59,275 |
 | Visible recall | 3/3 | 3/3 |
 
+### Long-context repeatability
+
+**[Four instrumented server runs](../results/wave3-long-logits.jsonl).** On the quoted 200,376-token prompt, all four runs produced the same **6,000 sampled IDs**, 18,629 reasoning characters and 409,709,035,520 upload bytes. Runs 1–2 were dense then sparse; runs 3–4 reversed the order with `--fit-target 1024` instead of 1,280 MiB because less VRAM was free. The actual context, expert budget and 7,605 MiB projection stayed fixed. These are numerical checks, not throughput measurements.
+
+| Comparison | Identical FP32 rows out of 6,000 |
+|---|---:|
+| Dense 1 vs sparse 2 | 5,999 |
+| Dense 4 vs sparse 3 | 6,000 |
+| Dense 1 vs dense 4 | 5,999 |
+| Sparse 2 vs sparse 3 | 6,000 |
+
+Only dense run 1 differed, at zero-based row 3,848 (all 248,320 values, maximum absolute difference 0.12301). The top-20 token set and sampled argmax agreed, and the next row matched byte-for-byte. The diagnostic text extended the uninstrumented dense prefix beyond the point where the earlier sparse answer diverged. The discrepancy did not consistently follow the plugin, and the diagnostic did not reproduce the differing draw.
+
+**[Synthetic top-k membership](../results/wave3-topk-ties.jsonl).** Both plugins use upstream CUB `DeviceTopK` for single-row pool selection. Its CUDA path requests `determinism::not_guaranteed`. The [checker](../bench/topk_ties.cpp) fixes 511 winners in 51,072 scores and varies the number tied for the last of 512 places. In 256 executions per case, both plugins returned one set with one or two candidates. With 32 tied candidates, dense returned three distinct sets and sparse four. This changes which pools enter the attention mask, not just their order. No real pool scores were captured here, so a boundary tie remains a hypothesis for the server discrepancy.
+
+```sh
+nix develop -c g++ -std=c++20 -O2 bench/topk_ties.cpp -lggml -lggml-base -o build/topk-ties
+build/topk-ties build/w3-backend/lib/ggml-cuda.so
+build/topk-ties build/backend-sparse/lib/ggml-cuda.so
+```
+
 ### Long-context A/B protocol
 
 Freeze one snapshot outside the working tree. [The driver](../bench/long_decode.py) targets characters, so calibrate using `/apply-template` and `/tokenize` as in [`render`](../tools/prime_slots.py). For snapshot `00209ff`, seed 43 and the embedded template, 3.155368652422251 characters/token rendered 200,339 tokens. Check `prompt_n` in the server record. Each of the three codes occurs once, near 10%, 50% and 85% of the prompt by character. Seed 42's original codes also appear in a prior report in the snapshot. The driver now changes colliding suffixes deterministically and only passes recall for unique codes reproduced in order in **visible** text.
