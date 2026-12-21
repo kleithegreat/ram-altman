@@ -84,6 +84,7 @@ class LongDecodeTests(unittest.TestCase):
         c0, c1, c2 = [n["code"] for n in needles]
         ok = long_decode.check_recall(f"NORTH: {c0}\nCENTER: {c1}\nSOUTH: {c2}\nSummary...", needles)
         self.assertTrue(ok["passed"])
+        self.assertTrue(ok["labeled"])
         self.assertTrue(ok["in_order"])
         self.assertEqual((ok["count"], ok["total"]), (3, 3))
 
@@ -96,6 +97,30 @@ class LongDecodeTests(unittest.TestCase):
         self.assertFalse(partial["passed"])
         self.assertEqual(partial["count"], 2)
         self.assertEqual(partial["reasoning_found"], [False, False, True])
+
+        swapped = long_decode.check_recall(f"SOUTH: {c0}\nCENTER: {c1}\nNORTH: {c2}", needles)
+        self.assertTrue(swapped["in_order"])
+        self.assertFalse(swapped["labeled"])
+
+    def test_visible_recall_time_uses_last_code_not_first_delta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "stream"
+            meta = self._write_fixture_session(path)
+            raw = json.loads((path / "request.json").read_text())
+            run = raw["response"]
+            run["content"] = "Straße\n**" + run["content"]
+            end = run["content"].index("\nDetailed")
+            run["trace"] = [
+                {"at_ms": 4010, "reasoning_chars": 14},
+                {"at_ms": 4120, "content_chars": end - 1},
+                {"at_ms": 4230, "content_chars": 1},
+                {"at_ms": 4500, "content_chars": len(run["content"]) - end},
+            ]
+            row = long_decode.build_summary("stream", meta, raw)
+            self.assertEqual(row["recall"]["labeled_recall_ms"], 4230)
+            run["trace"].pop()
+            with self.assertRaisesRegex(ValueError, "visible trace length"):
+                long_decode.build_summary("stream", meta, raw)
 
     def _write_fixture_session(self, path: Path, prompt_n: int = 4096, predicted_n: int = 256, read_after: int = 5000000) -> dict:
         path.mkdir(parents=True)

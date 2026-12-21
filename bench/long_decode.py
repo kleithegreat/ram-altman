@@ -259,8 +259,8 @@ def build_prompt(
 
 
 def _find_code(text: str, code: str) -> int | None:
-    pattern = rf"(?<![A-Z0-9-]){re.escape(code.upper())}(?![A-Z0-9-])"
-    match = re.search(pattern, text.upper())
+    pattern = rf"(?<![A-Z0-9-]){re.escape(code)}(?![A-Z0-9-])"
+    match = re.search(pattern, text, re.ASCII | re.IGNORECASE)
     return match.start() if match else None
 
 
@@ -271,8 +271,14 @@ def check_recall(content: str, needles: list[dict], reasoning: str = "") -> dict
     reasoning_found = [_find_code(reasoning, code) is not None for code in expected] if reasoning else [False] * len(expected)
     all_found = all(found)
     in_order = all_found and positions == sorted(positions)
+    labeled = in_order and all(
+        content.startswith(n["code"], pos)
+        and re.search(rf"\b{re.escape(n['label'])}[*_` \t]*:[*_` \t]*\Z", content[:pos])
+        for n, pos in zip(needles, positions)
+    )
     return {
         "passed": in_order,
+        "labeled": labeled,
         "all_found": all_found,
         "in_order": in_order,
         "count": sum(found),
@@ -366,10 +372,19 @@ def build_summary(session_name: str, meta: dict, raw: dict, log_text: str | None
         val = gaps.get(pct)
         check(val is None or val >= 0, f"{pct} gap")
 
+    check(tuple(n["label"] for n in meta["needles"]) == NEEDLE_LABELS, "needle labels")
     recall = check_recall(content, meta["needles"], reasoning=reasoning)
     source = prompt.upper()
     recall["unique_in_prompt"] = all(source.count(code) == 1 for code in recall["expected"])
     recall["passed"] = recall["passed"] and recall["unique_in_prompt"]
+    if recall["passed"] and recall["labeled"] and "trace" in run:
+        end = recall["positions"][-1] + len(recall["expected"][-1])
+        visible = 0
+        for event in run["trace"]:
+            visible += event.get("content_chars", 0)
+            if visible >= end and "labeled_recall_ms" not in recall:
+                recall["labeled_recall_ms"] = event["at_ms"]
+        check(visible == len(content), "visible trace length")
     props = meta.get("props", {})
     params = props.get("default_generation_settings", {}).get("params", {})
     summary = {

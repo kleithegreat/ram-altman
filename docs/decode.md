@@ -116,6 +116,7 @@ Sparse decode was **93.34% faster** on this prefix, but prefill dominated and el
 | Committed decode tok/s (12,287 timed gaps) | 36.19 | 69.57 |
 | Server prefill / decode s | 334.80 / 339.55 | 335.58 / 176.61 |
 | Client first output / first visible content s | 334.99 / 529.49 | 335.77 / 444.88 |
+| Client time through all three labeled codes s | 530.91 | 445.63 |
 | Client p95 / p99 stream gap ms | 32.28 / 41.29 | 19.30 / 26.43 |
 | HTTP through cap s | 674.54 | 512.39 |
 | Physical reads GB / major faults | 14.58 / 57,449 | 13.19 / 59,275 |
@@ -145,6 +146,8 @@ build/topk-ties build/backend-sparse/lib/ggml-cuda.so
 ### Long-context A/B protocol
 
 Freeze one snapshot outside the working tree. [The driver](../bench/long_decode.py) targets characters, so calibrate using `/apply-template` and `/tokenize` as in [`render`](../tools/prime_slots.py). For snapshot `00209ff`, seed 43 and the embedded template, 3.155368652422251 characters/token rendered 200,339 tokens. Check `prompt_n` in the server record. Each of the three codes occurs once, near 10%, 50% and 85% of the prompt by character. Seed 42's original codes also appear in a prior report in the snapshot. The driver now changes colliding suffixes deterministically and only passes recall for unique codes reproduced in order in **visible** text.
+
+`recall.labeled` additionally checks that the first occurrences have the requested labels, colon and exact case, allowing Markdown emphasis. On a passing labeled response, `recall.labeled_recall_ms` is the time from HTTP request start to the stream event containing the last character of the third code. This measures retrieval latency only. Check `finish`, truncation and the summary separately.
 
 ```sh
 snapshot=$(mktemp -d)
