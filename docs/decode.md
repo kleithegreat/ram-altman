@@ -2,20 +2,104 @@
 
 Use [`--decode`](serving.md#single-agent-decode) when most of the wait is generation. At nearly identical projected VRAM it raised warm throughput **17.6%** on the short prompts. With a 50K repository it saved about a second on a coding request but cost nearly eight seconds on the first prefill. For one import and a short coding session, prefer `--agent` alone.
 
+## Wave 3: matcher coverage
+
+`server-fused2` and `backend-fused2` now include `6e7ecbb`. For the original Wave 2 plugin (`6afdf8df…`), build this same target at `75033ca`. The server and inference settings are unchanged. These changes concern single-slot SM86 dispatch:
+
+- GGML refuses to elide a view backed by nonconstant storage outside a fusion. Keep the convolution bank destination and external Z views available; check their edges and layouts. Only the arithmetic intermediates disappear. For the four pool slices follow the **immediate** reshape, not the underlying flat gather buffer. The earlier 10/10 pool claim was not supported by the saved top-32 profile.
+- QSA normalizes an indexer tensor before the query projection. An unrelated RMS operation no longer clears the HC Q8_1 pack. The pack remains bounded by graph, stream, source, addresses and the last eligible consumer before a write or the next HC block.
+- On layers 0–2 the allocator put K at the start of the four-tap convolution input. One grid would race the Q reads. Run the 16 Q heads first, then the 48 remaining heads on the same stream. Keep the single launch for disjoint buffers.
+
+### Matched short decode (21 December 2026)
+
+RTX 3080 10 GB, i5-11400, 16 GB RAM, NixOS, host `b12977-1579b02`. A = Wave 2 `6afdf8df…`, B = Wave 3 `d3ac9b7b…`. Both used ISTA IQ3_XXS `97be0ad8…`, lazy Q8_0 PLE `537fac73…`, embedded Jinja `32f281fe…`, one 65,536-position F16 slot, batch/ubatch 256, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. Manual 0 static layers + 4,400 MiB experts, adaptive readahead, direct uploads, no prompt reuse or OS cache reset.
+
+[FP32 logits](../results/wave3-logits.jsonl) matched across 512 × 248,320 values (`5d659a98…`). In the [eight uninstrumented sessions](../results/wave3-short.jsonl), all 32 requests matched by prompt and generated token IDs. Each server uploaded 74,926,637,056 bytes. Warm = SQL, prose and repeated code after the initial code request, 768 generated tokens each. Pool `(predicted_n − 1)` over server decode seconds. HTTP and paging columns are per-process means over the warm requests; swap is the maximum.
+
+| Order | Warm committed tok/s A → B | Change | Warm HTTP s | Reads MB | Major faults | Swap MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| ABBA | 99.92 → 103.95 | +4.04% | 24.34 → 23.70 | 667 → 589 | 5,678 → 2,056 | 728 → 668 |
+| BAAB | 101.31 → 106.08 | +4.71% | 23.90 → 22.87 | 448 → 406 | 832 → 2,442 | 614 → 558 |
+| Pooled | **100.61 → 105.01** | **+4.37%** | **24.12 → 23.28** | 557 → 497 | 3,255 → 2,249 | 728 → 668 |
+
+SQL moved from 98.44 to 103.93, prose from 100.08 to 104.47, and repeated code from 103.43 to 106.67 tok/s. Mean HTTP time for all four requests fell from 32.84 to 31.44 s. Both orders improved despite the reversal in major faults. The best warm session was 107.95 tok/s. The earlier 108–112 forecast was above the pooled result; use the paired baseline here rather than comparing to the earlier 104.23 run.
+
+The separate [64-step CUPTI window](../results/wave3-trace.jsonl) ran B then A. The old top-32 cutoff hid a remaining conversion. The [probe](../bench/http_trace.hpp) now records all kernel groups; their counts sum to 82,304 and 73,088. The [summary](../bench/wave_summary.py) shows `unlisted` for absent conversions in truncated traces.
+
+| Per decode step | Wave 2 | Wave 3 |
+|---|---:|---:|
+| Kernel launches | 1,286 | 1,142 |
+| Standalone `quantize_q8_1` (8 / 16 blocks) | 11 / 30 | 1 / 0 |
+| `ram_conv_concat_store` | 0 | 31 |
+| `ram_norm_gated_q8` | 0 | 30 |
+| `ram_ssm_conv_silu_qk_norm` (64 / 16 / 48 blocks) | 27 / 0 / 0 | 27 / 3 / 3 |
+| `ram_kpool_mean_norm` | 0 | 10 |
+| Kernel union | 6.318 ms | 6.093 ms |
+| H2D union (13.57 MB, no kernel overlap) | 0.677 ms | 0.675 ms |
+| GPU busy union | 7.089 ms | 6.852 ms |
+| Pre-router waits | 5.513 ms | 5.310 ms |
+
+`server-fused2 --decode` also passed all six [live API checks](serving.md#live-checks) with automatic 0 + 4,605 MiB placement (8,345 MiB projected). This is a different budget from the timings. To reproduce the pairs, keep the old plugin under a separate name and use the same server host:
+
+```sh
+nix build .#server --builders '' -o build/server
+nix build .#probe --builders '' -o build/probe
+nix build .#trace --builders '' -o build/http-trace
+nix build "git+file://$PWD?rev=$(git rev-parse 75033ca)#backend-fused2" --builders '' -o build/w2-backend
+nix build .#backend-fused2 --builders '' -o build/w3-backend
+for mode in logits trace short; do
+    python3 -B bench/backend_pair.py "$mode" build/w3-pairs \
+        build/w2-backend/lib/ggml-cuda.so build/w3-backend/lib/ggml-cuda.so >"build/$mode.jsonl" || exit
+done
+python3 -B bench/wave_summary.py build/short.jsonl build/trace.jsonl
+```
+
+### Synthetic parity
+
+GDB localized the old exit 139 to the pinned `ggml_cuda_topk_moe_fusion` in `fusion.cu:810`: after a final normalization reshape the matcher reads the next node to look for `SCALE`. The [checker](../bench/fused2.cpp) now consumes the router outputs with `DUP`. Marking the ID or beta/alpha gate views directly as outputs would also expose their backing intermediates, suppressing those fusions. This fixes the test graph, not the upstream out-of-range read for arbitrary terminal graphs.
+
+The extended checker compares the in-place K case, non-elidable intermediates, an intervening independent RMS, nested pool views and changing inputs. It matched **8,660,800 bytes** of FP32 and I32 output (`c35f05ae…`) across `backend-fused`, Wave 2 and Wave 3. Inspect stderr for actual dispatch; the binary output alone cannot distinguish fallback. Host trace lines count dispatch, not graph replays.
+
+```sh
+nix build .#backend-fused --builders '' -o build/backend-fused
+nix build .#backend-fused2 --builders '' -o build/w3-backend
+nix develop -c g++ -std=c++20 -O2 bench/fused2.cpp -lggml -lggml-base -o build/w3-check
+build/w3-check build/backend-fused/lib/ggml-cuda.so >build/reference.bin
+RAM_FUSED2_TRACE=1 build/w3-check build/w3-backend/lib/ggml-cuda.so >build/candidate.bin
+cmp build/reference.bin build/candidate.bin
+```
+
+## Sparse quantized decode experiment
+
+`nix run .#server-sparse -- --long` opts into two additional changes over the updated `server-fused2`. Use `--long` for Q8_0 KV/index. `--decode` requires F16. Neither change shrinks the graph allocator's scratch reservation or lends unused KV memory to the expert cache.
+
+1. **Attention** ([patch](../kernels/sparse-vec.patch)). For one SM86 query/stream, D=256, matching Q8_0 or Q4_0, no bias, softcap or row indirection, and a sparse bound at most half the padded width (minimum width 4,096), each warp ballots 32 F16 mask entries. Skip empty warps' iterations and load only visible keys. Preserve the first V multiply-add of each nonempty iteration even when masked: skipping this term changed FP32 outputs on scattered masks, despite identical split maxima and sums. Keep the dense kernel's occupancy-based grid and original accumulation order. This still scans the mask, not every K/V row.
+2. **Indexer** ([matcher and kernel](../kernels/pooled.cuh)). `GET_ROWS → RESHAPE → FILL → LIGHTNING_INDEXER` consumes the second half of each raw/pooled bank row. Keep the fill, read the actual cell indices and row stride, and dequantize into registers for four 128-wide heads. Do not assume adjacent representatives after edits or padding. Restrict the match to a single query and complete groups of eight pools. A visible gather, additional consumer or unsafe output overlap falls back.
+
+The [synthetic check](../bench/sparse_vec.cpp) uses 16 query and two KV heads, 4,096 / 8,193 / 200,000 positions, and single, contiguous, scattered finite-bias and four-member pool masks. With the 2,051-row bound, 4,096 tests dense fallback. It also compares indexer scores for 50,048 pools with sequential, repeated, nonmonotone and padded representatives, plus an exposed gather. The comparison assumes finite KV data: skipping a masked nonfinite value can change NaN propagation. Run on an idle GPU; the `us` values are per attention graph (64 queued executions after warmup), **not server tokens/s**.
+
+```sh
+nix build .#backend-sparse --builders '' -o build/backend-sparse
+nix develop -c g++ -std=c++20 -O2 bench/sparse_vec.cpp -lggml -lggml-base -o build/sparse-check
+build/sparse-check build/w3-backend/lib/ggml-cuda.so >build/dense.bin
+RAM_FUSED2_TRACE=1 build/sparse-check build/backend-sparse/lib/ggml-cuda.so >build/sparse.bin
+cmp build/dense.bin build/sparse.bin
+```
+
 ## SM86 decode fusion v2
 
 `nix run .#server-fused2 -- --decode` extends `backend-fused` ([`kernels/fused2.cuh`](../kernels/fused2.cuh), [`kernels/fused2-kernels.cuh`](../kernels/fused2-kernels.cuh), [`kernels/fused2.patch`](../kernels/fused2.patch)) with second-wave single-token SM86 fusions. On the RTX 3080 at dynamic-only placement (**0 + 4,400 MiB**), it raised pooled warm short decode over `backend-fused` from **98.76 → 104.23 committed tok/s (+5.53%)** across eight matched sessions (peak warm session `short-7` **105.04 tok/s**, cold first code `short-4` **107.97 tok/s**). On the 50K repository workload at **0 + 3,400 MiB**, it raised pooled coding decode **78.51 → 82.75 committed tok/s (+5.39%)** while cutting mean import prefill **58.33 → 57.36 s** and mean seven-request time **78.36 → 76.47 s**.
 
 - **HC pipeline:** `ram_norm_pack2` zeroes atomic publish counters inline; `ram_hc_down2` uses a 4-block pipelined Q8_0 dot with L2-coherent `__ldcg` publish (`0.504 → 0.459 ms/step`); `ram_hc_up_pre` fuses HC up Q8_0 + `DSV4_HC_PRE` gated + optional Q8_1 cache of `mixed[2048]` (`0.374 + 0.120 = 0.494 → 0.421 ms/step`, caching hit **30/30** GDN `wqkv_z` and missed 10 QSA `wq`).
 - **Router + shared expert:** `ram_router_topk` fuses the FP32 router projection with `topk_moe_cuda` (`0.202 + 0.143 = 0.345 → 0.309 ms/step`); `ram_shared` now matches **40/40** layers (up from 39/40 in `backend-fused`).
-- **Linear & sparse attention prologues/epilogues:** `ram_ba_gate_prep` (30/30 layers, `0.069 ms/step`), `ram_ssm_conv_silu_qk_norm` (27/30 layers, `0.043 ms/step`), QSA `kpool_mean_norm` (10/10) and `cont_sig_mul_q8` (10/10).
-- **Unmatched coverage (Wave 3 headroom):** Two matchers written in `kernels/fused2.cuh` (`conv_concat_store` **0/30**, `norm_gated_q8` **0/30**), 3 remaining `ssm_conv` layers, and the 10 QSA `wq` Q8_1 cache hits did not fire in live Qwen4 decode.
+- **Linear & sparse attention prologues/epilogues:** `ram_ba_gate_prep` (30/30 layers, `0.069 ms/step`), `ram_ssm_conv_silu_qk_norm` (27/30 layers, `0.043 ms/step`) and QSA `cont_sig_mul_q8`. See the [Wave 3 investigation](#wave-3-matcher-coverage) for pool matching.
+- **Wave 2 gaps:** `conv_concat_store`, `norm_gated_q8`, three `ssm_conv` layers and the ten QSA `wq` Q8_1 cache hits did not fire in that build. See [Wave 3](#wave-3-matcher-coverage).
 
 ### Dynamic-only v2 results (21 December 2026)
 
 NixOS, i5-11400, RTX 3080 10 GB, 16 GB RAM, server `b12977-1579b02` (Wave 2 host build). ISTA IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2`, lazy Q8_0 PLE `537fac73…`, embedded Jinja `32f281fe…`. One 65,536-position F16 slot, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. 32/32 routing, adaptive readahead, direct uploads, `RAM_ASYNC_MOE=0`. Serial fresh servers, manual dynamic-only budgets, no OS cache reset. A = `backend-fused` (`5c94251f…`), B = `backend-fused2` (`6afdf8df…`).
 
-**[512-row FP32 server logits](../results/fused2-dyn-logits.jsonl)** matched byte-for-byte at 0 + 4,400 MiB (SHA-256 `5d659a98e4fafd1a5fd9ffca8eb0843f72bb21f1e9f73946b605b3cb8a359318`). The standalone synthetic graph checker [`bench/fused2.cpp`](../bench/fused2.cpp) currently segfaults (exit 139) when run against baseline `backend-fused` due to a test-harness setup bug and needs a Wave 3 fix; correctness evidence currently rests on the 512-row full-vocabulary FP32 server logit match, 32/32 identical capped short token IDs, and matched 50K repository outputs and sandbox grades.
+**[512-row FP32 server logits](../results/fused2-dyn-logits.jsonl)** matched byte-for-byte at 0 + 4,400 MiB (SHA-256 `5d659a98e4fafd1a5fd9ffca8eb0843f72bb21f1e9f73946b605b3cb8a359318`). See [synthetic parity](#synthetic-parity) for the later standalone checker fix.
 
 **[64-step CUPTI trace](../results/fused2-dyn-trace.jsonl)** (0 + 4,400 MiB, B then A, separate from timing):
 
