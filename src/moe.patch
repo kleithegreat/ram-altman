@@ -23,7 +23,7 @@
 +            }
 +        }
 +
-+        const bool async = ram_async_moe && ram_async_begin(backend, graph, lookup, !fills.empty());
++        const bool async = ram_async_moe && ram_async_begin(backend, graph, lookup, devices[g.id].buf.get(), !fills.empty());
 +        if (async) ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
 +
          // upload the missing experts, consecutive experts going to consecutive slots are uploaded together
