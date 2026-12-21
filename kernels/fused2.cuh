@@ -65,7 +65,6 @@ static bool ram_same_f32_vec(const ggml_tensor * t, const ggml_tensor * base, in
 }
 
 static int ram_try_norm2(ggml_backend_cuda_context & ctx, ggml_cgraph * graph, int i, const char *& tag) {
-    if (auto * slot = ram_fused2_get(ctx, false)) slot->q8_graph = nullptr;
     auto ** n = graph->nodes + i;
     if (i + 7 >= graph->n_nodes || !ram_f32(n[0], 2048, 4) || n[1]->op != GGML_OP_MUL ||
             n[1]->src[0] != n[0] || n[2]->op != GGML_OP_RESHAPE || n[2]->src[0] != n[1]) return 0;
@@ -386,7 +385,9 @@ static int ram_try_router_topk(ggml_backend_cuda_context & ctx, ggml_cgraph * gr
 static int ram_try_conv_concat_store(ggml_backend_cuda_context & ctx, ggml_cgraph * graph, int i) {
     auto ** n = graph->nodes + i;
     if (i + 3 >= graph->n_nodes) return 0;
-    if (!ggml_can_fuse_subgraph(graph, i, {GGML_OP_CONCAT, GGML_OP_VIEW, GGML_OP_VIEW, GGML_OP_CPY}, {i, i + 3})) return 0;
+    // The destination view of the external state bank survives the fusion.
+    if (!ggml_can_fuse_subgraph(graph, i, {GGML_OP_CONCAT, GGML_OP_VIEW, GGML_OP_VIEW, GGML_OP_CPY},
+                                {i, i + 2, i + 3})) return 0;
     if (ggml_get_op_params_i32(n[0], 0) != 0 || n[3]->src[0] != n[1] || n[3]->src[1] != n[2]) return 0;
     const auto * state = n[0]->src[0];
     const auto * x = n[0]->src[1];
@@ -401,7 +402,8 @@ static int ram_try_conv_concat_store(ggml_backend_cuda_context & ctx, ggml_cgrap
     if (n[1]->view_src != n[0] || n[1]->view_offs != sizeof(float) ||
             n[1]->type != GGML_TYPE_F32 || n[1]->ne[0] != k1 || n[1]->ne[1] != ch ||
             n[1]->ne[2] != 1 || n[1]->ne[3] != 1 || n[1]->nb[0] != sizeof(float) || n[1]->nb[1] != n[0]->nb[1]) return 0;
-    if (n[2]->type != GGML_TYPE_F32 || !ggml_is_contiguous(n[2]) || ggml_nelements(n[2]) != (int64_t) k1 * ch) return 0;
+    if (n[2]->type != GGML_TYPE_F32 || !ggml_is_contiguous(n[2]) || ggml_nelements(n[2]) != (int64_t) k1 * ch ||
+            n[3]->data != n[2]->data) return 0;
     if (!ram_device_span(ctx, n, 4)) return 0;
     if (ggml_cuda_tensors_overlap(n[0], n[2]) || ggml_cuda_tensors_overlap(n[0], state) ||
             ggml_cuda_tensors_overlap(n[0], x) || ggml_cuda_tensors_overlap(n[2], x) ||
@@ -434,16 +436,23 @@ static int ram_try_ssm_conv_silu_qk_norm(ggml_backend_cuda_context & ctx, ggml_c
     if (n[5]->view_src != n[1] || n[5]->view_offs != 2048 * sizeof(float) || !ram_f32(n[5], 128, 16) ||
             !ram_f32(n[6], 128, 16) || !ram_f32(n[7], 128, 16) || !ggml_cuda_is_aligned(n[7], 16) ||
             ggml_get_op_params_f32(n[7], 1) != 0.0f) return 0;
+    const bool reuse_x = n[7]->data == x->data;
     if (!ram_device_span(ctx, n, 8) ||
-            !ggml_cuda_check_fusion_memory_ranges(graph, i, 8, outs, 3) ||
+            !ggml_cuda_check_fusion_memory_ranges(graph, i, 8, outs, reuse_x ? 2 : 3) ||
+            ggml_cuda_tensors_overlap(n[7], w) ||
             ggml_cuda_tensors_overlap(n[1], n[4]) || ggml_cuda_tensors_overlap(n[1], n[7]) ||
             ggml_cuda_tensors_overlap(n[4], n[7])) return 0;
 
-    ggml_cuda_kernel_launch(ram_ssm_conv_silu_qk_norm, {dim3(64), dim3(32), 0, ctx.stream()},
-        (const float4 *) x->data, (const float4 *) w->data,
-        (float4 *) n[1]->data, (float4 *) n[4]->data, (float4 *) n[7]->data,
-        ggml_get_op_params_f32(n[3], 0), ggml_get_op_params_f32(n[4], 0),
-        ggml_get_op_params_f32(n[6], 0), ggml_get_op_params_f32(n[7], 0));
+    const auto launch = [&](int first, int heads) {
+        ggml_cuda_kernel_launch(ram_ssm_conv_silu_qk_norm, {dim3(heads), dim3(32), 0, ctx.stream()},
+            (const float4 *) x->data, (const float4 *) w->data,
+            (float4 *) n[1]->data, (float4 *) n[4]->data, (float4 *) n[7]->data,
+            ggml_get_op_params_f32(n[3], 0), ggml_get_op_params_f32(n[4], 0),
+            ggml_get_op_params_f32(n[6], 0), ggml_get_op_params_f32(n[7], 0), first);
+    };
+    // K may overwrite the first 8 KiB of X only after the Q heads have read them.
+    if (reuse_x) launch(0, 16);
+    launch(reuse_x ? 16 : 0, reuse_x ? 48 : 64);
     return 7;
 }
 
@@ -561,7 +570,7 @@ static int ram_try_norm_gated_q8_mm(ggml_backend_cuda_context & ctx, ggml_cgraph
     if (i + 5 >= graph->n_nodes || !ram_f32(n[0], 128, 32) || n[1]->op != GGML_OP_MUL) return 0;
     const auto * x = n[0]->src[0];
     const auto * w = n[1]->src[0] == n[0] ? n[1]->src[1] : (n[1]->src[1] == n[0] ? n[1]->src[0] : nullptr);
-    if (!ram_f32(x, 128, 32) || !ggml_cuda_is_aligned(x, 16) ||
+    if (!w || !ram_f32(x, 128, 32) || !ggml_cuda_is_aligned(x, 16) ||
             !ram_f32(w, 128) || !ggml_cuda_is_aligned(w, 16) || !ram_f32(n[1], 128, 32)) return 0;
 
     // Allow 0..2 VIEW/RESHAPE nodes between norm*w and sigmoid(z_2d).
@@ -587,8 +596,12 @@ static int ram_try_norm_gated_q8_mm(ggml_backend_cuda_context & ctx, ggml_cgraph
 
     ggml_op ops[8];
     for (int k = 0; k < n_ops; ++k) ops[k] = n[k]->op;
-    const int out = i + n_ops - 1;
-    if (!ggml_can_fuse_subgraph(graph, i, n_ops, ops, &out, 1)) return 0;
+    // Keep only external Z views; a view of an elided norm or multiply would read stale data.
+    if (v && (z != n[1 + v] || n[2]->src[0] == n[0] || n[2]->src[0] == n[1] ||
+              (v == 2 && n[3]->src[0] != n[2]))) return 0;
+    if (z == n[0] || z == n[1]) return 0;
+    const int outs[] = {i + n_ops - 1, i + 2, i + 3};
+    if (!ggml_can_fuse_subgraph(graph, i, n_ops, ops, outs, 1 + v)) return 0;
 
     ggml_cuda_pool_alloc<block_q8_1> q(ctx.pool(), 128);
     ggml_cuda_kernel_launch(ram_norm_gated_q8, {dim3(32), dim3(32), 0, ctx.stream()},
@@ -660,19 +673,19 @@ static int ram_try_kpool_mean_norm(ggml_backend_cuda_context & ctx, ggml_cgraph 
     const int out = i + 9;
     if (!ggml_can_fuse_subgraph(graph, i, {GGML_OP_CONT, GGML_OP_VIEW, GGML_OP_ADD, GGML_OP_VIEW, GGML_OP_ADD,
                                            GGML_OP_VIEW, GGML_OP_ADD, GGML_OP_SCALE, GGML_OP_RMS_NORM, GGML_OP_MUL},
-                                {out})) return 0;
+                                {i + 1, i + 3, i + 5, out})) return 0;
     const auto * s0 = n[0]->src[0];
     if (!s0 || s0->op != GGML_OP_VIEW || !s0->view_src) return 0;
-    const auto * rows = s0->view_src;
+    const auto * rows = s0->src[0];
     const int n_new = (int) s0->ne[1];
     if (n_new < 1 || rows->type != GGML_TYPE_F32 || !ggml_is_contiguous(rows) ||
             rows->ne[0] != 128 || rows->ne[1] != 4 || rows->ne[2] != n_new || rows->ne[3] != 1 ||
             !ggml_cuda_is_aligned(rows, 16)) return 0;
     const auto slice_ok = [&](const ggml_tensor * s, int idx) {
-        return s && s->op == GGML_OP_VIEW && s->view_src == rows && s->type == GGML_TYPE_F32 &&
+        return s && s->op == GGML_OP_VIEW && s->src[0] == rows && s->type == GGML_TYPE_F32 &&
                s->ne[0] == 128 && s->ne[1] == n_new && s->ne[2] == 1 && s->ne[3] == 1 &&
                s->nb[0] == sizeof(float) && s->nb[1] == rows->nb[2] &&
-               s->view_offs == (size_t) idx * rows->nb[1];
+               s->data == (const char *) rows->data + idx * rows->nb[1];
     };
     if (!slice_ok(s0, 0) || !slice_ok(n[1], 1) || !slice_ok(n[3], 2) || !slice_ok(n[5], 3)) return 0;
     if (n[2]->src[0] != n[0] || n[2]->src[1] != n[1] ||
@@ -680,7 +693,7 @@ static int ram_try_kpool_mean_norm(ggml_backend_cuda_context & ctx, ggml_cgraph 
             n[6]->src[0] != n[4] || n[6]->src[1] != n[5] ||
             n[7]->src[0] != n[6] || n[8]->src[0] != n[7]) return 0;
     const auto * gamma = n[9]->src[0] == n[8] ? n[9]->src[1] : (n[9]->src[1] == n[8] ? n[9]->src[0] : nullptr);
-    if (!ram_f32(gamma, 128) || !ggml_cuda_is_aligned(gamma, 16) ||
+    if (!gamma || !ram_f32(gamma, 128) || !ggml_cuda_is_aligned(gamma, 16) ||
             !ram_f32(n[9], 128, n_new) || !ggml_cuda_is_aligned(n[9], 16) ||
             !ram_device_span(ctx, n, 10) ||
             !ggml_cuda_check_fusion_memory_ranges(graph, i, 10, &out, 1) ||

@@ -112,7 +112,8 @@ static void test_hc2(ggml_backend_t backend, HC2 mode) {
         auto * q5_v = ggml_view_2d(ctx, q5, 256, 1, q5->nb[1], 0);
         auto * q6 = ggml_mul_mat(ctx, w_q6, mixed);
         auto * q6_r = ggml_reshape_2d(ctx, q6, 128, 2);
-        ggml_build_forward_expand(graph, bf);
+        // QSA normalizes an independent indexer tensor between HC and the query projection.
+        ggml_build_forward_expand(graph, ggml_rms_norm(ctx, bf, 1e-6f));
         ggml_build_forward_expand(graph, q5_v);
         ggml_build_forward_expand(graph, q6_r);
         outputs.insert(outputs.end(), {bf, q5, q6});
@@ -285,7 +286,7 @@ static void test_conv_concat(ggml_backend_t backend, int k1, bool inplace) {
     ggml_free(ctx);
 }
 
-static void test_ssm_conv_silu_qk(ggml_backend_t backend, bool visible_raw) {
+static void test_ssm_conv_silu_qk(ggml_backend_t backend, bool visible_raw, bool reuse_x = false) {
     auto * ctx = ggml_init({ggml_graph_overhead() + 32768, nullptr, true});
     auto * x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 4, 8192, 1);
     auto * w = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4, 8192);
@@ -305,6 +306,7 @@ static void test_ssm_conv_silu_qk(ggml_backend_t backend, bool visible_raw) {
     for (auto * t : outputs) ggml_set_output(t);
     auto * buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
     GGML_ASSERT(buf);
+    if (reuse_x) k->data = x->data;
     std::mt19937 rng(105);
     weights(w, rng);
     for (int trial = 0; trial < 5; ++trial) {
@@ -353,7 +355,7 @@ static void test_ba_gate_prep(ggml_backend_t backend, int mode) {
     ggml_free(ctx);
 }
 
-static void test_norm_gated_q8(ggml_backend_t backend, ggml_type wtype) {
+static void test_norm_gated_q8(ggml_backend_t backend, ggml_type wtype, bool visible_norm = false) {
     auto * ctx = ggml_init({ggml_graph_overhead() + 32768, nullptr, true});
     auto * x = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 128, 32, 1, 1);
     auto * nw = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 128);
@@ -368,6 +370,11 @@ static void test_norm_gated_q8(ggml_backend_t backend, ggml_type wtype) {
     auto * graph = ggml_new_graph(ctx);
     ggml_build_forward_expand(graph, out);
     ggml_set_output(out);
+    std::vector<ggml_tensor *> outputs{out};
+    if (visible_norm) {
+        ggml_set_output(normed);
+        outputs.push_back(normed);
+    }
     auto * buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
     GGML_ASSERT(buf);
     std::mt19937 rng(107);
@@ -376,7 +383,7 @@ static void test_norm_gated_q8(ggml_backend_t backend, ggml_type wtype) {
         input(x, rng, trial);
         input(nw, rng, 3);
         input(qkvz, rng, trial);
-        run(backend, graph, {out});
+        run(backend, graph, outputs);
     }
     ggml_backend_buffer_free(buf);
     ggml_free(ctx);
@@ -414,7 +421,8 @@ static void test_attn_gated_q8(ggml_backend_t backend, ggml_type wtype, bool str
 
 static void test_kpool_mean_norm(ggml_backend_t backend, int n_new) {
     auto * ctx = ggml_init({ggml_graph_overhead() + 32768, nullptr, true});
-    auto * rows = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 128, 4, n_new);
+    auto * gathered = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 128, 4 * n_new);
+    auto * rows = ggml_reshape_3d(ctx, gathered, 128, 4, n_new);
     auto * gamma = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 128);
     ggml_tensor * acc = nullptr;
     for (int k = 0; k < 4; ++k) {
@@ -429,7 +437,7 @@ static void test_kpool_mean_norm(ggml_backend_t backend, int n_new) {
     GGML_ASSERT(buf);
     std::mt19937 rng(109);
     for (int trial = 0; trial < 5; ++trial) {
-        input(rows, rng, trial);
+        input(gathered, rng, trial);
         input(gamma, rng, 3);
         run(backend, graph, {out});
     }
@@ -453,9 +461,11 @@ int main(int argc, char ** argv) {
     test_conv_concat(backend, 3, false);
     test_conv_concat(backend, 9, true);
     test_ssm_conv_silu_qk(backend, false);
+    test_ssm_conv_silu_qk(backend, false, true);
     test_ssm_conv_silu_qk(backend, true);
     for (int m : {0, 1, 2}) test_ba_gate_prep(backend, m);
     for (auto t : {GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ4_XS}) test_norm_gated_q8(backend, t);
+    test_norm_gated_q8(backend, GGML_TYPE_Q5_K, true);
     test_attn_gated_q8(backend, GGML_TYPE_Q5_K, true);
     test_attn_gated_q8(backend, GGML_TYPE_IQ4_XS, false);
     test_kpool_mean_norm(backend, 1);

@@ -162,8 +162,8 @@ static __launch_bounds__(256, 4) __global__ void ram_conv_concat_store(
 static __launch_bounds__(32, 16) __global__ void ram_ssm_conv_silu_qk_norm(
         const float4 * GGML_CUDA_RESTRICT x, const float4 * GGML_CUDA_RESTRICT w,
         float4 * GGML_CUDA_RESTRICT conv_silu, float4 * GGML_CUDA_RESTRICT q_dst, float4 * GGML_CUDA_RESTRICT k_dst,
-        float q_eps, float q_scale, float k_eps, float k_scale) {
-    const int head = blockIdx.x;
+        float q_eps, float q_scale, float k_eps, float k_scale, int first_head) {
+    const int head = first_head + blockIdx.x;
     const int tid = threadIdx.x;
     const int ch0 = head*128 + tid*4;
     float y[4];
