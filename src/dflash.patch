@@ -17,3 +17,11 @@
 +            res->t_layer_inp[il] = cur;
 +            cb(cur, "layer_inp", il);
 +        }
+@@ -1239,2 +1239,3 @@
++    const int before_moe = ram_async_moe ? ggml_graph_n_nodes(gf) : 0;
+     ggml_tensor * moe_out =
+         build_moe_ffn(cur,
+@@ -1272,1 +1273,2 @@
+-        cb(ffn_shexp, "ffn_shexp_gated", il);
++        cb(ffn_shexp, "ffn_shexp_gated", il);
++        if (ram_async_moe) ram_order_shared(gf, before_moe, ffn_shexp);

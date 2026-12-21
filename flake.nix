@@ -109,11 +109,11 @@
         echo 'extern size_t ram_prefetch(size_t);' > prefetch.h
         g++ "''${flags[@]}" -include cstddef -include prefetch.h -I${llama.src}/src -c mmap.cpp
         patch -F0 -o graph.cpp ${llama.src}/src/models/qwen4exp.cpp < ${./src/dflash.patch}
-        g++ "''${flags[@]}" -I${llama.src}/src -I${llama.src}/src/models -c graph.cpp
+        g++ "''${flags[@]}" -include ${./src}/staging.hpp -I${llama.src}/src -I${llama.src}/src/models -c graph.cpp
         # Route expert uploads through src/staging.cpp; only the server also overrides lookup eligibility.
         patch -F0 -o moecache.cpp ${llama.src}/src/llama-moe-cache.cpp < ${./src/moe.patch}
         g++ "''${flags[@]}" -DNDEBUG -include ${./src}/staging.hpp -I${llama.src}/src -c moecache.cpp
-        g++ "''${flags[@]}" -c ${./src}/staging.cpp -o staging.o
+        g++ "''${flags[@]}" -isystem ${llama.src}/ggml/src -c ${./src}/staging.cpp -o staging.o
         echo '{ global: _ZN10llama_mmapC1E*; _ZN20llama_model_qwen4exp5graphC1E*; _ZN15llama_moe_cache4impl4copyE*; ggml_vec_dot_iq3_s_q8_K; local: *; };' > exports.map
         libs=(mmap.o graph.o moecache.o staging.o -Wl,--version-script=exports.map -lllama-common -lllama -lggml -lggml-base)
         ${pkgs.lib.optionalString profile ''
@@ -122,6 +122,15 @@
         g++ main.o "''${libs[@]}" -o $out/bin/ram
         g++ main.o dot.o "''${libs[@]}" -Wl,--export-dynamic-symbol=ggml_vec_dot_iq3_s_q8_K -o $out/bin/ram-vnni
         ${pkgs.lib.optionalString (!profile) ''
+          g++ "''${flags[@]}" -I${./src} -isystem ${llama.src}/ggml/src \
+            ${./tests/async_moe.cpp} staging.o -lggml-base -o test-async
+          ./test-async 0
+          RAM_ASYNC_MOE=0 ./test-async 0
+          RAM_ASYNC_MOE=1 RAM_STAGING_MIB=0 ./test-async 0
+          RAM_ASYNC_MOE=1 RAM_STAGING_MIB=1 ./test-async 1
+          RAM_ASYNC_MOE=1 ./test-async 8
+          if RAM_ASYNC_MOE=01 ./test-async 0 2>err; then exit 1; fi
+          grep -q 'RAM_ASYNC_MOE must be 0 or 1' err
           sed -i 's/local: /_ZNK15llama_moe_cache12build_lookupE*; _ZN11server_slot7releaseEv; _ZN19server_context_impl10pre_decodeEv; local: /' exports.map
           g++ "''${flags[@]}" -isystem ${llama.src}/common -isystem ${llama.src}/vendor \
             -DLLAMA_PLUGINS='"${llama}/bin"' ${./src}/server.cpp ${slot} -lllama-server-impl -lmtmd \

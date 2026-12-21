@@ -18,11 +18,15 @@ struct ram_read_stats {
 
 extern ram_read_stats ram_read_ahead;
 extern int64_t ram_cache_max_batch;
+extern const bool ram_async_moe;
+void ram_order_shared(ggml_cgraph * graph, int start, ggml_tensor * shared);
+bool ram_async_begin(ggml_backend_t backend, ggml_cgraph * graph, const ggml_tensor * lookup, bool misses);
+void ram_async_end(ggml_backend_t backend);
 long long disk_reads();
 bool ram_read_pressure(long long delta, bool active);
 void ram_advise(const uint8_t * src, size_t bytes);
 ram_staging_stats ram_staging_snapshot();
-// The synchronized ids readback frees the whole ring.
+// The synchronized ids readback frees the legacy staging buffer.
 void ram_stage_reset(ggml_backend_t backend, int layer, int64_t tokens);
-// Same contract as ggml_backend_tensor_set_async; stages through pinned memory if RAM_STAGING_MIB > 0.
+// Async defaults to 8 MiB split across two chunks; explicit RAM_STAGING_MIB=0 disables pinning.
 void ram_stage(ggml_backend_t backend, ggml_tensor * dst, const void * src, size_t offset, size_t size);

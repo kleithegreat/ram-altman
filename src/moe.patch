@@ -11,7 +11,7 @@
          if (trace != nullptr) {
              write_trace(il, n_used);
          }
-@@ -936,3 +937,14 @@
+@@ -936,3 +938,17 @@
 +        if (ram_read_ahead.enabled && !fills.empty()) {
 +            for (const ggml_tensor * w : l.experts) {
 +                for (size_t i = 0; i < fills.size();) {
@@ -23,10 +23,13 @@
 +            }
 +        }
 +
++        const bool async = ram_async_moe && ram_async_begin(backend, graph, lookup, !fills.empty());
++        if (async) ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
++
          // upload the missing experts, consecutive experts going to consecutive slots are uploaded together
          size_t bytes = 0;
          for (size_t ip = 0; ip < l.experts.size(); ++ip) {
-@@ -944,13 +956,13 @@
+@@ -944,13 +960,13 @@
                  while (i + n < fills.size() && fills[i + n].expert == fills[i].expert + (int32_t) n && fills[i + n].slot == fills[i].slot + (int32_t) n) {
                      n++;
                  }
@@ -42,3 +45,7 @@
                          bytes += n*scale_size;
                      }
                  }
+@@ -968,1 +984,2 @@
+-        ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
++        if (async) ram_async_end(backend);
++        else ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
