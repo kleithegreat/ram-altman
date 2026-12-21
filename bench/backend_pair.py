@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run or re-audit two CUDA plugins at fixed dynamic-only budgets. See docs/decode.md."""
+"""Run or re-audit two CUDA plugins at fixed placement and budget. See docs/decode.md."""
 import argparse
 import hashlib
 import json
@@ -12,7 +12,7 @@ ORDER = {"logits": "AB", "trace": "BA", "short": "ABBABAAB", "repo": "BAAB"}
 CAP = {"logits": 128, "trace": 256, "short": 768}
 
 
-def run(mode, i, path, plugin, cache):
+def run(mode, i, path, plugin, static, cache):
     env = dict(os.environ, GGML_BACKEND_PATH=str(plugin))
     if env.get("LD_PRELOAD") or "RAM_PROBE_LOGITS" in env or "RAM_CUPTI_API" in env:
         raise ValueError("clear diagnostic environment before running pairs")
@@ -25,7 +25,7 @@ def run(mode, i, path, plugin, cache):
         cmd = ["bench/serve_agent.py", "--repo-code", "--seed", "43" if i < 2 else "42", path, "--agent"]
     else:
         cmd = ["bench/serve_decode.py", "--tokens", str(CAP[mode]), path]
-    subprocess.run([sys.executable, "-B", *cmd, "--n-cpu-moe", "40", "--moe-cache-mib", str(cache)],
+    subprocess.run([sys.executable, "-B", *cmd, "--n-cpu-moe", str(40-static), "--moe-cache-mib", str(cache)],
                    env=env, stdout=sys.stderr, check=True)
 
 
@@ -35,6 +35,8 @@ def main():
     p.add_argument("out", type=Path)
     p.add_argument("baseline", type=Path)
     p.add_argument("candidate", type=Path)
+    p.add_argument("--static", type=int, default=0, help="fixed GPU layers (requires --cache-mib if nonzero)")
+    p.add_argument("--cache-mib", type=int, help="pin the same expert cache on both plugins")
     p.add_argument("--audit", action="store_true", help="only check saved runs")
     p.add_argument("--token-root", help="reconstruct prompts on a live server during repo audit")
     args = p.parse_args()
@@ -48,13 +50,17 @@ def main():
             hashes[arm] = hashlib.file_digest(f, "sha256").hexdigest()
     if hashes["A"] == hashes["B"]:
         p.error("expected distinct CUDA plugins")
-    cache = 3600 if mode == "repo" else 4400
+    if not 0 <= args.static < 40 or (args.static and args.cache_mib is None):
+        p.error("use 0–39 fixed GPU layers and specify --cache-mib for a mixed placement")
+    cache = args.cache_mib if args.cache_mib is not None else (3600 if mode == "repo" else 4400)
+    if cache < 512:
+        p.error("cache must be at least 512 MiB")
     paths = [args.out / f"{mode}-{i}" for i in range(len(ORDER[mode]))]
     if not args.audit:
         if any(path.exists() for path in paths):
             p.error("use a fresh output directory or --audit")
         for i, arm in enumerate(ORDER[mode]):
-            run(mode, i, paths[i], plugins[arm], cache)
+            run(mode, i, paths[i], plugins[arm], args.static, cache)
 
     cmd = ["bench/agent_report.py", "--detailed"] if mode == "repo" else ["bench/decode_report.py"]
     if args.token_root:
@@ -70,7 +76,7 @@ def main():
         if args.token_root:
             keys.append("prompt_ids_sha256")
     for i, (row, arm) in enumerate(zip(rows, ORDER[mode], strict=True)):
-        if row["backend_sha256"] != hashes[arm] or row["static"] or row["cache_mib"] != cache:
+        if row["backend_sha256"] != hashes[arm] or row["static"] != args.static or row["cache_mib"] != cache:
             raise ValueError(f"{paths[i]}: backend or placement mismatch")
         for key in ("build", "template_sha256", "batch", "ubatch", "cache_max_batch", "offload_min_batch",
                     "projected_mib", "readahead", "checkpoints", "min_step"):

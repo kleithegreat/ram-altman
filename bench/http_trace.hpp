@@ -29,8 +29,8 @@ static nlohmann::json breakdown(uint64_t start, uint64_t end) {
             ++reads;
         }
     }
-    if (streams.size() != 1 || reads != waits.size() || waits.size() != 64*40)
-        throw std::runtime_error("expected 40 router reads per step on one CUDA stream");
+    if (streams.size() != 1 || reads != waits.size() || reads % 64 || reads > 64*40)
+        throw std::runtime_error("inconsistent router reads on the decode stream");
     const auto [ctx, stream] = *streams.begin();
     uint64_t duration = 0, busy[copy_api]{}, covered = 0;
     for (const auto & w : waits) duration += w.end-w.start;
