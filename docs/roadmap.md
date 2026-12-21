@@ -4,34 +4,40 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 
 ## Resume here
 
-**21 December 2026 · Optimize single-agent decode on the native server.** `5a6b743` added [routed expert fusion](decode.md#sm86-routed-experts) on top of [fused hyper-connections](decode.md#sm86-hyper-connections). Try `nix run .#server-routed -- --decode`. The next milestone is 100 committed tok/s on warm short prompts while retaining long reasoning and correct tool use. The [multi-agent and long-context work](#other-workstreams) can resume separately.
+**21 December 2026 · Wave 1 decode fusion landed; push past 100 tok/s.** `server-fused --decode` (`e10dabc`–`f9c201c`) fuses HC down, routed SwiGLU→Q8_1/down/reduction, and shared-expert + input Q8_1 sharing on top of `server-routed`. At dynamic-only **0 + 4,200 MiB**, it cut launches **2,079 → 1,605/step (−22.8%)**, standalone `quantize_q8_1` **321 → 83/step (−74.1%)**, and kernel union **7.280 → 6.785 ms/step (−0.495 ms)**, raising pooled warm short decode **89.99 → 92.93 committed tok/s (+3.27%)** (peak session **96.43**, repeated code **97.43**) despite 1.5 GB warm reads and 12.5k major faults. Same-plugin [`hc_import_diag.py`](decode.md#same-plugin-hc-import-diagnostic) ruled out an HC prefill regression (**7.32 s on vs 7.74 s off** at pos 1,184; `widths=1:672`). Host-only [`RAM_ASYNC_MOE=1`](decode.md#async-moe-upload-experiment-ram_async_moe1) achieved the first positive **`kernel_h2d_ns > 0`** (~8–10 µs/step) with byte-identical logits, but stays experimental (78.31 → 76.87 tok/s on `routed` 6+2,048).
 
-**Baseline.** One IQ3_XXS slot, Q8_0 PLE, embedded Jinja, 65,536 F16 positions, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. With six fixed layers, routed improved warm decode over HC **79.74 → 82.57 tok/s** at 2,304 MiB and 50K coding **63.98 → 66.18 tok/s** at 1,400 MiB. Mean seven-request time fell **80.69 → 78.94 s** in two pairs. The short IDs matched the earlier 4,400 MiB dynamic-only run, where HC reached **93.75 tok/s**. At ten fixed layers + 800 MiB, the plugins matched each other but produced different short answers from the larger-cache runs. Compare plugins at identical placement.
+**Baseline.** One IQ3_XXS slot, Q8_0 PLE, embedded Jinja, 65,536 F16 positions, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. At 0 + 4,200 MiB, `backend-routed` → `backend-fused` matched all **512 FP32 logit rows byte-for-byte** (`5d659a98…`) and all 32 capped short IDs. On 50K repo (0 + 3,400 MiB), seed 42 clean reads improved **71.96 → 76.45 tok/s (+6.2%)**; seed 43 `repo-0` hit a 1.27 GB read / 1.25 GiB swap spike (65.74 vs 76.82). Sandbox grading matched prior runs (11/11 seed 43, 9/11 seed 42). Automatic `server-fused --decode` selected `static=0, cache=4,605 MiB` and passed all 6 live API checks + 8,749-token recall.
 
 From the repo root on the measurement host, with the GPU idle:
 
 ```sh
 git status -sb
 mkdir -p build
-nix build .#server --builders '' -o build/server
+nix build .#server-fused --builders '' -o build/server-fused
 nix build .#server-routed --builders '' -o build/server-routed
-build/server/bin/ram-server --plan
-build/server-routed/bin/ram-server --plan --decode
+build/server-fused/bin/ram-server --plan --decode
 ```
 
-Check for `decode placement` and `static=0` in the plan and actual logs. If the planner reports [memory fallback](serving.md#single-agent-decode), check `grep MemAvailable /proc/meminfo` (minimum 12,800 MiB), cgroup limits and free VRAM. Defer the dynamic-only comparison or [pin a mixed placement](decode.md#reproduce-the-routed-comparison). The [offline audit](decode.md#local-evidence) needs no GPU. Benchmark scripts start their own servers; stop any manually launched server first.
+Check for `decode placement` and `static=0` in the plan and actual logs. If the planner reports [memory fallback](serving.md#single-agent-decode), check `grep MemAvailable /proc/meminfo` (minimum 12,800 MiB), cgroup limits and free VRAM. Benchmark scripts start their own servers; stop any manually launched server first.
 
-### Next experiment
+### Next experiment (Wave 2 toward 105–120+ tok/s)
 
-The [433-position chat divergence](decode.md#tool-prompt-probe) reproduced. Across the two pinned placements, 32/32 first-sample logits differed at widths 6–31; 16/8 still differed at 6–15. **5/32 matched at all 32 widths**, but changes some logits relative to 32/32. [Early offload](decode.md#early-offload-control) saved 47–70 ms on warm synthetic chats with middle widths 13–31, excluding the first request. No sustained gain: 84.62 → 83.77 warm tok/s and 72.15 → 72.33 at 50K with dynamic-only placement. Keep it experimental. A raw `/completion` replay misses the chat checkpoint.
+With **83 standalone `quantize_q8_1` calls** and **~1,605 launches/step** remaining, our Wave 1 decode graph audit ranked these high-ROI single-token targets on top of `backend-fused`:
 
-1. **Retest `backend-routed` vs `backend-hc` with dynamic-only placement** once headroom allows. Use the [paired driver](decode.md#reproduce-the-routed-comparison) without `--static` or `--cache-mib` (4,400 MiB short, 3,600 MiB repository). Match full logits and capped IDs, reconstruct 50K prompts and sandbox-grade natural stops. Measure complete wall time, prefill, committed rate, p95/p99 gaps, reads, faults, swap and uploads.
-2. **Isolate the HC import slowdown** before promoting it for repositories. [Saved progress logs](decode.md#paired-http-results) put 80% of the mean gap in the first 2,208 of 49,957 positions. Compare the same plugin with HC dispatch enabled and disabled at runtime. Log fusion counts by batch width and align early time splits with reads, faults and cache pressure. Preserve checkpoints and routing.
-3. **Verify [the opt-in fused plugin](decode.md#verify-the-fused-plugin)** against routed at 6 + 2,304. Check full logits before measuring how many of the 321 standalone Q8_1 conversions disappear and whether committed throughput improves. For mixed placement, expert uploads also cost 1.47 ms/step at 6 + 2,304 and 4.67 ms at 10 + 800 in the routed traces. For placement changes [test the numerical boundary](decode.md#prefill-width-sweep) at smaller budgets.
+1. **Re-benchmark `server-fused --decode` vs `server-hc` / `server-routed` at low page faults** (e.g. 0 + 4,400 MiB when OS cache is warm and `MemAvailable` > 13 GiB) to confirm crossing **100 committed tok/s** cleanly.
+2. **Next small-kernel fusions (~500+ µs/step ceiling, preserve byte-exact FP32):**
+   - `dsv4_hc_pre_f32` + `quantize_q8_1 [8,1,1]` (80 blocks, ~105 µs/step; retain FP32 output for `mul_mat_vec_f` readers).
+   - Linear-attn `concat_cont` + `cpy_scalar` tail store (30 layers, ~122 µs/step) and `beta_sigmoid` + `alpha_biased` + softplus/GDN prologue (~100–120 µs/step).
+   - `q_conv` / `k_conv` L2 norm → `ssm_conv+silu` or GDN prologue (60 calls, ~79 µs/step).
+   - `build_norm_gated` (`ssm_norm` + `sigmoid*mul` + `[16,1,1]` Q8_1, 30 layers, ~86 µs/step).
+   - `ffn_gate_inp` (`[256,1,1]`) + `ffn_gate_inp_shexp` (`[1,1,1]`) + `sigmoid` when `RAM_ASYNC_MOE=0` (~115 µs/step).
+   - Dynamic `slot_map` lookup (`k_get_rows_float`, 40 calls at `0+4,400`, ~86 µs/step) folded into `ram_route_pack` prologue while keeping the scheduler copy callback attached.
+3. **True async H2D overlap (Wave 2 of `RAM_ASYNC_MOE`):** Launch the independent `prefix` (`lookup` + shared/early work) **before** the host staging `memcpy` into pinned chunks, avoid breaking `fused`'s combined shared+routed matcher (overlap against cache hits or next layer's independent work instead), and compare direct vs pinned copy bandwidth on tight budgets (`6+2,048`, `10+800`).
+4. **Adaptive speculation / incremental KV lending:** Once plain decode passes 100 tok/s, revisit updated Dec-7 ISTA MTP or upstream `858a5fe` DFlash2 with adaptive depth, and incremental KV lending for 200K+ decode (currently 14.7 tok/s vs 40+ goal).
 
-**Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging and readahead](../src/staging.cpp). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`. Inspect `tools/server/server-context.cpp` (checkpoint splits), `src/llama-moe-cache.cpp` (lookup eligibility and `copy`) and `common/sampling.cpp` under that source root.
+**Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging, readahead and async MoE](../src/staging.cpp) → [SM86 fusion kernels](../kernels/fused-kernels.cuh). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`.
 
-**Last checks:** `nix flake check`, 28 Python tests, separate CUDA and trace builds, six [live API checks](serving.md#live-checks) with `server-routed --decode` at 32/32 and the [graph, logit, decode and repository audits](decode.md#reproduce-the-routed-comparison) passed. Flake checks alone do not run CUDA.
+**Last checks:** `nix flake check`, 37 Python tests, C++ mock async DMA tests, `bench/fused.cpp` byte parity (1,310,888 FP32 values), 512-row server logit parity on `fused` and `RAM_ASYNC_MOE=1`, 6 live API checks + 8,749-token recall on `server-fused --decode` (`static=0, cache=4,605 MiB`), and Bubblewrap sandbox grading (11/11 seed 43, 9/11 seed 42). Flake checks alone do not run CUDA.
 
 ## Optimization order
 

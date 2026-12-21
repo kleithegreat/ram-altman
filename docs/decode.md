@@ -2,17 +2,80 @@
 
 Use [`--decode`](serving.md#single-agent-decode) when most of the wait is generation. At nearly identical projected VRAM it raised warm throughput **17.6%** on the short prompts. With a 50K repository it saved about a second on a coding request but cost nearly eight seconds on the first prefill. For one import and a short coding session, prefer `--agent` alone.
 
-## SM86 decode fusion experiment
+## SM86 decode fusion
 
-`backend-fused` and `server-fused` opt into another round of single-token fusion over `backend-routed`. The [matcher](../kernels/fused.cuh) runs only on SM86 without concurrent streams. It checks device buffers, layout, graph edges, output uses, overlap, projection dispatch and both source scales. Unmatched graphs continue through routed and upstream dispatch.
+`nix run .#server-fused -- --decode` opts into another round of single-token fusion over `backend-routed`. On the RTX 3080 at dynamic-only placement (**0 + 4,200 MiB**), it raised pooled warm short decode **89.99 → 92.93 committed tok/s (+3.27%)** across eight matched sessions despite heavier warm paging (1,287 → 1,503 MB reads, 10,258 → 12,546 major faults). Peak warm session (`short-7`) averaged **96.43 tok/s** (repeated code **97.43**, prose **96.05**, SQL **95.82**). The [matcher](../kernels/fused.cuh) runs only on SM86 without concurrent streams. It checks device buffers, layout, graph edges, output uses, overlap, projection dispatch and both source scales. Unmatched graphs continue through routed and upstream dispatch.
 
 - **HC:** `RMS_NORM → MUL → RESHAPE [→ RESHAPE] → MUL_MAT → SCALE → VIEW → SiLU → MUL_MAT`. The 512-thread float4 norm packs Q8_1 **and** retains the FP32 streams for `DSV4_HC_PRE`. Down uses GGML's 32 × 4 partial order over 256 Q8_0 blocks per row. Keep all 260 scaled values for the injection view; pack SiLU of the first 256 for the existing HC up kernel.
 - **Routed:** gate and up `MUL_MAT_ID` with adjacent weights or intervening weight views, split SwiGLU, then down with the same eight IDs. Six IQ formats, independent gate/up and down types. Each block packs 32 activations. Down computes one row across eight experts, writing each result or folding the recognized weighted views and adds in slot order. Negative slots contribute zero.
 - **Shared:** two Q8_0 projections, split SwiGLU, Q8_0 down, scalar F32 projection and sigmoid, multiply and residual add. The ninth input-quantizer block handles the scalar gate with MMVF's float2 order. The final multiply rounds before the add. When the routed reduction is the residual and the inputs coincide, both paths use one packed input; otherwise the shared path can run separately.
 
-The [kernels](../kernels/fused-kernels.cuh) use stream-local pooled scratch. HC down and shared gate/up retain one block per row. Each group of 32 producers publishes its FP32 rows through a device-scope acquire/release counter initialized in the preceding launch. Only the last warp packs that group, without spinning. Measure the cost of these atomics and the routed tile size before judging throughput.
+The [kernels](../kernels/fused-kernels.cuh) use stream-local pooled scratch. HC down and shared gate/up retain one block per row. Each group of 32 producers publishes its FP32 rows through a device-scope acquire/release counter initialized in the preceding launch. Only the last warp packs that group, without spinning.
 
-**Full-match estimate**, relative to the [6 + 2,304 trace](../results/routed-wide-trace.jsonl): HC 5 → 3 launches × 80, routed plus shared 13 → 5 × 40, or 2,073 − 480 = **1,593 launches/step**. Of 321 standalone Q8_1 calls, 80 move into RMSNorm, 80 into the two SwiGLUs, 40 duplicate inputs disappear and 40 input conversions share a launch with the scalar gate: **81 standalone**, plus 40 combined input launches. No measured speedup implied.
+### Dynamic-only results (21 December 2026)
+
+NixOS, i5-11400, RTX 3080 10 GB, 16 GB RAM, server `b12977-1579b02` (with Wave 1 host hooks). ISTA IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2`, lazy Q8_0 PLE `537fac73…`, embedded Jinja `32f281fe…`. One 65,536-position F16 slot, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. 32/32 routing, adaptive readahead, direct uploads, `RAM_ASYNC_MOE=0`. Serial fresh servers, manual dynamic-only budgets, no OS cache reset. A = routed (`5507d9ef…`), B = fused (`5c94251f…`).
+
+**[512-row FP32 logits](../results/fused-dyn-logits.jsonl)** matched byte-for-byte at 0 + 4,200 MiB (SHA-256 `5d659a98e4fafd1a5fd9ffca8eb0843f72bb21f1e9f73946b605b3cb8a359318`). **[64-step CUPTI trace](../results/fused-dyn-trace.jsonl)** (B then A, separate from timing):
+
+| Per step (0 + 4,200 MiB) | Routed (`5507d9ef…`) | Fused (`5c94251f…`) | Delta |
+|---|---:|---:|---:|
+| Kernel launches | 2,079 | **1,605** | −474 (−22.8%) |
+| Standalone `quantize_q8_1` | 321 (0.415 ms) | **83 (0.106 ms)** | −238 (−74.1%) |
+| Kernel union | 7.280 ms | **6.785 ms** | −0.495 ms (−6.8%) |
+| H2D union (15.26 MB) | 0.780 ms | 0.806 ms | +0.026 ms |
+| GPU busy union | 8.155 ms | **7.689 ms** | −0.466 ms |
+| Pre-router waits | 6.566 ms | **6.385 ms** | −0.181 ms |
+| Kernel ∩ H2D overlap | 0 ns | 0 ns | — |
+
+**[Eight short sessions](../results/fused-dyn-short.jsonl)**, 0 + 4,200 MiB (projected 7,939 MiB), batch/ubatch 256, four 768-token prefixes per server, no prompt reuse. All 32 requests matched prompt and generated IDs by task; every process recorded 81,135,108,096 upload bytes (75.56 GiB).
+
+| Order | Warm tok/s A → B | Warm HTTP s/process | All four HTTP s/process | Warm reads MB | Warm faults | Max swap MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| ABBA | 89.10 → 92.45 | 27.79 → 27.45 | 39.91 → 39.08 | 1,571 → 1,768 | 9,831 → 10,134 | 735 → 715 |
+| BAAB | 90.90 → 93.41 | 26.94 → 26.35 | 36.80 → 36.90 | 1,003 → 1,239 | 10,686 → 14,957 | 729 → 763 |
+| Pooled | **89.99 → 92.93** | **27.36 → 26.90** | 38.35 → 37.99 | 1,287 → 1,503 | 10,258 → 12,546 | 735 → 763 |
+
+By task: SQL 89.66 → 89.85, prose 89.66 → 93.08, repeated code 90.65 → 96.06 tok/s. Mean warm prompt evaluation was 1.79 → 2.14 s/process. Compared with the earlier 4,400 MiB HC run (95–405 MB reads, 440 faults), this wave ran under heavier page-cache turnover and swap; fused still won every block.
+
+**[Four 50K repository sessions](../results/fused-dyn-repo.jsonl)**, 0 + 3,400 MiB (projected 7,921 MiB), `--agent`, batch/ubatch 1,024, eight checkpoints, minimum spacing zero, BAAB. All 28 turns stopped naturally; within each seed, requests, cache/eval/generated counts and reasoning-plus-answer text matched. Sandbox grading after fence extraction passed **11/11** on seed 43 and **9/11** on seed 42 in both arms.
+
+| Seed and order | Coding tok/s A → B | Coding HTTP s | Import prefill s | Seven requests s | Coding reads MB | Max swap MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| 43 BA | 76.82 → 65.74 | 14.07 → 16.73 | 62.36 → 66.20 | 80.27 → 89.86 | 292 → 1,270 | 759 → 1,246 |
+| 42 AB | 71.96 → 76.45 | 19.58 → 18.50 | 61.23 → 62.30 | 84.10 → 84.44 | 415 → 470 | 1,007 → 826 |
+| Pooled / mean | 73.97 → 71.44 | 16.83 → 17.62 | 61.79 → 64.25 | 82.19 → 87.15 | 354 → 870 | 1,007 → 1,246 |
+
+Seed 43 `repo-0` (B) hit a 1.27 GB read and 1.25 GiB swap spike during coding, dominating the pooled mean. On the cleaner seed 42 pair (415 vs 470 MB reads), fused improved coding **71.96 → 76.45 tok/s (+6.2%)**. All six [live API checks](serving.md#live-checks) and an 8,749-token recall check (84.5 tok/s) passed on `server-fused --decode` with automatic `static=0, cache=4,605 MiB`.
+
+### Async MoE upload experiment (`RAM_ASYNC_MOE=1`)
+
+An opt-in host-only path ([`src/staging.cpp`](../src/staging.cpp), [`src/moe.patch`](../src/moe.patch), [`src/dflash.patch`](../src/dflash.patch)) opens a second GGML CUDA backend instance on the same device (getting its own `cudaStreamNonBlocking` copy stream), reorders Qwen's independent `ffn_shexp` branch ahead of routed `MUL_MAT_ID`, uploads `slot_map` ahead of fills, stages missing experts through two event-guarded 4 MiB pinned chunks, and splits the compute graph once around a `copy_done` stream wait. `RAM_ASYNC_MOE=0` (default) leaves behavior unchanged.
+
+- **Correctness:** 512/512 FP32 logit rows matched byte-for-byte (`5d659a98…`) between `RAM_ASYNC_MOE=0` and `1` on both `backend-routed` (`6 + 2,048 MiB`) and `backend-fused` (`0 + 4,000 MiB`). `routes.bin` had identical byte size (785,208 B) and `MCT1` header; byte 49 differs due to host pointer metadata.
+- **[CUPTI overlap traces](../results/async-trace.jsonl)** (64-step window, 256 tokens): first-ever **positive `kernel_h2d_ns > 0`** on every placement, but overlap stayed ~8–10 µs/step because the copy stream waited behind host staging `memcpy` and pinned H2D took longer than direct uploads. On `backend-fused`, reordering `ffn_shexp` broke the combined shared+routed matcher (+236–314 launches/step).
+
+| Trace (`async=0 → 1`) | Launches/step | Kernel ms | H2D ms | Kernel ∩ H2D | GPU busy ms | Window ms |
+|---|---:|---:|---:|---:|---:|---:|
+| `routed` 10 + 800 | 2,069 → 2,071 | 7.244 → 7.210 | 4.537 → 5.193 | 0 → **661 µs** (~10 µs/step) | 11.870 → 12.482 | 17.232 → 18.647 |
+| `routed` 6 + 2,048 | 2,073 → 2,075 | 7.211 → 7.222 | 1.728 → 1.942 | 0 → **499 µs** (~8 µs/step) | 9.030 → 9.248 | 13.820 → **13.182** |
+| `fused` 10 + 800 | 1,595 → 1,831 | 6.801 → 7.038 | 4.580 → 5.165 | 0 → **615 µs** (~10 µs/step) | 11.470 → 12.282 | 17.099 → 18.024 |
+| `fused` 0 + 4,000 | 1,605 → 1,919 | 6.739 → 7.170 | 0.866 → 0.934 | 0 → **618 µs** (~10 µs/step) | 7.700 → 8.190 | 11.450 → 12.054 |
+
+**[Four uninstrumented ABBA sessions](../results/async-short.jsonl)** on `backend-routed` at 6 + 2,048 MiB (768 tokens, identical IDs and 142,452,965,376 upload bytes across all four) pooled **78.31 (`async=0`) vs 76.87 (`async=1`) tok/s** (warm HTTP 31.39 vs 31.76 s, warm reads 1,539 vs 1,413 MB). Keep `RAM_ASYNC_MOE=1` experimental. To turn 10 µs/step into real overlap, launch the independent `prefix` **before** host staging `memcpy` and keep the fused shared+routed path intact.
+
+### Same-plugin HC import diagnostic
+
+To isolate the earlier [2.06 s / 2,208-position HC import gap](#paired-http-results), [`hc_import_diag.py`](../bench/hc_import_diag.py) ran the same diagnostic `backend-hc` binary (`ea5b24e1…`) with `RAM_DISABLE_HC=0` (A) vs `1` (B) and `RAM_HC_STATS=1` in ABBA order on the 50K repository import (`--repo`, `0 + 3,400 MiB`, `--agent`). **[Results](../results/hc-import-diag.jsonl)**:
+
+| Session (arm) | `RAM_DISABLE_HC` | First 1,184 pos s | Tail s | Total prefill s | Reads GB | Major faults | `RAM_HC_STATS` |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `hc-0` (A) | 0 | 8.55 | 55.63 | 64.18 | 6.97 | 43,168 | `post=331 up=341 widths=1:672` |
+| `hc-1` (B) | 1 | 6.70 | 54.74 | 61.44 | 6.24 | 57,019 | `post=0 up=0 widths=none` |
+| `hc-2` (B) | 1 | 8.77 | 54.20 | 62.97 | 9.48 | 46,210 | `post=0 up=0 widths=none` |
+| `hc-3` (A) | 0 | 6.09 | 55.50 | 61.59 | 6.56 | 54,846 | `post=331 up=341 widths=1:672` |
+
+Mean first 1,184 positions was **7.32 s (HC on) vs 7.74 s (HC off)** and total prefill **62.88 vs 62.20 s** — within single-arm variance (`hc-0` vs `hc-3` differed by 2.46 s in the first 1,184 positions). `widths=1:672` confirms empirically that `ram_try_hc` only fires at batch width 1 (e.g., cropped layer 39 and 1-token splits), ruling out an HC dispatch regression on 1,024-token prefill.
 
 ### Verify the fused plugin
 
