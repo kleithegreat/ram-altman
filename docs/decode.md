@@ -2,6 +2,56 @@
 
 Use [`--decode`](serving.md#single-agent-decode) when most of the wait is generation. At nearly identical projected VRAM it raised warm throughput **17.6%** on the short prompts. With a 50K repository it saved about a second on a coding request but cost nearly eight seconds on the first prefill. For one import and a short coding session, prefer `--agent` alone.
 
+## SM86 decode fusion v2
+
+`nix run .#server-fused2 -- --decode` extends `backend-fused` ([`kernels/fused2.cuh`](../kernels/fused2.cuh), [`kernels/fused2-kernels.cuh`](../kernels/fused2-kernels.cuh), [`kernels/fused2.patch`](../kernels/fused2.patch)) with second-wave single-token SM86 fusions. On the RTX 3080 at dynamic-only placement (**0 + 4,400 MiB**), it raised pooled warm short decode over `backend-fused` from **98.76 → 104.23 committed tok/s (+5.53%)** across eight matched sessions (peak warm session `short-7` **105.04 tok/s**, cold first code `short-4` **107.97 tok/s**). On the 50K repository workload at **0 + 3,400 MiB**, it raised pooled coding decode **78.51 → 82.75 committed tok/s (+5.39%)** while cutting mean import prefill **58.33 → 57.36 s** and mean seven-request time **78.36 → 76.47 s**.
+
+- **HC pipeline:** `ram_norm_pack2` zeroes atomic publish counters inline; `ram_hc_down2` uses a 4-block pipelined Q8_0 dot with L2-coherent `__ldcg` publish (`0.504 → 0.459 ms/step`); `ram_hc_up_pre` fuses HC up Q8_0 + `DSV4_HC_PRE` gated + optional Q8_1 cache of `mixed[2048]` (`0.374 + 0.120 = 0.494 → 0.421 ms/step`, caching hit **30/30** GDN `wqkv_z` and missed 10 QSA `wq`).
+- **Router + shared expert:** `ram_router_topk` fuses the FP32 router projection with `topk_moe_cuda` (`0.202 + 0.143 = 0.345 → 0.309 ms/step`); `ram_shared` now matches **40/40** layers (up from 39/40 in `backend-fused`).
+- **Linear & sparse attention prologues/epilogues:** `ram_ba_gate_prep` (30/30 layers, `0.069 ms/step`), `ram_ssm_conv_silu_qk_norm` (27/30 layers, `0.043 ms/step`), QSA `kpool_mean_norm` (10/10) and `cont_sig_mul_q8` (10/10).
+- **Unmatched coverage (Wave 3 headroom):** Two matchers written in `kernels/fused2.cuh` (`conv_concat_store` **0/30**, `norm_gated_q8` **0/30**), 3 remaining `ssm_conv` layers, and the 10 QSA `wq` Q8_1 cache hits did not fire in live Qwen4 decode.
+
+### Dynamic-only v2 results (21 December 2026)
+
+NixOS, i5-11400, RTX 3080 10 GB, 16 GB RAM, server `b12977-1579b02` (Wave 2 host build). ISTA IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2`, lazy Q8_0 PLE `537fac73…`, embedded Jinja `32f281fe…`. One 65,536-position F16 slot, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. 32/32 routing, adaptive readahead, direct uploads, `RAM_ASYNC_MOE=0`. Serial fresh servers, manual dynamic-only budgets, no OS cache reset. A = `backend-fused` (`5c94251f…`), B = `backend-fused2` (`6afdf8df…`).
+
+**[512-row FP32 server logits](../results/fused2-dyn-logits.jsonl)** matched byte-for-byte at 0 + 4,400 MiB (SHA-256 `5d659a98e4fafd1a5fd9ffca8eb0843f72bb21f1e9f73946b605b3cb8a359318`). The standalone synthetic graph checker [`bench/fused2.cpp`](../bench/fused2.cpp) currently segfaults (exit 139) when run against baseline `backend-fused` due to a test-harness setup bug and needs a Wave 3 fix; correctness evidence currently rests on the 512-row full-vocabulary FP32 server logit match, 32/32 identical capped short token IDs, and matched 50K repository outputs and sandbox grades.
+
+**[64-step CUPTI trace](../results/fused2-dyn-trace.jsonl)** (0 + 4,400 MiB, B then A, separate from timing):
+
+| Per step (0 + 4,400 MiB) | Fused (`5c94251f…`) | Fused v2 (`6afdf8df…`) | Delta |
+|---|---:|---:|---:|
+| Kernel launches | 1,605 | **1,286** | −319 (−19.9%; −49.0% vs stock 2,519) |
+| Standalone `quantize_q8_1` | 83 (0.105 ms) | **41 (0.052 ms)** | −42 (−50.6%; −90.7% vs stock 441) |
+| Kernel union | 6.757 ms | **6.324 ms** | −0.433 ms (−6.4%; −27.6% vs stock 8.730 ms) |
+| H2D union (13.57 MB) | 0.664 ms | 0.670 ms | +0.006 ms |
+| GPU busy union | 7.515 ms | **7.089 ms** | −0.426 ms |
+| Pre-router waits | 5.878 ms | **5.477 ms** | −0.401 ms |
+| Window per step | 11.493 ms | **10.290 ms** | −1.203 ms |
+| Kernel ∩ H2D overlap | 0 ns | 0 ns | — |
+
+**[Eight short sessions](../results/fused2-dyn-short.jsonl)**, 0 + 4,400 MiB (projected 8,138 MiB), batch/ubatch 256, four 768-token prefixes per server, no prompt reuse. All 32 requests matched prompt and generated IDs by task; every process recorded 74,926,637,056 upload bytes (69.78 GiB).
+
+| Order | Warm tok/s A → B | Warm HTTP s/process | All four HTTP s/process | Warm reads MB | Warm faults | Max swap MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| ABBA | 97.01 → 103.59 | 24.88 → 23.38 | 33.51 → 31.45 | 585 → 395 | 2,274 → 627 | 442 → 354 |
+| BAAB | 100.57 → 104.87 | 24.04 → 23.13 | 32.33 → 31.09 | 268 → 227 | 612 → 325 | 339 → 263 |
+| Pooled | **98.76 → 104.23** | **24.46 → 23.25** | **32.92 → 31.27** | 426 → 311 | 1,443 → 476 | 442 → 354 |
+
+By task: SQL 98.58 → 104.10, prose 98.35 → 104.52, repeated code 99.37 → 104.07 tok/s. Mean warm prompt evaluation was 1.16 → 1.17 s/process.
+
+**[Four 50K repository sessions](../results/fused2-dyn-repo.jsonl)**, 0 + 3,400 MiB (projected 7,921 MiB), `--agent`, batch/ubatch 1,024, eight checkpoints, minimum spacing zero, BAAB. Within each seed, requests, cache/eval/generated counts, reasoning-plus-answer text, and upload bytes matched (49.35 GiB seed 43, 61.27 GiB seed 42). Sandbox grading after fence extraction passed **11/11** on seed 43 and **9/11** on seed 42 in both arms.
+
+| Seed and order | Coding tok/s A → B | Coding HTTP s | Import prefill s | Seven requests s | Coding reads MB | Max swap MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| 43 BA | 77.51 → 82.13 | 13.97 → 13.25 | 58.80 → 58.42 | 77.30 → 76.35 | 355 → 338 | 935 → 994 |
+| 42 AB | 79.29 → 83.22 | 17.84 → 17.02 | 57.87 → 56.30 | 79.42 → 76.58 | 309 → 307 | 792 → 447 |
+| Pooled / mean | **78.51 → 82.75** | **15.91 → 15.13** | **58.33 → 57.36** | **78.36 → 76.47** | 332 → 322 | 935 → 994 |
+
+Mean coding first output / first content was 678 / 2,085 → 684 / 1,997 ms; mean client p95 / p99 output gaps 23.8 / 28.9 → 22.8 / 27.7 ms; import reads averaged 3.99 → 3.34 GB.
+
+**Live API and realistic 39.6K multi-file check.** `server-fused2 --decode` with automatic placement (`static=0, cache=4,605 MiB`, projected 8,345 MiB) passed all six [live API checks](serving.md#live-checks). On [`bench/long_decode.py`](../bench/long_decode.py) (`--target-tokens 32768 --tokens 256`, [record](../results/long-decode-32k.jsonl)), a **39,630-token** multi-file repository prompt with three depth-spaced needles (`MARIGOLD-5506`, `VERDIGRIS-5012`, `FJORD-4657`) prefilled in **79.51 s** and decoded **256 tokens at 82.94 committed tok/s** (`p95=16.5 ms`, `p99=22.3 ms`, 2.69 GB reads, 27,849 major faults, 579 MiB swap). All **3/3 needles** appeared inside reasoning (`reasoning_found=[true,true,true]`, 851 reasoning chars), but the 256-token cap stopped (`finish="length"`) before visible content (`content_chars=0`); use `--tokens 1024+` when grading end-to-end recall at high effort.
+
 ## SM86 decode fusion
 
 `nix run .#server-fused -- --decode` opts into another round of single-token fusion over `backend-routed`. On the RTX 3080 at dynamic-only placement (**0 + 4,200 MiB**), it raised pooled warm short decode **89.99 → 92.93 committed tok/s (+3.27%)** across eight matched sessions despite heavier warm paging (1,287 → 1,503 MB reads, 10,258 → 12,546 major faults). Peak warm session (`short-7`) averaged **96.43 tok/s** (repeated code **97.43**, prose **96.05**, SQL **95.82**). The [matcher](../kernels/fused.cuh) runs only on SM86 without concurrent streams. It checks device buffers, layout, graph edges, output uses, overlap, projection dispatch and both source scales. Unmatched graphs continue through routed and upstream dispatch.
@@ -38,6 +88,8 @@ NixOS, i5-11400, RTX 3080 10 GB, 16 GB RAM, server `b12977-1579b02` (with Wave 1
 
 By task: SQL 89.66 → 89.85, prose 89.66 → 93.08, repeated code 90.65 → 96.06 tok/s. Mean warm prompt evaluation was 1.79 → 2.14 s/process. Compared with the earlier 4,400 MiB HC run (95–405 MB reads, 440 faults), this wave ran under heavier page-cache turnover and swap; fused still won every block.
 
+A cleaner follow-up **[0 + 4,400 MiB ABBA comparison](../results/hc-vs-fused-4400.jsonl)** (`A = backend-hc` `09695b3f…`, `B = backend-fused` `5c94251f…`, identical 69.78 GiB uploads and matched IDs) raised pooled warm short decode **90.53 → 98.41 committed tok/s (+8.70%)**, cutting warm HTTP **27.15 → 24.80 s**, all-four HTTP **38.91 → 34.51 s**, warm reads **1,022 → 769 MB**, and major faults **14,796 → 9,016** (max swap 734 → 712 MiB). Session `short-1` (`backend-fused`) averaged **99.84 tok/s** and crossed 100 tok/s on individual SQL (**100.45**) and prose (**100.19**) requests.
+
 **[Four 50K repository sessions](../results/fused-dyn-repo.jsonl)**, 0 + 3,400 MiB (projected 7,921 MiB), `--agent`, batch/ubatch 1,024, eight checkpoints, minimum spacing zero, BAAB. All 28 turns stopped naturally; within each seed, requests, cache/eval/generated counts and reasoning-plus-answer text matched. Sandbox grading after fence extraction passed **11/11** on seed 43 and **9/11** on seed 42 in both arms.
 
 | Seed and order | Coding tok/s A → B | Coding HTTP s | Import prefill s | Seven requests s | Coding reads MB | Max swap MiB |
@@ -63,6 +115,19 @@ An opt-in host-only path ([`src/staging.cpp`](../src/staging.cpp), [`src/moe.pat
 | `fused` 0 + 4,000 | 1,605 → 1,919 | 6.739 → 7.170 | 0.866 → 0.934 | 0 → **618 µs** (~10 µs/step) | 7.700 → 8.190 | 11.450 → 12.054 |
 
 **[Four uninstrumented ABBA sessions](../results/async-short.jsonl)** on `backend-routed` at 6 + 2,048 MiB (768 tokens, identical IDs and 142,452,965,376 upload bytes across all four) pooled **78.31 (`async=0`) vs 76.87 (`async=1`) tok/s** (warm HTTP 31.39 vs 31.76 s, warm reads 1,539 vs 1,413 MB). Keep `RAM_ASYNC_MOE=1` experimental. To turn 10 µs/step into real overlap, launch the independent `prefix` **before** host staging `memcpy` and keep the fused shared+routed path intact.
+
+**Wave 2 prefix-before-copy & direct mode (`04fa299`, merged `2bd1f33`).** Host uploads are now deferred until after `prefix` submission, the pinned ring grew to 4 × 4 MiB (16 MiB), and `RAM_ASYNC_DIRECT=1` adds direct pageable async H2D on the copy stream with bank-alias rejection. All **512/512 FP32 logits** matched byte-for-byte across `base`, `pinned16`, and `direct` (`routed` `5507d9ef…`, 6 + 2,048 MiB). **[CUPTI traces](../results/async2-trace.jsonl)** (64-step window, per step):
+
+| Trace (`routed` `5507d9ef…`) | Mode | H2D ms | Kernel ∩ H2D | GPU busy ms | Pre-router wait ms | Window ms |
+|---|---|---:|---:|---:|---:|---:|
+| 10 + 800 | `base` | 4.545 | 0 ns | 11.883 | 4.660 | 17.667 |
+| 10 + 800 | `pinned16` | 5.203 | 523 µs (8.2 µs/step) | 12.547 | 4.222 | 17.630 |
+| 10 + 800 | `direct` | **4.507** | **1,020 µs (15.9 µs/step)** | **11.840** | 4.226 | **16.920** |
+| 6 + 2,048 | `base` | 1.773 | 0 ns | 9.114 | 5.326 | 12.977 |
+| 6 + 2,048 | `pinned16` | 1.991 | 325 µs (5.1 µs/step) | 9.302 | 4.774 | 13.009 |
+| 6 + 2,048 | `direct` | **1.717** | 318 µs (5.0 µs/step) | **9.028** | 4.781 | 13.761 |
+
+`RAM_ASYNC_DIRECT=1` eliminated the +0.66 ms pinned H2D penalty at 10 + 800 and doubled overlap to 15.9 µs/step. In **[four uninstrumented ABBA sessions](../results/async2-short-10.jsonl)** on `backend-routed` at 10 + 800 MiB (768 tokens, matched IDs and 263.55 GiB uploads), `async=0` pooled **65.21 tok/s** (warm HTTP 36.48 s, warm reads 256 MB, major faults 619, max swap 0 MiB) vs `async=1 direct=1` **65.37 tok/s** (+0.25%, warm HTTP 36.54 s, warm reads 413 MB, major faults 3,430, max swap 731 MiB; repeated code 66.26 → 67.78 tok/s). Keep `RAM_ASYNC_MOE=1` opt-in/experimental.
 
 ### Same-plugin HC import diagnostic
 

@@ -4,40 +4,34 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 
 ## Resume here
 
-**21 December 2026 · Wave 1 decode fusion landed; push past 100 tok/s.** `server-fused --decode` (`e10dabc`–`f9c201c`) fuses HC down, routed SwiGLU→Q8_1/down/reduction, and shared-expert + input Q8_1 sharing on top of `server-routed`. At dynamic-only **0 + 4,200 MiB**, it cut launches **2,079 → 1,605/step (−22.8%)**, standalone `quantize_q8_1` **321 → 83/step (−74.1%)**, and kernel union **7.280 → 6.785 ms/step (−0.495 ms)**, raising pooled warm short decode **89.99 → 92.93 committed tok/s (+3.27%)** (peak session **96.43**, repeated code **97.43**) despite 1.5 GB warm reads and 12.5k major faults. Same-plugin [`hc_import_diag.py`](decode.md#same-plugin-hc-import-diagnostic) ruled out an HC prefill regression (**7.32 s on vs 7.74 s off** at pos 1,184; `widths=1:672`). Host-only [`RAM_ASYNC_MOE=1`](decode.md#async-moe-upload-experiment-ram_async_moe1) achieved the first positive **`kernel_h2d_ns > 0`** (~8–10 µs/step) with byte-identical logits, but stays experimental (78.31 → 76.87 tok/s on `routed` 6+2,048).
+**21 December 2026 · Wave 2 decode fusion v2 crossed 104 tok/s plain; Wave 3 targets unmatched fusions and 200K sparse-KV bugs.** `server-fused2 --decode` (`4c8df4f`, merged `a54ff63`) adds pipelined HC down, fused HC up + `DSV4_HC_PRE` (+ Q8_1 cache), fused router + top-k, 40/40 shared-expert matching, and GDN/QSA prologue/epilogue fusions on top of `server-fused`. At dynamic-only **0 + 4,400 MiB**, it cut launches **1,605 → 1,286/step (−49.0% vs stock 2,519)**, standalone `quantize_q8_1` **83 → 41/step (−90.7% vs stock 441)**, and kernel union **6.757 → 6.324 ms/step (−27.6% vs stock 8.730 ms)**, raising pooled warm short decode **98.76 → 104.23 committed tok/s (+5.53%)** (peak session **105.04**, cold first code **107.97**). A cleaner Step 0 `hc → fused` run at 0 + 4,400 MiB measured **90.53 → 98.41 tok/s (+8.70%)**. Wave 2 also added [`bench/long_decode.py`](../bench/long_decode.py) and [`bench/wave_summary.py`](../bench/wave_summary.py) (`9d9ddf2`) and upgraded [`RAM_ASYNC_MOE=1`](decode.md#async-moe-upload-experiment-ram_async_moe1) (`04fa299`, merged `2bd1f33`) with prefix-before-copy staging and `RAM_ASYNC_DIRECT=1` (eliminating the pinned H2D penalty; 15.9 µs/step overlap and 65.21 → 65.37 tok/s at 10 + 800, kept experimental).
 
-**Baseline.** One IQ3_XXS slot, Q8_0 PLE, embedded Jinja, 65,536 F16 positions, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. At 0 + 4,200 MiB, `backend-routed` → `backend-fused` matched all **512 FP32 logit rows byte-for-byte** (`5d659a98…`) and all 32 capped short IDs. On 50K repo (0 + 3,400 MiB), seed 42 clean reads improved **71.96 → 76.45 tok/s (+6.2%)**; seed 43 `repo-0` hit a 1.27 GB read / 1.25 GiB swap spike (65.74 vs 76.82). Sandbox grading matched prior runs (11/11 seed 43, 9/11 seed 42). Automatic `server-fused --decode` selected `static=0, cache=4,605 MiB` and passed all 6 live API checks + 8,749-token recall.
+**Baseline.** One IQ3_XXS slot (`97be0ad8…`), lazy Q8_0 PLE (`537fac73…`), embedded Jinja (`32f281fe…`), 65,536 F16 positions, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. At 0 + 4,400 MiB, `backend-fused` (`5c94251f…`) → `backend-fused2` (`6afdf8df…`) matched all **512 FP32 server logit rows byte-for-byte** (`5d659a98…`) and all 32 capped short IDs. On 50K repo (0 + 3,400 MiB), pooled coding decode improved **78.51 → 82.75 committed tok/s (+5.39%)**, import **58.33 → 57.36 s**, and 7-req total **78.36 → 76.47 s**; sandbox grading matched identically (**11/11** seed 43, **9/11** seed 42). Automatic `server-fused2 --decode` selected `static=0, cache=4,605 MiB` (projected 8,345 MiB), passed all 6 live API checks, and ran a **39,630-token** multi-file prompt at **82.94 committed tok/s** (`p95=16.5 ms`, 3/3 needles found in reasoning before the 256-token cap).
 
 From the repo root on the measurement host, with the GPU idle:
 
 ```sh
 git status -sb
 mkdir -p build
+nix build .#server-fused2 --builders '' -o build/server-fused2
 nix build .#server-fused --builders '' -o build/server-fused
-nix build .#server-routed --builders '' -o build/server-routed
-build/server-fused/bin/ram-server --plan --decode
+build/server-fused2/bin/ram-server --plan --decode
 ```
 
 Check for `decode placement` and `static=0` in the plan and actual logs. If the planner reports [memory fallback](serving.md#single-agent-decode), check `grep MemAvailable /proc/meminfo` (minimum 12,800 MiB), cgroup limits and free VRAM. Benchmark scripts start their own servers; stop any manually launched server first.
 
-### Next experiment (Wave 2 toward 105–120+ tok/s)
+### Next experiment (Wave 3: 108–112+ tok/s plain & 40+ tok/s at 200K)
 
-With **83 standalone `quantize_q8_1` calls** and **~1,605 launches/step** remaining, our Wave 1 decode graph audit ranked these high-ROI single-token targets on top of `backend-fused`:
+1. **Finish unmatched Wave 2 decode matchers + fix `bench/fused2.cpp` harness (estimate ~108–112+ tok/s plain):** Diagnose why `conv_concat_store` (0/30, 141 µs/step remaining in `concat_cont` + `cpy_scalar`), `norm_gated_q8` (0/30, ~120 µs/step in `rms_norm_f32<32>` + `unary_gated_op_kernel` + `quantize_q8_1 [16,1,1]`), `ssm_conv_silu_qk_norm` (3/30 missed), and `hc_up_pre` Q8_1 caching on the 10 QSA `wq` projections did not fire in live Qwen4 decode. Fix the [`bench/fused2.cpp`](../bench/fused2.cpp) segfault (exit 139) against baseline `backend-fused` so standalone synthetic parity passes alongside the 512-row server logit check.
+2. **Fix the two 200K long-context bugs in pinned llama.cpp (toward 40+ tok/s at 200K):**
+   - `ggml/src/ggml-cuda/fattn.cu:792-818`: quantized KV (`Q8_0`/`Q4_0`) lacks sparse gather on SM86 and scans all 200,000 rows densely (**2,176 MB/tok = 3.14 ms floor vs 22.3 MB/tok = 0.032 ms** for sparse top-2,051 — **97.5× extra traffic**).
+   - `src/models/qwen4exp.cpp:869-882` + `src/llama-memory-hybrid-idx.cpp:608-610`: `gather_pooled` materializes 50K pooled keys as F32 (**583.5 MB/tok**) even though `lightning-indexer.cu:743-755` natively supports `Q8_0`/`Q4_0` (**68.1 MB/tok** — **8.6× extra traffic**).
+   - Pair with incremental KV lending / compute-scratch trim (`689 → 255 MiB`, freeing ~434 MiB for experts) and verify with `bench/long_decode.py --tokens 1024+` on real multi-file histories.
+3. **Adaptive speculation on top of `server-fused2` (toward 130–160+ tok/s on code):** Revisit updated Dec-7 ISTA MTP or upstream `858a5fe` DFlash2 with adaptive depth and equal-VRAM comparison once Wave 3 plain decode lands.
 
-1. **Re-benchmark `server-fused --decode` vs `server-hc` / `server-routed` at low page faults** (e.g. 0 + 4,400 MiB when OS cache is warm and `MemAvailable` > 13 GiB) to confirm crossing **100 committed tok/s** cleanly.
-2. **Next small-kernel fusions (~500+ µs/step ceiling, preserve byte-exact FP32):**
-   - `dsv4_hc_pre_f32` + `quantize_q8_1 [8,1,1]` (80 blocks, ~105 µs/step; retain FP32 output for `mul_mat_vec_f` readers).
-   - Linear-attn `concat_cont` + `cpy_scalar` tail store (30 layers, ~122 µs/step) and `beta_sigmoid` + `alpha_biased` + softplus/GDN prologue (~100–120 µs/step).
-   - `q_conv` / `k_conv` L2 norm → `ssm_conv+silu` or GDN prologue (60 calls, ~79 µs/step).
-   - `build_norm_gated` (`ssm_norm` + `sigmoid*mul` + `[16,1,1]` Q8_1, 30 layers, ~86 µs/step).
-   - `ffn_gate_inp` (`[256,1,1]`) + `ffn_gate_inp_shexp` (`[1,1,1]`) + `sigmoid` when `RAM_ASYNC_MOE=0` (~115 µs/step).
-   - Dynamic `slot_map` lookup (`k_get_rows_float`, 40 calls at `0+4,400`, ~86 µs/step) folded into `ram_route_pack` prologue while keeping the scheduler copy callback attached.
-3. **True async H2D overlap (Wave 2 of `RAM_ASYNC_MOE`):** Launch the independent `prefix` (`lookup` + shared/early work) **before** the host staging `memcpy` into pinned chunks, avoid breaking `fused`'s combined shared+routed matcher (overlap against cache hits or next layer's independent work instead), and compare direct vs pinned copy bandwidth on tight budgets (`6+2,048`, `10+800`).
-4. **Adaptive speculation / incremental KV lending:** Once plain decode passes 100 tok/s, revisit updated Dec-7 ISTA MTP or upstream `858a5fe` DFlash2 with adaptive depth, and incremental KV lending for 200K+ decode (currently 14.7 tok/s vs 40+ goal).
+**Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging, readahead and async MoE](../src/staging.cpp) → [SM86 fusion v2 kernels](../kernels/fused2-kernels.cuh). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`.
 
-**Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging, readahead and async MoE](../src/staging.cpp) → [SM86 fusion kernels](../kernels/fused-kernels.cuh). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`.
-
-**Last checks:** `nix flake check`, 37 Python tests, C++ mock async DMA tests, `bench/fused.cpp` byte parity (1,310,888 FP32 values), 512-row server logit parity on `fused` and `RAM_ASYNC_MOE=1`, 6 live API checks + 8,749-token recall on `server-fused --decode` (`static=0, cache=4,605 MiB`), and Bubblewrap sandbox grading (11/11 seed 43, 9/11 seed 42). Flake checks alone do not run CUDA.
+**Last checks:** `nix flake check`, 46 Python tests, C++ mock async DMA tests, 512-row server logit parity on `fused2` and `RAM_ASYNC_MOE=1` (`pinned16`/`direct`), 6 live API checks + 39.6K multi-file decode on `server-fused2 --decode` (`static=0, cache=4,605 MiB`), and Bubblewrap sandbox grading (11/11 seed 43, 9/11 seed 42). Pending: fix `bench/fused2.cpp` synthetic harness segfault on baseline `backend-fused`. Flake checks alone do not run CUDA.
 
 ## Optimization order
 
