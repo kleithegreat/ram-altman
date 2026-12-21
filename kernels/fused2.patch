@@ -1,0 +1,10 @@
+--- fusion.cu
++++ fusion.cu
+@@ -1958,5 +1958,7 @@
+ #include "fused.cuh"
++#include "fused2.cuh"
+ // try and fuse nodes and return the number of nodes to skip
+ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+     if (cuda_ctx->stream_context().concurrent_events.empty()) {
++        if (int n = ram_try_fused2(*cuda_ctx, cgraph, i)) return n;
+         if (int n = ram_try_fused(*cuda_ctx, cgraph, i)) return n;
