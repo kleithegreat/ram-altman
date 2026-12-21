@@ -182,12 +182,19 @@
         backend-routed = mkBackend (tunedBackend "routed");
         backend-fused = mkBackend (tunedBackend "fused");
         backend-fused2 = mkBackend (tunedBackend "fused2");
+        backend-sparse = mkBackend ((tunedBackend "fused2").overrideAttrs (old: {
+          name = "ggml-cuda-sm86-sparse-${llama.version}";
+          postPatch = old.postPatch + ''
+            patch -F0 -p0 -d ggml-src/src/ggml-cuda < ${./kernels/sparse-vec.patch}
+          '';
+        }));
         server = mkServer backend;
         server-iq3 = mkServer backend-iq3;
         server-hc = mkServer backend-hc;
         server-routed = mkServer backend-routed;
         server-fused = mkServer backend-fused;
         server-fused2 = mkServer backend-fused2;
+        server-sparse = mkServer backend-sparse;
         default = runner;
         profile = mkRunner true;
       };

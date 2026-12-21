@@ -1,0 +1,51 @@
+--- fattn-common.cuh
++++ fattn-common.cuh
+@@ -1313,1 +1313,1 @@
+-    const int warp_size = WARP_SIZE, const bool async_kv_preload = false
++    const int warp_size = WARP_SIZE, const bool async_kv_preload = false, fattn_kernel_t grid_reference = nullptr
+@@ -1506,1 +1506,2 @@
+-    CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&max_blocks_per_sm, fattn_kernel, block_dim.x * block_dim.y * block_dim.z, nbytes_shared));
++    // Preserve split-K reduction groups even if the sparse variant has a different register count.
++    CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&max_blocks_per_sm, grid_reference ? grid_reference : fattn_kernel, block_dim.x * block_dim.y * block_dim.z, nbytes_shared));
+--- fattn-vec.cuh
++++ fattn-vec.cuh
+@@ -19,1 +19,1 @@
+-template<int D, int ncols, ggml_type type_K, ggml_type type_V, bool use_logit_softcap, bool bias_indexed, bool use_kv_rows> // D == head size
++template<int D, int ncols, ggml_type type_K, ggml_type type_V, bool use_logit_softcap, bool bias_indexed, bool use_kv_rows, bool sparse_vec = false>
+@@ -286,1 +286,10 @@
+-        float KQ_reg[ncols]; // KQ in registers.
++        float KQ_reg[ncols]; // KQ in registers.
++        unsigned live = 0;
++        if constexpr (sparse_vec) {
++            static_assert(ncols == 1 && nthreads_KQ == 32 && nthreads_V == 32 && WARP_SIZE == 32);
++            live = __ballot_sync(0xffffffff, __half_as_ushort(maskh[tid]) != 0xfc00);
++            if (!live) {
++                continue;
++            }
++            KQ_reg[0] = -INFINITY;
++        }
+@@ -295,1 +304,2 @@
+-        for (int i_KQ_0 = 0; i_KQ_0 < nthreads_KQ; ++i_KQ_0) {
++        for (int i_KQ_0 = 0; i_KQ_0 < nthreads_KQ; ++i_KQ_0) {
++            if (sparse_vec && !(live & (1u << i_KQ_0))) continue;
+@@ -359,1 +369,3 @@
+-        for (int k0 = 0; k0 < WARP_SIZE; k0 += V_cols_per_iter) {
++        for (int k0 = 0; k0 < WARP_SIZE; k0 += V_cols_per_iter) {
++            // Keep the first multiply-add with the running rescale, even for a zero weight.
++            if (sparse_vec && k0 != 0 && !(live & (1u << k0))) continue;
+@@ -591,1 +603,14 @@
+-    launch_fattn<D, cols_per_block, 1, char, char>(ctx, dst, fattn_kernel, nwarps, nbytes_shared, D, need_f16_K, need_f16_V, false, false);
++    const auto grid_reference = fattn_kernel;
++    if constexpr (D == 256 && cols_per_block == 1 && !use_logit_softcap && type_K == type_V &&
++                  (type_K == GGML_TYPE_Q8_0 || type_K == GGML_TYPE_Q4_0)) {
++        const ggml_tensor * mask = dst->src[3];
++        const int32_t bound = ggml_get_op_params_i32(dst, 4);
++        if (cc == GGML_CUDA_CC_AMPERE_GA10X && dst->src[0]->ne[3] == 1 && !dst->src[5] &&
++            mask && mask->type == GGML_TYPE_F16 && ggml_is_contiguous(mask) && mask->ne[2] == 1 && mask->ne[3] == 1 &&
++            mask->ne[0] == dst->src[1]->ne[1] && bound > 0 && mask->ne[0] >= std::max<int64_t>(4096, 2LL*bound) &&
++            !ggml_flash_attn_ext_bias_is_indexed(dst) && ggml_get_op_params_f32(dst, 1) == 0.0f) {
++            fattn_kernel = flash_attn_ext_vec<D, 1, type_K, type_V, false, false, false, true>;
++        }
++    }
++    launch_fattn<D, cols_per_block, 1, char, char>(ctx, dst, fattn_kernel, nwarps, nbytes_shared, D,
++        need_f16_K, need_f16_V, false, false, WARP_SIZE, false, grid_reference);
