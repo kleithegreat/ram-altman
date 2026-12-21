@@ -200,6 +200,17 @@ def build_prompt(
     boundaries = [0]
     for block in body_blocks:
         boundaries.append(boundaries[-1] + len(block))
+    # Older reports in a repository snapshot can already quote this seed's codes.
+    existing = "".join(body_blocks).upper()
+    for needle in needles:
+        word, number = needle["code"].split("-")
+        for offset in range(9000):
+            code = f"{word}-{1000 + (int(number) - 1000 + offset) % 9000}"
+            if code not in existing:
+                needle["code"] = code
+                break
+        else:
+            raise ValueError(f"no unused verification code for {word}")
     total_body = boundaries[-1]
     insert_at: dict[int, list[dict]] = {}
     prev_idx = 0
@@ -255,7 +266,7 @@ def check_recall(content: str, needles: list[dict], reasoning: str = "") -> dict
     all_found = all(found)
     in_order = all_found and positions == sorted(positions)
     return {
-        "passed": all_found,
+        "passed": in_order,
         "all_found": all_found,
         "in_order": in_order,
         "count": sum(found),
@@ -314,6 +325,10 @@ def _validate_server_log(log: str, check) -> dict:
         info.update(ctx=int(ctx), k=k, v=v, static=int(layers) if layers.isdigit() else layers, plan_free_mib=int(free))
     if budget := BUDGET_RE.search(log):
         info.update(cache_mib=int(budget[1]), projected_mib=int(budget[2]))
+    if batch := re.search(r"ram: batch=(\d+) ubatch=(\d+)", log):
+        info.update(batch=int(batch[1]), ubatch=int(batch[2]))
+    if "probe: " in log:
+        info["instrumented"] = True
     return info
 
 
@@ -346,12 +361,20 @@ def build_summary(session_name: str, meta: dict, raw: dict, log_text: str | None
         check(val is None or val >= 0, f"{pct} gap")
 
     recall = check_recall(content, meta["needles"], reasoning=reasoning)
+    source = prompt.upper()
+    recall["unique_in_prompt"] = all(source.count(code) == 1 for code in recall["expected"])
+    recall["passed"] = recall["passed"] and recall["unique_in_prompt"]
+    props = meta.get("props", {})
+    params = props.get("default_generation_settings", {}).get("params", {})
     summary = {
         "schema": "long_decode",
         "session": session_name,
         "seed": meta["seed"],
         "model": req.get("model"),
         "target_tokens": meta["target_tokens"],
+        "chars_per_token": meta.get("chars_per_token"),
+        "build": props.get("build_info"),
+        "settings": {k: req.get(k) for k in ("reasoning_effort", "temperature", "top_k", "top_p", "min_p")},
         "max_tokens": req.get("max_tokens"),
         "prompt_sha256": prompt_sha,
         "request_sha256": digest(req_body),
@@ -373,6 +396,12 @@ def build_summary(session_name: str, meta: dict, raw: dict, log_text: str | None
         "recall": recall,
         "free_mib": raw.get("free_mib"),
     }
+    summary["settings"]["speculative"] = params.get("speculative.types")
+    if template := props.get("chat_template"):
+        summary["template_sha256"] = digest(template.encode())
+    revision = Path(props.get("model_path") or "").parent.name
+    if re.fullmatch(r"[0-9a-f]{40}", revision):
+        summary["revision"] = revision
     if "before" in raw and "after" in raw and raw["before"] is not None and raw["after"] is not None:
         io_delta = _validate_delta(raw["before"], raw["after"])
         after = raw["after"]

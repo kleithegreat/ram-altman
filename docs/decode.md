@@ -86,6 +86,25 @@ RAM_FUSED2_TRACE=1 build/sparse-check build/backend-sparse/lib/ggml-cuda.so >bui
 cmp build/dense.bin build/sparse.bin
 ```
 
+### Long-context A/B protocol
+
+Freeze one snapshot outside the working tree. [The driver](../bench/long_decode.py) targets characters, so calibrate using `/apply-template` and `/tokenize` as in [`render`](../tools/prime_slots.py). For snapshot `00209ff`, seed 43 and the embedded template, 3.155368652422251 characters/token rendered 200,339 tokens. Check `prompt_n` in the server record. Each of the three codes occurs once, near 10%, 50% and 85% of the prompt by character. Seed 42's original codes also appear in a prior report in the snapshot. The driver now changes colliding suffixes deterministically and only passes recall for unique codes reproduced in order in **visible** text.
+
+```sh
+snapshot=$(mktemp -d)
+git archive 00209ff | tar -xf - -C "$snapshot"
+for arm in w3-backend backend-sparse; do
+    GGML_BACKEND_PATH="$PWD/build/$arm/lib/ggml-cuda.so" \
+    python3 -B bench/long_decode.py --out "build/long-pair/$arm" --repo-dir "$snapshot" \
+        --seed 43 --target-tokens 200000 --chars-per-token 3.155368652422251 \
+        --tokens 1536 --timeout 7200 -- --long -c 212992 --n-cpu-moe 40 \
+        --moe-cache-mib 2048 -b 512 -ub 512 || exit
+done
+python3 -B bench/long_decode.py --audit build/long-pair
+```
+
+For a separate diagnostic use `--seed 42 --target-tokens 9100 --chars-per-token 3.8 --tokens 128`, `-c 16384 --moe-cache-mib 3900` and the same batch sizes. Set `LD_PRELOAD="$PWD/build/http-trace/lib/trace.so" RAM_CUPTI_EARLY=1 RAM_PROBE_LOGITS="$PWD/build/<fresh-run>/logits.bin"` with `--out build/<fresh-run>` per arm. Compare the binaries and inspect `probe: cupti` in `server.log` for steps 65–128. Keep this instrumentation out of throughput runs.
+
 ## SM86 decode fusion v2
 
 `nix run .#server-fused2 -- --decode` extends `backend-fused` ([`kernels/fused2.cuh`](../kernels/fused2.cuh), [`kernels/fused2-kernels.cuh`](../kernels/fused2-kernels.cuh), [`kernels/fused2.patch`](../kernels/fused2.patch)) with second-wave single-token SM86 fusions. On the RTX 3080 at dynamic-only placement (**0 + 4,400 MiB**), it raised pooled warm short decode over `backend-fused` from **98.76 → 104.23 committed tok/s (+5.53%)** across eight matched sessions (peak warm session `short-7` **105.04 tok/s**, cold first code `short-4` **107.97 tok/s**). On the 50K repository workload at **0 + 3,400 MiB**, it raised pooled coding decode **78.51 → 82.75 committed tok/s (+5.39%)** while cutting mean import prefill **58.33 → 57.36 s** and mean seven-request time **78.36 → 76.47 s**.

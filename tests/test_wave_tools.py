@@ -46,6 +46,15 @@ class LongDecodeTests(unittest.TestCase):
         for n in needles:
             self.assertIn(n["code"], built["prompt"])
 
+    def test_snapshot_with_published_recall_codes(self):
+        published = [n["code"] for n in long_decode.make_needles()]
+        files = [("prior.md", " ".join(published).lower())] + _sample_files()
+        built = long_decode.build_prompt(files, target_tokens=4096)
+        self.assertIn(files[0][1], built["prompt"])
+        for note in built["needles"]:
+            self.assertNotIn(note["code"], published)
+            self.assertEqual(built["prompt"].upper().count(note["code"]), 1)
+
     def test_load_repo_files_filters_binary_and_results(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -69,6 +78,7 @@ class LongDecodeTests(unittest.TestCase):
         reordered = long_decode.check_recall(f"{c2} then {c0} then {c1}", needles)
         self.assertTrue(reordered["all_found"])
         self.assertFalse(reordered["in_order"])
+        self.assertFalse(reordered["passed"])
 
         partial = long_decode.check_recall(f"{c0} {c1} X{c2}", needles, reasoning=c2)
         self.assertFalse(partial["passed"])
