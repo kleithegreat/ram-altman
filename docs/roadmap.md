@@ -4,9 +4,9 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 
 ## Resume here
 
-**20 December 2026 · Optimize single-agent decode on the native server.** `055e665` added [fused hyper-connections](decode.md#sm86-hyper-connections) on top of the [SM86 IQ3_S kernel](decode.md#sm86-expert-rows). Try `nix run .#server-hc -- --decode`. The next milestone is 100 committed tok/s on warm short prompts while retaining long reasoning and correct tool use. The [multi-agent and long-context work](#other-workstreams) can resume separately.
+**21 December 2026 · Optimize single-agent decode on the native server.** `5a6b743` added [routed expert fusion](decode.md#sm86-routed-experts) on top of [fused hyper-connections](decode.md#sm86-hyper-connections). Try `nix run .#server-routed -- --decode`. The next milestone is 100 committed tok/s on warm short prompts while retaining long reasoning and correct tool use. The [multi-agent and long-context work](#other-workstreams) can resume separately.
 
-**Baseline.** One IQ3_XXS slot, Q8_0 PLE, embedded Jinja, 65,536 F16 positions, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. Versus `backend-iq3` at 4,400 MiB dynamic only, HC raised warm decode **90.49 → 93.75 tok/s** with matched IDs across 32 capped requests. At 3,600 MiB, 50K coding improved **75.36 → 77.28 tok/s** with matched reasoning and answers. Including import, mean session time rose **77.61 → 79.85 s**. The separate [placement change](decode.md#short-prompts) to `--decode` can slow large prefills and change answers.
+**Baseline.** One IQ3_XXS slot, Q8_0 PLE, embedded Jinja, 65,536 F16 positions, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. With six fixed layers, routed improved warm decode over HC **79.74 → 82.57 tok/s** at 2,304 MiB and 50K coding **63.98 → 66.18 tok/s** at 1,400 MiB. Mean seven-request time fell **80.69 → 78.94 s** in two pairs. The short IDs matched the earlier 4,400 MiB dynamic-only run, where HC reached **93.75 tok/s**. At ten fixed layers + 800 MiB, the plugins matched each other but produced different short answers from the larger-cache runs. Compare plugins at identical placement.
 
 From the repo root on the measurement host, with the GPU idle:
 
@@ -14,24 +14,24 @@ From the repo root on the measurement host, with the GPU idle:
 git status -sb
 mkdir -p build
 nix build .#server --builders '' -o build/server
-nix build .#server-hc --builders '' -o build/server-hc
+nix build .#server-routed --builders '' -o build/server-routed
 build/server/bin/ram-server --plan
-build/server-hc/bin/ram-server --plan --decode
+build/server-routed/bin/ram-server --plan --decode
 ```
 
-Check for `decode placement` and `static=0`. A [memory fallback](serving.md#single-agent-decode) can make both commands select the same plan. Check the actual server logs too. If the planner reports `decode fallback`, skip the timing comparison: check `grep MemAvailable /proc/meminfo` (minimum 12,800 MiB), cgroup limits and free VRAM, then re-plan when resources are available. The [offline audit](decode.md#local-evidence) needs no GPU. Benchmark scripts start their own servers; stop any manually launched server first.
+Check for `decode placement` and `static=0` in the plan and actual logs. If the planner reports [memory fallback](serving.md#single-agent-decode), check `grep MemAvailable /proc/meminfo` (minimum 12,800 MiB), cgroup limits and free VRAM. Defer the dynamic-only comparison or [pin a mixed placement](decode.md#reproduce-the-routed-comparison). The [offline audit](decode.md#local-evidence) needs no GPU. Benchmark scripts start their own servers; stop any manually launched server first.
 
 ### Next experiment
 
 The [433-position chat divergence](decode.md#tool-prompt-probe) reproduced. Across the two pinned placements, 32/32 first-sample logits differed at widths 6–31; 16/8 still differed at 6–15. **5/32 matched at all 32 widths**, but changes some logits relative to 32/32. [Early offload](decode.md#early-offload-control) saved 47–70 ms on warm synthetic chats with middle widths 13–31, excluding the first request. No sustained gain: 84.62 → 83.77 warm tok/s and 72.15 → 72.33 at 50K with dynamic-only placement. Keep it experimental. A raw `/completion` replay misses the chat checkpoint.
 
-1. **Isolate the import slowdown** before promoting HC for repositories. Compare the same plugin with HC dispatch enabled and disabled at runtime. Log fusion counts by batch width, time splits on a fixed 49,957-token prefix and align them with reads, faults and cache pressure. Preserve checkpoints and routing. The single-token paths should not run on full batches.
-2. **Reuse routed gate/up activations.** [Launch dimensions](decode.md#where-the-time-went) put the output head near read bandwidth. HC removed 320 launches/step; 361 standalone Q8_1 quantizations remain. In the dynamic-cache graph a weight `VIEW` separates gate and up `MUL_MAT_ID` nodes that read the same activation and slots. Test a guarded single-token fusion across that view, respecting weight strides, use counts, buffer lifetimes, stream order and the existing dot and SwiGLU rounding. Avoid caching by data address alone.
-3. **Validate a candidate** against `.#backend-hc` with the [paired driver](decode.md#reproduce-the-hc-comparison): full logits, reversed-order matched IDs, natural-stop 50K coding and the sandbox checker. Compare complete wall time, prefill, committed rate, p95/p99 output gaps, reads, faults, swap and uploads. For placement changes also [test the numerical boundary](decode.md#prefill-width-sweep) at smaller budgets. Publish compact results and update this section.
+1. **Retest `backend-routed` vs `backend-hc` with dynamic-only placement** once headroom allows. Use the [paired driver](decode.md#reproduce-the-routed-comparison) without `--static` or `--cache-mib` (4,400 MiB short, 3,600 MiB repository). Match full logits and capped IDs, reconstruct 50K prompts and sandbox-grade natural stops. Measure complete wall time, prefill, committed rate, p95/p99 gaps, reads, faults, swap and uploads.
+2. **Isolate the HC import slowdown** before promoting it for repositories. [Saved progress logs](decode.md#paired-http-results) put 80% of the mean gap in the first 2,208 of 49,957 positions. Compare the same plugin with HC dispatch enabled and disabled at runtime. Log fusion counts by batch width and align early time splits with reads, faults and cache pressure. Preserve checkpoints and routing.
+3. **Reduce the remaining 321 standalone Q8_1 conversions per step.** Inspect the HC down projection inputs and adjacent normalization/quantization, checking all intermediate uses, block scales and rounding. For mixed placement, expert uploads also cost 1.47 ms/step at 6 + 2,304 and 4.67 ms at 10 + 800 in the routed traces. For placement changes [test the numerical boundary](decode.md#prefill-width-sweep) at smaller budgets.
 
 **Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging and readahead](../src/staging.cpp). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`. Inspect `tools/server/server-context.cpp` (checkpoint splits), `src/llama-moe-cache.cpp` (lookup eligibility and `copy`) and `common/sampling.cpp` under that source root.
 
-**Last checks:** `nix flake check`, 28 Python tests, separate CUDA and trace builds, six [live API checks](serving.md#live-checks) with `server-hc --decode` at 32/32 and the [graph, logit, decode and repository audits](decode.md#reproduce-the-hc-comparison) passed. Flake checks alone do not run CUDA.
+**Last checks:** `nix flake check`, 28 Python tests, separate CUDA and trace builds, six [live API checks](serving.md#live-checks) with `server-routed --decode` at 32/32 and the [graph, logit, decode and repository audits](decode.md#reproduce-the-routed-comparison) passed. Flake checks alone do not run CUDA.
 
 ## Optimization order
 

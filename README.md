@@ -17,6 +17,8 @@ For sustained single-agent generation, try `nix run .#server -- --decode`. [Warm
 
 Our fastest tested warm single-agent setup on the RTX 3080 is `nix run .#server-hc -- --decode`. It combines [specialized expert rows](docs/decode.md#sm86-expert-rows) with [fused hyper-connections](docs/decode.md#sm86-hyper-connections). At a fixed 4,400 MiB cache, fusion raised warm decode from **90.5 to 93.7 committed tokens/s** with matching token IDs. At 50K, coding was faster but the full session including the import was slower.
 
+When `--decode` falls back to a mix of fixed and cached experts, try `nix run .#server-routed -- --decode`. [Routed expert fusion](docs/decode.md#sm86-routed-experts) improved warm decode over `server-hc` from **79.7 to 82.6 committed tokens/s** with six fixed layers and a 2,304 MiB cache. The automatic plan depends on available memory.
+
 For large repository prompts, try `nix run .#server -- --agent` instead. It keeps 65,536 F16 positions and uses larger batches and more frequent checkpoints. On the [50K repository test](docs/agent.md#repository-results), mean prefill fell from 114.4 to 52.9 seconds. Short follow-ups were slower and generated reasoning differed.
 
 On the [50K coding benchmark](docs/decode.md#repository-and-tool-calls), `--agent --decode` reached 71.2 versus 67.3 committed tokens/s with `--agent` alone. Including the initial import, the seven requests took 78.0 versus 74.8 seconds. The [repair benchmark](docs/repair.md) tests generated modules in isolation and measures time to a passing revision.

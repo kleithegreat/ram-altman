@@ -2,6 +2,75 @@
 
 Use [`--decode`](serving.md#single-agent-decode) when most of the wait is generation. At nearly identical projected VRAM it raised warm throughput **17.6%** on the short prompts. With a 50K repository it saved about a second on a coding request but cost nearly eight seconds on the first prefill. For one import and a short coding session, prefer `--agent` alone.
 
+## SM86 routed experts
+
+`nix run .#server-routed -- --decode` adds single-token routed expert fusion to `server-hc`. On the RTX 3080 with six fixed layers and a 2,304 MiB cache it raised warm decode **79.74 → 82.57 committed tok/s (+3.6%)**. With six fixed layers and 1,400 MiB, 50K coding improved **63.98 → 66.18 (+3.4%)**. These are comparisons within each placement. Host memory was below the [automatic dynamic-only threshold](serving.md#single-agent-decode); the previous 93.75 tok/s result used a different placement.
+
+### What changed
+
+In the dynamic cache, a weight `VIEW` separates the gate and up projections. The [matcher](../kernels/gate.cuh) treats the view as a weight input, checks the shared activation and slot IDs, and submits both projections and SwiGLU to GGML's fused matrix-vector path. This quantizes the activation to Q8_1 once and writes only the SwiGLU output. The matcher checks for single-stream execution, layout, device, source scales, exact graph uses and output overlap. An externally needed projection, for example, keeps its original computation. Fixed experts already have adjacent projections.
+
+The [row kernel](../kernels/routed.cuh) handles both fused gate/up and down projections for the [six IQ formats](../kernels/routed-types.cuh) at the [pinned shapes and strides](../kernels/routed.patch). One warp computes a pair of 2,048-wide rows; a half-warp computes a 512-wide down row. Keep the original dot routines and reduction order, including rounding the second partial before addition. No persistent activation cache or change to routing, precision or sampling.
+
+### Mixed placement results
+
+21 December 2026, NixOS, i5-11400, RTX 3080 10 GB, 16 GB RAM, server `b12977-1579b02`. ISTA IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2`, lazy Q8_0 PLE `537fac73…`, embedded Jinja `32f281fe…`. One 65,536-position F16 slot, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. 32/32 routing, adaptive readahead, direct uploads. Serial fresh servers with manual budgets, no OS cache reset. A = HC (`09695b3f…`), B = routed (`5507d9ef…`).
+
+**[Six fixed + 2,304 MiB](../results/routed-wide-short.jsonl)** and **[ten fixed + 800 MiB](../results/routed-short.jsonl)**, projected 7,937 and 7,693 MiB, respectively. Batch/ubatch 256; no prompt reuse, expert cache retained. Four 768-token prefixes per server. Exclude the first request and pool `predicted_n − 1` over server decode seconds; HTTP time includes prompt evaluation. All eight adjacent pairs improved. Within each placement, all 32 requests matched prompt and generated IDs by task.
+
+| Fixed + cache MiB | ABBA tok/s A → B | BAAB tok/s A → B | Pooled tok/s A → B | Warm HTTP s/process | All four HTTP s/process |
+|---|---:|---:|---:|---:|---:|
+| 6 + 2,304 | 79.77 → 82.12 | 79.70 → 83.03 | **79.74 → 82.57** | 30.90 → 29.74 | 45.83 → 43.69 |
+| 10 + 800 | 61.85 → 63.34 | 61.04 → 63.65 | **61.44 → 63.49** | 39.39 → 37.97 | 57.40 → 55.95 |
+
+At 6 + 2,304, mean warm reads were 1.52 → 1.56 GB, major faults 11,496 → 10,809, peak sampled warm process swap 819 → 777 MiB. At 10 + 800 they were 1.17 → 0.95 GB, 8,263 → 6,745 faults and 790 → 739 MiB. Expert fills matched across plugins at 114.39 and 263.55 GiB/process respectively. Reads and faults varied; the entire wall-time difference cannot be attributed to GPU kernels.
+
+**Numerical boundary.** [Larger](../results/routed-wide-logits.jsonl) and [smaller](../results/routed-logits.jsonl) cache runs each matched all 512 full-vocabulary FP32 logit rows between plugins, and both diagnostics matched the corresponding uninstrumented token prefixes. At 6 + 2,304, the logit file and all four 768-token sequences also matched the earlier [4,400 MiB dynamic-only run](../results/hc-short.jsonl). At 10 + 800, all three tasks differed from that earlier run. In the probe logs the four-position prefill tail used CPU experts at layers 1, 2, 12, 13 and 26 with the smaller cache, versus no CPU experts at 6 + 2,304. Both plugins submitted identical routes at each placement. Do not interpret the difference between the two table rows as a matched-output speedup.
+
+**[6 + 2,304 trace](../results/routed-wide-trace.jsonl) and [10 + 800 trace](../results/routed-trace.jsonl)**, B then A, separate from timing. Same [64-step window](#what-the-scheduler-waited-for); the probe checks one eight-ID read per host-backed layer per step. Each dynamic layer saves three launches. The smaller cache spent more time uploading weights than the larger one.
+
+| Per step | Launches A → B | Q8_1 calls | Kernel union ms | Pre-router waits ms | H2D union ms | H2D MB both |
+|---|---:|---:|---:|---:|---:|---:|
+| 6 + 2,304 | 2,175 → 2,073 | 355 → 321 | 7.596 → 7.251 | 5.597 → 5.329 | 1.462 → 1.473 | 29.51 |
+| 10 + 800 | 2,159 → 2,069 | 351 → 321 | 7.562 → 7.214 | 4.885 → 4.641 | 4.500 → 4.667 | 92.33 |
+
+**[Four repository sessions](../results/routed-repo.jsonl)**, 6 + 1,400 MiB, projected 7,817 MiB. `--agent`, batch/ubatch 1,024, eight checkpoints, minimum spacing zero. All 28 turns stopped naturally. Within each seed, requests, reconstructed prompt IDs, cache and token counts, reasoning and answer text, and upload bytes matched. The streaming benchmark does not verify generated IDs. After removing fences, the sandbox passed 11/11 cases for seed 43 and 9/11 for seed 42 on both plugins.
+
+| Seed and order | Coding tok/s A → B | Coding HTTP s | Import prefill s | Seven requests s |
+|---|---:|---:|---:|---:|
+| 43 BA | 63.40 → 66.44 | 16.97 → 16.20 | 57.06 → 57.67 | 77.96 → 77.75 |
+| 42 AB | 64.43 → 65.98 | 21.83 → 21.36 | 57.60 → 55.30 | 83.42 → 80.13 |
+| Pooled rate / mean times | **63.98 → 66.18** | **19.40 → 18.78** | 57.33 → 56.49 | **80.69 → 78.94** |
+
+Mean coding first output / first content was 708 / 2,293 → 715 / 2,251 ms; mean client p95 / p99 output gaps 29.3 / 36.9 → 28.0 / 35.5 ms. Coding reads averaged 143 → 101 MB and major faults 4,454 → 503. Import reads averaged 7.42 → 7.80 GB, peak sampled process swap 944 → 746 MiB and session fills 90.47 GiB in both arms. The import moved in opposite directions; both plugins include HC.
+
+### Reproduce the routed comparison
+
+The [direct graph check](../bench/routed.cpp) matched 10,223,616 FP32 values byte-for-byte across all six formats, including offset views, adjacent weights, visible gate results, different slot tensors and padded expert strides. The six [live checks](serving.md#live-checks) passed with `server-routed --decode` on automatic fallback (10 + 1,258 MiB). To repeat with an idle GPU, from the repo root in Bash:
+
+```bash
+set -euo pipefail
+mkdir -p build
+for p in server backend-hc backend-routed server-routed probe; do nix build ".#$p" --builders '' -o "build/$p"; done
+nix build .#trace --builders '' -o build/http-trace
+nix develop -c g++ -std=c++20 -O2 bench/routed.cpp -lggml -lggml-base -o build/routed-check
+A=build/backend-hc/lib/ggml-cuda.so
+B=build/backend-routed/lib/ggml-cuda.so
+out=$(mktemp -d build/routed-XXXXXX)
+build/routed-check "$A" > "$out/ref.bin"
+build/routed-check "$B" | cmp "$out/ref.bin" -
+pair() {
+    python3 -B bench/backend_pair.py "$1" "$out/$2" "$A" "$B" --static "$3" --cache-mib "$4" "${@:5}"
+}
+for mode in logits trace short; do pair "$mode" base 10 800; done
+pair repo base 6 1400
+for mode in logits short trace; do pair "$mode" wide 6 2304; done
+# Start a matching server on port 18080 in another terminal after timing.
+pair repo base 6 1400 --audit --token-root http://127.0.0.1:18080
+```
+
+Use the [same sandbox grading snippet](#reproduce-the-hc-comparison) with this `out`. Recorded directories were `build/routed` (base) and `build/routed-wide` (wide); live checks and repository reconstruction ran between them. `--audit` alone checks saved sessions offline.
+
 ## SM86 hyper-connections
 
 For sustained generation on the RTX 3080, try `nix run .#server-hc -- --decode`. This combines the [IQ3_S expert optimization](#sm86-expert-rows) with two single-token CUDA fusions. Against `server-iq3` it improved warm short decode **90.49 → 93.75 committed tok/s (+3.6%)**. After a 50K import, coding improved **75.36 → 77.28 (+2.5%)** but the whole session took **2.24 s longer** on average. For import-heavy work keep `--agent` alone on the ordinary server.
@@ -50,6 +119,8 @@ SQL, prose and repeated code improved 89.13 → 93.06, 90.71 → 94.50 and 91.67
 | Pooled | **75.36 → 77.28** | **16.51 → 16.15** | 57.37 → 59.95 | 77.61 → 79.85 |
 
 Coding decode improved in all four pairs. Mean first output / first content was 640 / 2,064 → 675 / 2,063 ms; mean client p95 / p99 output gaps 25.0 / 29.6 → 24.4 / 29.2 ms. Mean coding reads 262 → 295 MB, major faults 2,393 → 2,179, peak sampled session swap 998 → 1,052 MiB and mean session fills 51.35 GiB in both arms. Import reads averaged 3.14 → 3.30 GB. Prefill was slower in three of four pairs. These single-token kernels do not target bulk prefill; the reason for the import difference is unresolved.
+
+**Import follow-up.** In the eight saved server logs, the first common progress marker was 2,208 positions. The `task 0 | prompt processing` times in seconds were 5.54, 4.15, 4.72, 4.11 for IQ3_S and 4.47, 8.29, 9.95, 4.06 for HC (chronological within each arm). Mean elapsed time to that point was 4.63 → 6.69 s, leaving 52.74 → 53.26 s to finish prefill. About 80% of the mean gap had appeared by the first 4.4% of positions. Import-wide major faults averaged 29,478 → 167,084. Those counts do not localize the faults or establish causation.
 
 ### Reproduce the HC comparison
 
