@@ -1,0 +1,303 @@
+"""Offline unit tests for bench/long_decode.py and bench/wave_summary.py."""
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+from bench import long_decode, wave_summary
+
+
+def _sample_files() -> list[tuple[str, str]]:
+    return [
+        ("src/planner.py", "".join(f"def plan_step_{i}(x):\n    return x + {i}\n" for i in range(60))),
+        ("src/cache.py", "".join(f"class Slot{i}:\n    size = {i * 64}\n" for i in range(60))),
+        ("docs/notes.md", "".join(f"- Observation {i}: cache budget tuned for host RAM headroom.\n" for i in range(60))),
+    ]
+
+
+class LongDecodeTests(unittest.TestCase):
+    def test_build_prompt_is_deterministic_and_uses_numbered_sections(self):
+        files = _sample_files()
+        a = long_decode.build_prompt(files, target_tokens=4096, seed=42)
+        b = long_decode.build_prompt(files, target_tokens=4096, seed=42)
+        c = long_decode.build_prompt(files, target_tokens=4096, seed=99)
+        self.assertEqual(a["prompt"], b["prompt"])
+        self.assertEqual(a["prompt_sha256"], b["prompt_sha256"])
+        self.assertEqual(a["needles"], b["needles"])
+        self.assertNotEqual(a["needles"], c["needles"])
+        self.assertGreater(a["sections"], 3)
+        self.assertIn("=== SECTION 0001 | PASS 01 | FILE src/planner.py | SLICE 01 ===", a["prompt"])
+        self.assertIn("PASS 02", a["prompt"])
+        self.assertNotIn(" green green green", a["prompt"])
+
+    def test_depth_spaced_needles_near_targets(self):
+        built = long_decode.build_prompt(_sample_files(), target_tokens=8192, seed=42)
+        needles = built["needles"]
+        self.assertEqual([n["label"] for n in needles], ["NORTH", "CENTER", "SOUTH"])
+        self.assertEqual(len({n["code"] for n in needles}), 3)
+        depths = [n["depth_frac"] for n in needles]
+        self.assertEqual(depths, sorted(depths))
+        for actual, target in zip(depths, long_decode.DEFAULT_DEPTHS):
+            self.assertAlmostEqual(actual, target, delta=0.06)
+        for n in needles:
+            self.assertIn(n["code"], built["prompt"])
+
+    def test_load_repo_files_filters_binary_and_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "results").mkdir()
+            (root / "src" / "ok.py").write_text("print('hello')\n", encoding="utf-8")
+            (root / "src" / "nul.bin").write_bytes(b"abc\x00def")
+            (root / "src" / "bad.txt").write_bytes(b"\xff\xfe\xfd")
+            (root / "results" / "skip.jsonl").write_text("{}\n", encoding="utf-8")
+            loaded = long_decode.load_repo_files(root)
+            self.assertEqual([rel for rel, _ in loaded], ["src/ok.py"])
+
+    def test_check_recall_exact_order_and_false_positives(self):
+        needles = long_decode.make_needles(seed=42)
+        c0, c1, c2 = [n["code"] for n in needles]
+        ok = long_decode.check_recall(f"NORTH: {c0}\nCENTER: {c1}\nSOUTH: {c2}\nSummary...", needles)
+        self.assertTrue(ok["passed"])
+        self.assertTrue(ok["in_order"])
+        self.assertEqual((ok["count"], ok["total"]), (3, 3))
+
+        reordered = long_decode.check_recall(f"{c2} then {c0} then {c1}", needles)
+        self.assertTrue(reordered["all_found"])
+        self.assertFalse(reordered["in_order"])
+
+        partial = long_decode.check_recall(f"{c0} {c1} X{c2}", needles, reasoning=c2)
+        self.assertFalse(partial["passed"])
+        self.assertEqual(partial["count"], 2)
+        self.assertEqual(partial["reasoning_found"], [False, False, True])
+
+    def _write_fixture_session(self, path: Path, prompt_n: int = 4096, predicted_n: int = 256, read_after: int = 5000000) -> dict:
+        path.mkdir(parents=True)
+        built = long_decode.build_prompt(_sample_files(), target_tokens=1024, seed=42)
+        c0, c1, c2 = [n["code"] for n in built["needles"]]
+        content = f"NORTH: {c0}\nCENTER: {c1}\nSOUTH: {c2}\nDetailed summary."
+        req = {
+            "model": "qwen4",
+            "messages": [{"role": "user", "content": built["prompt"]}],
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "tools": [],
+            "reasoning_effort": "high",
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 20,
+            "min_p": 0.0,
+            "seed": 42,
+            "max_tokens": predicted_n,
+        }
+        run = {
+            "content": content,
+            "reasoning": "checking notes",
+            "finish_reason": "stop",
+            "server_timings": {
+                "cache_n": 0,
+                "prompt_n": prompt_n,
+                "prompt_ms": 4000.0,
+                "predicted_n": predicted_n,
+                "predicted_ms": 5100.0,
+            },
+            "usage": {
+                "prompt_tokens": prompt_n,
+                "completion_tokens": predicted_n,
+                "prompt_tokens_details": {"cached_tokens": 0},
+            },
+            "client": {
+                "first_output_ms": 4010.0,
+                "first_content_ms": 4120.0,
+                "elapsed_ms": 9150.0,
+                "output_gap_ms": {"n": 10, "p50": 18.0, "p95": 24.5, "p99": 29.0, "max": 30.0},
+            },
+        }
+        before = {"pid": 123, "start_ticks": 99, "read_bytes": 1000000, "major_faults": 10, "rss_kib": 9000000, "swap_kib": 102400, "available_kib": 12000000}
+        after = {"pid": 123, "start_ticks": 99, "read_bytes": read_after, "major_faults": 52, "rss_kib": 9500000, "swap_kib": 204800, "available_kib": 11800000}
+        meta = {
+            "seed": 42,
+            "target_tokens": built["target_tokens"],
+            "needles": built["needles"],
+            "prompt_sha256": built["prompt_sha256"],
+        }
+        (path / "meta.json").write_text(json.dumps(meta))
+        (path / "request.json").write_text(json.dumps({"request": req, "response": run, "before": before, "after": after, "free_mib": 1500}))
+        (path / "server.log").write_text(
+            "ctx=65536 K=f16 V=f16 static=0 free=8998\n"
+            "expert cache=4200 MiB, projected total=7939 MiB\n"
+            "1.00.000.000 I slot release: id 0 | task 0 | stop processing: n_tokens = 4352, truncated = 0\n"
+        )
+        return meta
+
+    def test_audit_valid_and_invalid_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session = root / "long-0"
+            self._write_fixture_session(session)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = long_decode.main(["--audit", str(root)])
+            self.assertEqual(rc, 0)
+            rows = [json.loads(line) for line in buf.getvalue().splitlines()]
+            self.assertEqual(len(rows), 1)
+            row = rows[0]
+            self.assertEqual(row["schema"], "long_decode")
+            self.assertTrue(row["recall"]["passed"])
+            self.assertEqual(row["read_bytes"], 4000000)
+            self.assertEqual(row["major_faults"], 42)
+            self.assertAlmostEqual(row["committed_tps"], 50.0, places=3)
+            self.assertEqual(row["cache_mib"], 4200)
+            self.assertFalse(row["truncated"])
+
+            # Verify JSONL re-audit path works offline too.
+            jsonl = root / "rows.jsonl"
+            jsonl.write_text(buf.getvalue())
+            self.assertEqual(len(long_decode.audit_path(jsonl)), 1)
+
+            # Negative read_bytes delta must fail validation.
+            bad = root / "bad-0"
+            self._write_fixture_session(bad, read_after=500)
+            with self.assertRaises(ValueError):
+                long_decode.audit_session(bad)
+
+
+def _short_row(session: str, sha: str, warm_ms: list[float], warm_reads: list[int], faults: list[int], swap_kib: list[int]) -> dict:
+    reqs = [{"task": "code", "elapsed_s": 10.0, "predicted_n": 768, "predicted_ms": 9500.0, "read_bytes": 10**9, "major_faults": 1000, "swap_kib": 100000}]
+    for task, ms, rb, flt, sw in zip(("sql", "prose", "code"), warm_ms, warm_reads, faults, swap_kib):
+        reqs.append({"task": task, "elapsed_s": ms / 1000.0 + 0.5, "predicted_n": 768, "predicted_ms": ms, "read_bytes": rb, "major_faults": flt, "swap_kib": sw})
+    return {"session": session, "backend_sha256": sha, "requests": reqs}
+
+
+class WaveSummaryTests(unittest.TestCase):
+    def test_short_summary_abba_baab_and_pooled(self):
+        sha_a = "5507d9ef" + "0" * 56
+        sha_b = "5c94251f" + "1" * 56
+        rows = [
+            _short_row("short-0", sha_a, [8748.092, 8835.764, 8679.140], [831688704, 767451136, 175300608], [5327, 3428, 3752], [487820, 752792, 736616]),
+            _short_row("short-1", sha_b, [8875.696, 8294.422, 7942.936], [957014016, 693223424, 100134912], [8344, 2648, 211], [385296, 570048, 732340]),
+            _short_row("short-2", sha_b, [8547.415, 8189.632, 7927.929], [885710848, 753512448, 145764352], [2121, 5988, 956], [191952, 427912, 424852]),
+            _short_row("short-3", sha_a, [8659.738, 8481.656, 8248.108], [683982848, 561098752, 122810368], [1806, 4521, 828], [191792, 344676, 341296]),
+            _short_row("short-4", sha_b, [8716.398, 8491.882, 8195.706], [773046272, 637829120, 156508160], [8512, 5691, 3759], [473212, 781784, 728672]),
+            _short_row("short-5", sha_a, [8623.899, 8387.034, 8530.618], [497348608, 562020352, 143986688], [6948, 1502, 2057], [691452, 690164, 723840]),
+            _short_row("short-6", sha_a, [8187.425, 8512.969, 8385.497], [196980736, 494911488, 110637056], [6173, 1433, 3258], [666408, 665424, 746768]),
+            _short_row("short-7", sha_b, [8004.927, 7985.227, 7872.257], [274894848, 522231808, 112590848], [10223, 1609, 120], [692992, 691620, 691140]),
+        ]
+        self.assertEqual(wave_summary.detect_schema(rows), "short")
+        md = wave_summary.format_short_md(rows, title="fused-dyn-short.jsonl")
+        self.assertIn("| ABBA | 89.10 → 92.45 | +3.77% |", md)
+        self.assertIn("| BAAB | 90.90 → 93.41 | +2.76% |", md)
+        self.assertIn("| Pooled | 89.99 → 92.93 | +3.27% |", md)
+        self.assertIn("1,287 → 1,503", md)
+        self.assertIn("10,258 → 12,546", md)
+        self.assertIn("735 → 763", md)
+
+    def test_trace_summary_metrics_and_overlap(self):
+        rows = [
+            {
+                "session": "trace-0",
+                "static": 0,
+                "cache_mib": 4200,
+                "backend_sha256": "5c94251f" + "1" * 56,
+                "probe": {"cupti": {
+                    "busy_ns": 492068215,
+                    "h2d": {"bytes": 976459776, "count": 6024, "ns": 51572539},
+                    "kernel": {"bytes": 0, "count": 102720, "ns": 434270348},
+                    "kernel_h2d_ns": 0,
+                    "pre_router": {"count": 2560, "ns": 408619540},
+                    "top_kernels": [{"name": "void quantize_q8_1<float>(...)", "calls": 5312, "ns": 6781332}],
+                }},
+            },
+            {
+                "session": "trace-1",
+                "static": 0,
+                "cache_mib": 4200,
+                "backend_sha256": "5507d9ef" + "0" * 56,
+                "probe": {"cupti": {
+                    "busy_ns": 521895285,
+                    "h2d": {"bytes": 976459776, "count": 6024, "ns": 49888604},
+                    "kernel": {"bytes": 0, "count": 133056, "ns": 465932992},
+                    "kernel_h2d_ns": 661172,
+                    "pre_router": {"count": 2560, "ns": 420223006},
+                    "top_kernels": [{"name": "void quantize_q8_1<float>(...)", "calls": 20544, "ns": 26535912}],
+                }},
+            },
+        ]
+        self.assertEqual(wave_summary.detect_schema(rows), "trace")
+        md = wave_summary.format_trace_md(rows, title="fused-dyn-trace.jsonl")
+        self.assertIn("| trace-0 (B) | 0+4200 | 1,605 | 83 (0.106) | 6.785 | 0.806 (15.26) | 0 ns | 7.689 | 6.385 |", md)
+        self.assertIn("661,172 ns (661.2 µs)", md)
+        self.assertIn("| trace-1 (A) | 0+4200 | 2,079 | 321 (0.415) | 7.280 |", md)
+
+    def test_repo_summary_per_seed_and_pooled(self):
+        sha_a = "5507d9ef" + "0" * 56
+        sha_b = "5c94251f" + "1" * 56
+        turns = ["repo", "tool", "follow", "edit", "repeat", "rewind", "code"]
+        rows = [
+            {
+                "session": "repo-0", "seed": 43, "backend_sha256": sha_b, "turns": turns,
+                "prompt_ms": [66197.824, 0, 0, 0, 0, 0, 1016.883],
+                "predicted_n": [39, 3, 4, 4, 4, 3, 1031],
+                "predicted_ms": [1106, 49, 60, 56, 31, 26, 15668.054],
+                "elapsed_ms": [67351.057, 2864.792, 1025.786, 437.368, 133.175, 1318.687, 16730.349],
+                "read_bytes": [0, 0, 0, 0, 0, 0, 1270374400],
+                "major_faults_delta": [0, 0, 0, 0, 0, 0, 20765],
+                "swap_kib": [882056, 1116920, 881292, 880440, 815800, 815656, 1275644],
+            },
+            {
+                "session": "repo-1", "seed": 43, "backend_sha256": sha_a, "turns": turns,
+                "prompt_ms": [62357.307, 0, 0, 0, 0, 0, 631.246],
+                "predicted_n": [39, 3, 4, 4, 4, 3, 1031],
+                "predicted_ms": [791, 32, 46, 47, 29, 24, 13408.075],
+                "elapsed_ms": [63271.647, 1138.606, 546.432, 321.715, 106.603, 821.285, 14068.631],
+                "read_bytes": [0, 0, 0, 0, 0, 0, 292282368],
+                "major_faults_delta": [0, 0, 0, 0, 0, 0, 881],
+                "swap_kib": [776996, 734792, 683516, 682968, 682944, 682872, 681064],
+            },
+            {
+                "session": "repo-2", "seed": 42, "backend_sha256": sha_a, "turns": turns,
+                "prompt_ms": [61226.816, 0, 0, 0, 0, 0, 630.59],
+                "predicted_n": [15, 3, 4, 6, 6, 3, 1362],
+                "predicted_ms": [335, 35, 52, 73, 47, 23, 18914.149],
+                "elapsed_ms": [61691.715, 1034.306, 498.629, 356.792, 122.161, 812.396, 19583.738],
+                "read_bytes": [0, 0, 0, 0, 0, 0, 415096832],
+                "major_faults_delta": [0, 0, 0, 0, 0, 0, 10554],
+                "swap_kib": [758576, 716484, 679300, 678700, 678676, 678588, 1031052],
+            },
+            {
+                "session": "repo-3", "seed": 42, "backend_sha256": sha_b, "turns": turns,
+                "prompt_ms": [62303.302, 0, 0, 0, 0, 0, 660.648],
+                "predicted_n": [15, 3, 4, 6, 6, 3, 1362],
+                "predicted_ms": [363, 36, 54, 79, 50, 22, 17802.24],
+                "elapsed_ms": [62806.567, 1226.835, 552.792, 377.563, 126.420, 848.213, 18503.033],
+                "read_bytes": [0, 0, 0, 0, 0, 0, 470081536],
+                "major_faults_delta": [0, 0, 0, 0, 0, 0, 4361],
+                "swap_kib": [845456, 802860, 692100, 691476, 691452, 691364, 748552],
+            },
+        ]
+        self.assertEqual(wave_summary.detect_schema(rows), "repo")
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "repo.jsonl"
+            p.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = wave_summary.main([str(p)])
+            self.assertEqual(rc, 0)
+            md = buf.getvalue()
+        self.assertIn("| 43 BA | 76.82 → 65.74 | -14.42% |", md)
+        self.assertIn("| 42 AB | 71.96 → 76.45 | +6.25% |", md)
+        self.assertIn("| Pooled | 73.97 → 71.44 | -3.43% |", md)
+        self.assertIn("292 → 1,270", md)
+        self.assertIn("1,007 → 1,246", md)
+
+    def test_detect_schema_rejects_unknown(self):
+        with self.assertRaises(ValueError):
+            wave_summary.detect_schema([{"foo": "bar"}])
+
+
+if __name__ == "__main__":
+    unittest.main()
