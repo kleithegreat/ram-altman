@@ -122,6 +122,27 @@ Sparse decode was **93.34% faster** on this prefix, but prefill dominated and el
 | Physical reads GB / major faults | 14.58 / 57,449 | 13.19 / 59,275 |
 | Visible recall | 3/3 | 3/3 |
 
+### Completed 200K answers
+
+**[Dense then sparse](../results/wave3-200k-full.jsonl).** Both stopped naturally after **12,387 generated tokens**, 99 beyond the earlier cap. The 21,966 reasoning characters and 16,927 visible characters matched exactly (`9bd0696d…`), extending the earlier dense output. Both returned **3/3 exact labeled codes in order** and uploaded 886,628,868,096 bytes each. Neither truncated the prompt. No probes or prompt reuse.
+
+The same quoted 200,376-token request now allowed 20,480 generated tokens in a 221,184-position Q8_0 slot. Both used 0 + 2,048 MiB experts, 512/512 batches and a 768 MiB planner reserve (7,742 MiB projected). Model, PLE, template, high-effort sampling, seed 43 and no speculation were as above.
+
+| Matched answer | Dense | Sparse |
+|---|---:|---:|
+| Committed decode tok/s (12,386 timed gaps) | 33.78 | **66.25** |
+| Server prefill / decode s | 361.53 / 366.68 | 347.84 / 186.97 |
+| Client first output / first visible content s | 361.72 / 574.58 | 348.05 / 456.98 |
+| Client time through all three labeled codes s | 576.09 | 457.83 |
+| Client p95 / p99 stream gap ms | 36.66 / 56.05 | 20.81 / 31.57 |
+| HTTP through natural stop s | 728.41 | **535.02** |
+| Physical reads GB / major faults | 23.12 / 122,981 | 16.54 / 93,911 |
+| Process swap at end MiB | 1,030 | 1,029 |
+
+Decode improved **96.12%**, saving 179.71 s. HTTP time fell **26.55%** (193.39 s). Prefill was also 13.69 s shorter and the second process read 6.58 GB less from storage; do not credit the entire wall-time difference to the kernels.
+
+**Answer check against snapshot `00209ff`.** The response covered architecture, module responsibilities, build and verification, and tradeoffs. It correctly located the notes after sections 0038, 0179 and 0295, identified the last section (0345), described the SM86 build and quoted the async MoE results. It incorrectly called the fused variant the default: the snapshot's `flake.nix` binds `server` to `backend` and `server-fused2` to `backend-fused2`. It also repeated the snapshot roadmap's stale exit-139 warning for the already repaired checker. The recall score measures retrieval, not factual accuracy of the whole summary.
+
 ### Long-context repeatability
 
 **[Four instrumented server runs](../results/wave3-long-logits.jsonl).** On the quoted 200,376-token prompt, all four runs produced the same **6,000 sampled IDs**, 18,629 reasoning characters and 409,709,035,520 upload bytes. Runs 1–2 were dense then sparse; runs 3–4 reversed the order with `--fit-target 1024` instead of 1,280 MiB because less VRAM was free. The actual context, expert budget and 7,605 MiB projection stayed fixed. These are numerical checks, not throughput measurements.
@@ -163,6 +184,8 @@ python3 -B bench/long_decode.py --audit build/long-pair
 ```
 
 For the natural-stop comparison use a fresh output directory, reverse the loop order and pass `--tokens 12288`. To reproduce the quoted control, also pass `--quote-chat-markers` before `--`. This replaces angle brackets with square brackets on 13 literal Qwen chat and thinking markers inside the snapshot, preserving all character positions and leaving the server's template intact. The control used a prequoted copy of the snapshot; the flag reproduces its prompt SHA-256 `620cb331…` from the original archive.
+
+For the completed answer use `--quote-chat-markers --tokens 20480` before `--`, replace `-c 212992` with `-c 221184 --fit-target 768`, and keep the 2,048 MiB expert budget. Use fresh output directories for each order.
 
 For a separate diagnostic use `--seed 42 --target-tokens 9100 --chars-per-token 3.8 --tokens 128`, `-c 16384 --moe-cache-mib 3900` and the same batch sizes. Set `LD_PRELOAD="$PWD/build/http-trace/lib/trace.so" RAM_CUPTI_EARLY=1 RAM_PROBE_LOGITS="$PWD/build/<fresh-run>/logits.bin"` with `--out build/<fresh-run>` per arm. Compare the binaries and inspect `probe: cupti` in `server.log` for steps 65–128. Keep this instrumentation out of throughput runs.
 
