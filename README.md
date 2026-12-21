@@ -23,6 +23,8 @@ On the [50K coding benchmark](docs/decode.md#repository-and-tool-calls), `--agen
 
 For 262,144 positions, use `nix run .#server -- --long`. The Q8_0 cache can change outputs. Leave room for both reasoning and the answer.
 
+On the RTX 3080, `nix run .#server-sparse -- --long` enables experimental sparse Q8_0 decode. At a fixed 2,048 MiB expert cache in a 212,992-position slot, [200K repository tests](docs/decode.md#200k-repository-decode) reached **71.81 vs 37.36 committed tokens/s** with identical reasoning but no visible answer. On a quoted version of the prompt both backends recalled 3/3 codes visibly, then hit the generation limit with different text.
+
 For two simultaneous agents, `nix run .#server -- --parallel 2` gives each a 32,768-position slot. With two 65,536-position slots, [experimental shared prefill](docs/parallel.md#load-a-common-repository-once) cut the time to load the same 50K repository and answer both initial questions from 136 to 70 seconds.
 
 ## Guides and evidence

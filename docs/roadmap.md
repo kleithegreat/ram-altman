@@ -22,13 +22,13 @@ Check for `decode placement` and `static=0` in the plan and actual logs. If the 
 
 ### Next experiment
 
-1. **Check visible recall on [sparse quantized attention and direct pooled scoring](decode.md#200k-repository-decode).** `server-sparse --long` over `server-fused2 --long` raised committed decode **37.40 → 72.31 tok/s** on 200,339 uncached repository tokens with 0 + 2,048 MiB experts and a 212,992-position Q8_0 slot. Reverse order with a 12,288-token cap measured **37.36 → 71.81 tok/s**. Both plugins stopped naturally after 2,373 tokens with identical reasoning and no visible answer. Check the 13 literal chat and reasoning markers in the snapshot with an otherwise identical quoted prompt. The separate 9,979-token trace confirmed both sparse kernels and all 128 logit rows matched.
+1. **Localize [long-context divergence](decode.md#200k-repository-decode).** `server-sparse --long` over `server-fused2 --long` raised committed decode **37.40 → 72.31 tok/s** on 200,339 uncached repository tokens with 0 + 2,048 MiB experts and a 212,992-position Q8_0 slot. Reverse order measured **37.36 → 71.81 tok/s**. Both plugins stopped naturally after 2,373 tokens with identical reasoning and no visible answer. Quoting 13 markers yielded 3/3 visible recall on both, but the two 12,288-token outputs diverged after 18,105 reasoning characters. Check first differing logits and sampled IDs on the same history with [`bench/long_logits.py`](../bench/long_logits.py). Keep sparse opt-in.
 2. **Reclaim long-context memory.** Investigate compute-scratch trimming and lending unused KV space to evictable experts. Measure the gain at fixed context and total VRAM. Neither sparse kernel changes the reserved capacity.
 3. **Adaptive speculation.** Revisit updated Dec-7 ISTA MTP or upstream `858a5fe` DFlash2 with adaptive depth, verified rollback and equal VRAM against the improved plain decoder.
 
 **Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging, readahead and async MoE](../src/staging.cpp) → [SM86 fusion v2 kernels](../kernels/fused2-kernels.cuh). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`.
 
-**Last checks:** `nix flake check`, 48 Python tests, [repaired synthetic checker](decode.md#synthetic-parity) matching 8,660,800 bytes across three builds, paired logits, full CUPTI profiles, short sessions and six live API checks. Flake checks alone do not run CUDA.
+**Last checks:** `nix flake check`, 50 Python tests, [repaired synthetic checker](decode.md#synthetic-parity) matching 8,660,800 bytes across three builds, paired logits, full CUPTI profiles, short sessions and six live API checks. The Q8_0 trace confirmed both sparse kernels and 128 matching logit rows. Flake checks alone do not run CUDA.
 
 ## Optimization order
 

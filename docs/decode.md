@@ -109,6 +109,18 @@ Sparse decode was **93.34% faster** on this prefix, but prefill dominated and el
 
 **[Reverse order, natural stop](../results/wave3-200k-stop.jsonl).** With the same prompt and a 12,288-token limit, sparse ran first. Both stopped after 2,373 tokens, with identical text (`dc02e057…`) extending the capped prefix and 154,432,544,768 upload bytes each. Decode was **37.36 → 71.81 committed tok/s (+92.18%)** dense → sparse, taking 63.48 → 33.03 s. Prefill took 332.56 → 334.38 s, HTTP 396.22 → 367.60 s, and client p95/p99 gaps were 31.99/48.72 → 19.34/24.83 ms. Neither returned a visible answer: both streams contained 8,537 reasoning characters, all three codes in reasoning and zero content deltas. These are times to stop, **not** times to a correct answer. Raising the cap alone did not fix the failure.
 
+**[Quoted-marker control](../results/wave3-200k-quoted.jsonl).** Quoting 13 literal markers in the source files changed the rendered prompt to **200,376 uncached tokens**. With the same seed, settings, 12,288-token limit and sparse-first order, both returned all three codes with the right labels in order in visible content. Both then hit the generation cap during the summary. The reasoning shared an 18,105-character prefix, then diverged. Uploads differed too (879.12 GB dense, 876.39 GB sparse). These are equal-budget runs on different sampled paths, not a matched-output speedup or evidence of complete answers. A single seed cannot establish why the original lacked visible output.
+
+| Quoted snapshot | Dense | Sparse |
+|---|---:|---:|
+| Committed decode tok/s (12,287 timed gaps) | 36.19 | 69.57 |
+| Server prefill / decode s | 334.80 / 339.55 | 335.58 / 176.61 |
+| Client first output / first visible content s | 334.99 / 529.49 | 335.77 / 444.88 |
+| Client p95 / p99 stream gap ms | 32.28 / 41.29 | 19.30 / 26.43 |
+| HTTP through cap s | 674.54 | 512.39 |
+| Physical reads GB / major faults | 14.58 / 57,449 | 13.19 / 59,275 |
+| Visible recall | 3/3 | 3/3 |
+
 ### Long-context A/B protocol
 
 Freeze one snapshot outside the working tree. [The driver](../bench/long_decode.py) targets characters, so calibrate using `/apply-template` and `/tokenize` as in [`render`](../tools/prime_slots.py). For snapshot `00209ff`, seed 43 and the embedded template, 3.155368652422251 characters/token rendered 200,339 tokens. Check `prompt_n` in the server record. Each of the three codes occurs once, near 10%, 50% and 85% of the prompt by character. Seed 42's original codes also appear in a prior report in the snapshot. The driver now changes colliding suffixes deterministically and only passes recall for unique codes reproduced in order in **visible** text.
@@ -129,6 +141,8 @@ python3 -B bench/long_decode.py --audit build/long-pair
 For the natural-stop comparison use a fresh output directory, reverse the loop order and pass `--tokens 12288`. To reproduce the quoted control, also pass `--quote-chat-markers` before `--`. This replaces angle brackets with square brackets on 13 literal Qwen chat and thinking markers inside the snapshot, preserving all character positions and leaving the server's template intact. The control used a prequoted copy of the snapshot; the flag reproduces its prompt SHA-256 `620cb331…` from the original archive.
 
 For a separate diagnostic use `--seed 42 --target-tokens 9100 --chars-per-token 3.8 --tokens 128`, `-c 16384 --moe-cache-mib 3900` and the same batch sizes. Set `LD_PRELOAD="$PWD/build/http-trace/lib/trace.so" RAM_CUPTI_EARLY=1 RAM_PROBE_LOGITS="$PWD/build/<fresh-run>/logits.bin"` with `--out build/<fresh-run>` per arm. Compare the binaries and inspect `probe: cupti` in `server.log` for steps 65–128. Keep this instrumentation out of throughput runs.
+
+For a longer numerical diagnostic, use the quoted snapshot protocol with `--tokens 6000`, `LD_PRELOAD="$PWD/build/probe/lib/probe.so"` and a fresh `RAM_PROBE_LOGITS` path per run. Allow 5.96 GB per run. After both servers exit, run `python3 -B bench/long_logits.py <dense-dir> <sparse-dir>`. It checks prompt IDs, batch boundaries, routing paths and sampled IDs before comparing FP32 rows. Row indices are zero-based. The last comparable row includes the first different draw because the histories feeding that row still agree. Subsequent rows are excluded. Keep the full logs and binaries outside Git.
 
 ## SM86 decode fusion v2
 
