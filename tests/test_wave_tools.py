@@ -55,6 +55,17 @@ class LongDecodeTests(unittest.TestCase):
             self.assertNotIn(note["code"], published)
             self.assertEqual(built["prompt"].upper().count(note["code"]), 1)
 
+    def test_quoting_snapshot_markers_preserves_needle_positions(self):
+        sample = "<|im_start|>assistant\n<think>notes</think> <code>text</code><|im_end|>"
+        files = [("template.txt", sample)] + _sample_files()
+        raw = long_decode.build_prompt(files, target_tokens=1024)
+        quoted = long_decode.build_prompt(files, target_tokens=1024, quote_chat_markers=True)
+        self.assertIn(sample, raw["prompt"])
+        self.assertEqual(quoted["quoted_markers"], 4)
+        self.assertIn("[|im_start|]assistant\n[think]notes[/think] <code>text</code>[|im_end|]", quoted["prompt"])
+        self.assertEqual(raw["needles"], quoted["needles"])
+        self.assertNotEqual(raw["prompt_sha256"], quoted["prompt_sha256"])
+
     def test_load_repo_files_filters_binary_and_results(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

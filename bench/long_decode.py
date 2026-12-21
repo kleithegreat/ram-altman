@@ -42,6 +42,7 @@ RELEASE_RE = re.compile(
 PLAN_RE = re.compile(r"ctx=(\d+) K=(\w+) V=(\w+) static=(\w+) free=(\d+)")
 BUDGET_RE = re.compile(r"expert cache=(\d+) MiB, projected total=(\d+) MiB")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+CHAT_MARKER_RE = re.compile(r"<(\|im_start\||\|im_end\||/?think)>")
 
 
 def digest(data: bytes) -> str:
@@ -141,6 +142,7 @@ def build_prompt(
     seed: int = DEFAULT_SEED,
     chars_per_token: float = DEFAULT_CHARS_PER_TOKEN,
     depths: tuple[float, float, float] = DEFAULT_DEPTHS,
+    quote_chat_markers: bool = False,
 ) -> dict:
     if target_tokens < 1:
         raise ValueError("target_tokens must be positive")
@@ -234,12 +236,16 @@ def build_prompt(
             cursor += len(body_blocks[idx])
     parts.append(footer)
     prompt = "".join(parts)
+    quoted = 0
+    if quote_chat_markers:
+        prompt, quoted = CHAT_MARKER_RE.subn(r"[\1]", prompt)
     total_len = len(prompt)
     for item in placed:
         item["depth_frac"] = round(item["char_offset"] / total_len, 4)
 
     return {
         "prompt": prompt,
+        "quoted_markers": quoted,
         "needles": placed,
         "target_tokens": target_tokens,
         "estimated_tokens": int(round(total_len / chars_per_token)),
@@ -397,6 +403,8 @@ def build_summary(session_name: str, meta: dict, raw: dict, log_text: str | None
         "free_mib": raw.get("free_mib"),
     }
     summary["settings"]["speculative"] = params.get("speculative.types")
+    if meta.get("quoted_markers"):
+        summary["quoted_markers"] = meta["quoted_markers"]
     if template := props.get("chat_template"):
         summary["template_sha256"] = digest(template.encode())
     revision = Path(props.get("model_path") or "").parent.name
@@ -569,6 +577,7 @@ def _execute_request(args, root: str, pid: int | None, props: dict, cmd: list[st
         "sections": built["sections"],
         "needles": built["needles"],
         "prompt_sha256": built["prompt_sha256"],
+        "quoted_markers": built["quoted_markers"],
         "readahead": os.getenv("RAM_READAHEAD", "auto"),
         "staging_mib": int(os.getenv("RAM_STAGING_MIB", 0)),
         "cache_max_batch": int(os.getenv("RAM_CACHE_MAX_BATCH", 32)),
@@ -601,6 +610,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--tokens", type=int, default=DEFAULT_TOKENS)
     p.add_argument("--seed", type=int, default=DEFAULT_SEED)
     p.add_argument("--repo-dir", type=Path, help="repository root used to build prompt (default: cwd)")
+    p.add_argument("--quote-chat-markers", action="store_true",
+                   help="replace literal Qwen chat and thinking tag brackets in the snapshot with square brackets")
     p.add_argument("--chars-per-token", type=float, default=DEFAULT_CHARS_PER_TOKEN)
     p.add_argument("--timeout", type=float, default=3600)
     p.add_argument("options", nargs=argparse.REMAINDER, help="extra server flags after --")
@@ -619,7 +630,8 @@ def main(argv: list[str] | None = None) -> int:
         emit_jsonl(audit_path(args.audit), stream=sys.stdout)
         return 0
     files = load_repo_files(args.repo_dir)
-    built = build_prompt(files, target_tokens=args.target_tokens, seed=args.seed, chars_per_token=args.chars_per_token)
+    built = build_prompt(files, target_tokens=args.target_tokens, seed=args.seed, chars_per_token=args.chars_per_token,
+                         quote_chat_markers=args.quote_chat_markers)
     args.out.mkdir(parents=True, exist_ok=False)
     if args.root:
         props = _fetch_props(args.root)

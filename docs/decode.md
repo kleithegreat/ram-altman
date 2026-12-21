@@ -126,7 +126,9 @@ done
 python3 -B bench/long_decode.py --audit build/long-pair
 ```
 
-For the natural-stop comparison use a fresh output directory, reverse the loop order and pass `--tokens 12288`. For a separate diagnostic use `--seed 42 --target-tokens 9100 --chars-per-token 3.8 --tokens 128`, `-c 16384 --moe-cache-mib 3900` and the same batch sizes. Set `LD_PRELOAD="$PWD/build/http-trace/lib/trace.so" RAM_CUPTI_EARLY=1 RAM_PROBE_LOGITS="$PWD/build/<fresh-run>/logits.bin"` with `--out build/<fresh-run>` per arm. Compare the binaries and inspect `probe: cupti` in `server.log` for steps 65–128. Keep this instrumentation out of throughput runs.
+For the natural-stop comparison use a fresh output directory, reverse the loop order and pass `--tokens 12288`. To reproduce the quoted control, also pass `--quote-chat-markers` before `--`. This replaces angle brackets with square brackets on 13 literal Qwen chat and thinking markers inside the snapshot, preserving all character positions and leaving the server's template intact. The control used a prequoted copy of the snapshot; the flag reproduces its prompt SHA-256 `620cb331…` from the original archive.
+
+For a separate diagnostic use `--seed 42 --target-tokens 9100 --chars-per-token 3.8 --tokens 128`, `-c 16384 --moe-cache-mib 3900` and the same batch sizes. Set `LD_PRELOAD="$PWD/build/http-trace/lib/trace.so" RAM_CUPTI_EARLY=1 RAM_PROBE_LOGITS="$PWD/build/<fresh-run>/logits.bin"` with `--out build/<fresh-run>` per arm. Compare the binaries and inspect `probe: cupti` in `server.log` for steps 65–128. Keep this instrumentation out of throughput runs.
 
 ## SM86 decode fusion v2
 
