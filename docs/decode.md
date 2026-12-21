@@ -2,6 +2,43 @@
 
 Use [`--decode`](serving.md#single-agent-decode) when most of the wait is generation. At nearly identical projected VRAM it raised warm throughput **17.6%** on the short prompts. With a 50K repository it saved about a second on a coding request but cost nearly eight seconds on the first prefill. For one import and a short coding session, prefer `--agent` alone.
 
+## SM86 decode fusion experiment
+
+`backend-fused` and `server-fused` opt into another round of single-token fusion over `backend-routed`. The [matcher](../kernels/fused.cuh) runs only on SM86 without concurrent streams. It checks device buffers, layout, graph edges, output uses, overlap, projection dispatch and both source scales. Unmatched graphs continue through routed and upstream dispatch.
+
+- **HC:** `RMS_NORM → MUL → RESHAPE [→ RESHAPE] → MUL_MAT → SCALE → VIEW → SiLU → MUL_MAT`. The 512-thread float4 norm packs Q8_1 **and** retains the FP32 streams for `DSV4_HC_PRE`. Down uses GGML's 32 × 4 partial order over 256 Q8_0 blocks per row. Keep all 260 scaled values for the injection view; pack SiLU of the first 256 for the existing HC up kernel.
+- **Routed:** gate and up `MUL_MAT_ID` with adjacent weights or intervening weight views, split SwiGLU, then down with the same eight IDs. Six IQ formats, independent gate/up and down types. Each block packs 32 activations. Down computes one row across eight experts, writing each result or folding the recognized weighted views and adds in slot order. Negative slots contribute zero.
+- **Shared:** two Q8_0 projections, split SwiGLU, Q8_0 down, scalar F32 projection and sigmoid, multiply and residual add. The ninth input-quantizer block handles the scalar gate with MMVF's float2 order. The final multiply rounds before the add. When the routed reduction is the residual and the inputs coincide, both paths use one packed input; otherwise the shared path can run separately.
+
+The [kernels](../kernels/fused-kernels.cuh) use stream-local pooled scratch. HC down and shared gate/up retain one block per row. Each group of 32 producers publishes its FP32 rows through a device-scope acquire/release counter initialized in the preceding launch. Only the last warp packs that group, without spinning. Measure the cost of these atomics and the routed tile size before judging throughput.
+
+**Full-match estimate**, relative to the [6 + 2,304 trace](../results/routed-wide-trace.jsonl): HC 5 → 3 launches × 80, routed plus shared 13 → 5 × 40, or 2,073 − 480 = **1,593 launches/step**. Of 321 standalone Q8_1 calls, 80 move into RMSNorm, 80 into the two SwiGLUs, 40 duplicate inputs disappear and 40 input conversions share a launch with the scalar gate: **81 standalone**, plus 40 combined input launches. No measured speedup implied.
+
+### Verify the fused plugin
+
+On 21 December 2026 the RTX 3080 direct check matched **1,310,888 FP32 values** byte-for-byte (`5507d9ef…` routed, `5c94251f…` fused, output SHA-256 `c7f0d40d350e4335b637eaa405098aa6668865487f7193dec745412f0f93b6f1`). All seven dispatch signatures below appeared. This used synthetic tensors, including offset and padded views, visible intermediates, separate inputs, differing and skipped IDs, signed zeros and large random values. No model, prompt cache or sampler was involved.
+
+Use an idle GPU. The [graph checker](../bench/fused.cpp) writes FP32 bytes to stdout. `RAM_FUSED_TRACE` reports host dispatch, not replay counts; use CUPTI for actual launches. Look for RMS skips 7/8, routed skips 5 (down only), 20 (reduced), 27/28 (combined) and standalone shared skip 7. Run the paired server checks separately, with the [same settings as routed](#mixed-placement-results).
+
+```bash
+set -euo pipefail
+mkdir -p build
+for p in backend-routed backend-fused server-fused; do nix build ".#$p" --builders '' -o "build/$p"; done
+nix develop -c bash -c 'g++ -std=c++20 -O2 -isystem "$LLAMA_SRC/ggml/src" bench/fused.cpp -lggml -lggml-base -o build/fused-check'
+A=build/backend-routed/lib/ggml-cuda.so
+B=build/backend-fused/lib/ggml-cuda.so
+out=$(mktemp -d build/fused-XXXXXX)
+build/fused-check "$A" > "$out/ref.bin"
+RAM_FUSED_TRACE=1 build/fused-check "$B" 2>"$out/dispatch.log" | cmp "$out/ref.bin" -
+grep ram_fused "$out/dispatch.log" | sort | uniq -c
+
+for p in server probe; do nix build ".#$p" --builders '' -o "build/$p"; done
+nix build .#trace --builders '' -o build/http-trace
+for mode in logits trace short; do
+    python3 -B bench/backend_pair.py "$mode" "$out/wide" "$A" "$B" --static 6 --cache-mib 2304
+done
+```
+
 ## SM86 routed experts
 
 `nix run .#server-routed -- --decode` adds single-token routed expert fusion to `server-hc`. On the RTX 3080 with six fixed layers and a 2,304 MiB cache it raised warm decode **79.74 → 82.57 committed tok/s (+3.6%)**. With six fixed layers and 1,400 MiB, 50K coding improved **63.98 → 66.18 (+3.4%)**. These are comparisons within each placement. Host memory was below the [automatic dynamic-only threshold](serving.md#single-agent-decode); the previous 93.75 tok/s result used a different placement.
