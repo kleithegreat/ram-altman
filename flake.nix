@@ -127,10 +127,13 @@
           ./test-async 0
           RAM_ASYNC_MOE=0 ./test-async 0
           RAM_ASYNC_MOE=1 RAM_STAGING_MIB=0 ./test-async 0
-          RAM_ASYNC_MOE=1 RAM_STAGING_MIB=1 ./test-async 1
-          RAM_ASYNC_MOE=1 ./test-async 8
+          RAM_ASYNC_MOE=1 RAM_STAGING_MIB=4 ./test-async 4
+          RAM_ASYNC_MOE=1 ./test-async 16
+          RAM_ASYNC_MOE=1 RAM_ASYNC_DIRECT=1 ./test-async direct
           if RAM_ASYNC_MOE=01 ./test-async 0 2>err; then exit 1; fi
           grep -q 'RAM_ASYNC_MOE must be 0 or 1' err
+          if RAM_ASYNC_MOE=1 RAM_ASYNC_DIRECT=01 ./test-async 0 2>err; then exit 1; fi
+          grep -q 'RAM_ASYNC_DIRECT must be 0 or 1' err
           sed -i 's/local: /_ZNK15llama_moe_cache12build_lookupE*; _ZN11server_slot7releaseEv; _ZN19server_context_impl10pre_decodeEv; local: /' exports.map
           g++ "''${flags[@]}" -isystem ${llama.src}/common -isystem ${llama.src}/vendor \
             -DLLAMA_PLUGINS='"${llama}/bin"' ${./src}/server.cpp ${slot} -lllama-server-impl -lmtmd \
