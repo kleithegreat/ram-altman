@@ -232,8 +232,12 @@ static void test_router_topk(ggml_backend_t backend, RouterMode mode) {
         weights_out = ggml_scale(ctx, weights_out, 2.5f);
     }
     auto * graph = ggml_new_graph(ctx);
-    ggml_build_forward_expand(graph, weights_out);
-    std::vector<ggml_tensor *> outputs{ids, weights_out};
+    // Give top-k a following node for scale lookahead without exposing the entire argsort buffer.
+    auto * saved_weights = ggml_dup(ctx, weights_out);
+    auto * saved_ids = ggml_dup(ctx, ids);
+    ggml_build_forward_expand(graph, saved_weights);
+    ggml_build_forward_expand(graph, saved_ids);
+    std::vector<ggml_tensor *> outputs{saved_ids, saved_weights};
     if (mode == RouterMode::visible_logits) outputs.push_back(logits);
     for (auto * t : outputs) ggml_set_output(t);
     auto * buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
@@ -330,7 +334,10 @@ static void test_ba_gate_prep(ggml_backend_t backend, int mode) {
         ggml_build_forward_expand(graph, gate);
         ggml_build_forward_expand(graph, beta);
     }
-    std::vector<ggml_tensor *> outputs{gate, beta};
+    // Marking the gate view itself as output would also pin the intermediate multiply.
+    auto * saved_gate = ggml_dup(ctx, gate);
+    ggml_build_forward_expand(graph, saved_gate);
+    std::vector<ggml_tensor *> outputs{saved_gate, beta};
     for (auto * t : outputs) ggml_set_output(t);
     auto * buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
     GGML_ASSERT(buf);
