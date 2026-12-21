@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Compare long_decode probe rows only while both servers have the same token history."""
+import argparse
+from array import array
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+
+if __package__:
+    from .long_decode import audit_session
+else:
+    from long_decode import audit_session
+
+
+def probe(path, row):
+    log = (path / "server.log").read_text()
+    samples = [int(x) for x in re.findall(r"^probe: sample (\d+) ", log, re.M)]
+    widths = re.findall(r"^probe: logits (\d+)$", log, re.M)
+    n = row["predicted_n"]
+    if len(samples) != n or len(widths) != n or len(set(widths)) != 1:
+        raise ValueError(f"{path}: incomplete probe")
+    vocab = int(widths[0])
+    if not vocab or (path / "logits.bin").stat().st_size != n * vocab * 4:
+        raise ValueError(f"{path}: wrong logit byte count")
+
+    # Discard startup warm-ups preceding the last batch at position zero.
+    batches = re.findall(r"^probe: batch (\d+) (\S+) (.+)$", log, re.M)
+    start = max(i for i, (pos, _, _) in enumerate(batches) if pos == "0")
+    tokens, layout = [], []
+    for pos, routes, ids in batches[start:]:
+        if int(pos) != len(tokens):
+            raise ValueError(f"{path}: discontinuous batch at {pos}")
+        tokens.extend(map(int, ids.split()))
+        layout.append((int(pos), routes))
+    prompt_n = row["prompt_n"]
+    if len(tokens) != prompt_n + n - 1 or tokens[prompt_n:] != samples[:-1]:
+        raise ValueError(f"{path}: decode inputs disagree with sampled IDs")
+    return vocab, tokens[:prompt_n], layout, samples
+
+
+def compare(a, b):
+    left, right = audit_session(a), audit_session(b)
+    for key in ("request_sha256", "prompt_n", "build", "revision", "template_sha256", "settings",
+                "ctx", "k", "v", "cache_mib", "batch", "ubatch"):
+        if left[key] != right[key]:
+            raise ValueError(f"different {key}")
+    if any(r["cache_n"] or r["truncated"] for r in (left, right)):
+        raise ValueError("need fresh, untruncated sessions")
+    vocab, prompt, layout, ids = probe(a, left)
+    other_vocab, other_prompt, other_layout, other_ids = probe(b, right)
+    if vocab != other_vocab or prompt != other_prompt:
+        raise ValueError("different vocabulary size or rendered prompt IDs")
+    common = next((i for i, pair in enumerate(zip(ids, other_ids)) if pair[0] != pair[1]), min(len(ids), len(other_ids)))
+    count = min(common + 1, len(ids), len(other_ids))
+    end = len(prompt) + count - 1
+    if [(p, r) for p, r in layout if p < end] != [(p, r) for p, r in other_layout if p < end]:
+        raise ValueError("different batch boundaries or routes before divergence")
+
+    first = None
+    different = 0
+    hashes = [hashlib.sha256(), hashlib.sha256()]
+    with (a / "logits.bin").open("rb") as fa, (b / "logits.bin").open("rb") as fb:
+        for i in range(count):
+            x, y = fa.read(vocab * 4), fb.read(vocab * 4)
+            hashes[0].update(x)
+            hashes[1].update(y)
+            if x == y:
+                continue
+            different += 1
+            if first is None:
+                u, v = array("f", x), array("f", y)
+                if not all(map(math.isfinite, u)) or not all(map(math.isfinite, v)):
+                    raise ValueError(f"nonfinite logits at row {i}")
+                first = dict(row=i, unequal_values=sum(l != r for l, r in zip(u, v)),
+                             max_abs=max(abs(l-r) for l, r in zip(u, v)))
+    return dict(request_sha256=left["request_sha256"], prompt_sha256=left["prompt_sha256"],
+                prompt_n=len(prompt), vocab=vocab, common_sampled_ids=common, compared_rows=count,
+                different_rows=different, first_difference=first,
+                arms=[dict(session=r["session"], backend_sha256=r["backend_sha256"],
+                           predicted_n=r["predicted_n"], compared_logits_sha256=h.hexdigest())
+                      for r, h in zip((left, right), hashes)])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("candidate", type=Path)
+    args = parser.parse_args()
+    print(json.dumps(compare(args.baseline, args.candidate), separators=(",", ":")))

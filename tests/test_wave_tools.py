@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import io
 import json
+import struct
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from bench import long_decode, wave_summary
+from bench import long_decode, long_logits, wave_summary
 
 
 def _sample_files() -> list[tuple[str, str]]:
@@ -154,6 +155,32 @@ class LongDecodeTests(unittest.TestCase):
             "1.00.000.000 I slot release: id 0 | task 0 | stop processing: n_tokens = 4352, truncated = 0\n"
         )
         return meta
+
+    def test_logits_stop_after_sampling_divergence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / "a", Path(tmp) / "b"
+            for path, token in [(a, 1), (b, 2)]:
+                self._write_fixture_session(path, prompt_n=2, predicted_n=4)
+                meta = json.loads((path / "meta.json").read_text())
+                meta["props"] = dict(model_path="/" + "a"*40 + "/model", chat_template="template")
+                (path / "meta.json").write_text(json.dumps(meta))
+                (path / "backend.sha256").write_text(path.name * 64)
+                with (path / "server.log").open("a") as f:
+                    f.write("ram: batch=512 ubatch=512\nprobe: batch 0 G0 1 2\n")
+                    for i, sample in enumerate([1, 0, token, 2]):
+                        if i:
+                            f.write(f"probe: batch {i+1} L0 {previous}\n")
+                        f.write(f"probe: logits 3\nprobe: sample {sample} 0\n")
+                        previous = sample
+                (path / "logits.bin").write_bytes(struct.pack("12f", 0,0,0, 0,token,0, 0,0,token, 0,0,100*token))
+            result = long_logits.compare(a, b)
+            self.assertEqual(result["common_sampled_ids"], 2)
+            self.assertEqual(result["compared_rows"], 3)
+            self.assertEqual(result["different_rows"], 2)
+            self.assertEqual(result["first_difference"], dict(row=1, unequal_values=1, max_abs=1))
+            (b / "logits.bin").write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "byte count"):
+                long_logits.compare(a, b)
 
     def test_audit_valid_and_invalid_sessions(self):
         with tempfile.TemporaryDirectory() as tmp:
