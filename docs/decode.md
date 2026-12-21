@@ -86,6 +86,10 @@ RAM_FUSED2_TRACE=1 build/sparse-check build/backend-sparse/lib/ggml-cuda.so >bui
 cmp build/dense.bin build/sparse.bin
 ```
 
+**Clean Nix builds on the RTX 3080.** The current `backend-fused2` (`d3ac9b7b…`) and `backend-sparse` (`265d74c5…`) matched all [1,792,704 synthetic output bytes](../results/wave3-synthetic.jsonl), SHA-256 `4c86fa51…`. With 2,051 live rows in groups of four plus a three-row tail at 200,000 positions (trial 3), the single attention graph took **1,306.51 → 65.56 µs for Q8_0** and **1,327.39 → 71.13 µs for Q4_0**. Trial 0 has a single live row, 1 a contiguous tail and 2 evenly spaced biased rows. These are individual microbenchmark runs.
+
+The [instrumented Q8_0 server pair](../results/wave3-q8-diagnostic.jsonl) used the same model, PLE, template and sampling as the short A/B, seed 42, 9,979 uncached prompt tokens in a 16,384-position slot, 512-token batches and 0 + 3,900 MiB experts. All **128 × 248,320 FP32 logits** matched (`47b6026f…`). Both hit the cap in reasoning. The 64-step CUPTI window confirms ten sparse VEC calls and ten `ram_pooled_scores` calls per step. The 2,560-row Q8_0 gather disappeared; the four-row gather remained. Summed kernel times per step were 708 → 656 µs for VEC and 126 → 32 µs for large gather plus indexer versus direct scoring. Both VEC launches used the same `[1,17,16]` grid.
+
 ### Long-context A/B protocol
 
 Freeze one snapshot outside the working tree. [The driver](../bench/long_decode.py) targets characters, so calibrate using `/apply-template` and `/tokenize` as in [`render`](../tools/prime_slots.py). For snapshot `00209ff`, seed 43 and the embedded template, 3.155368652422251 characters/token rendered 200,339 tokens. Check `prompt_n` in the server record. Each of the three codes occurs once, near 10%, 50% and 85% of the prompt by character. Seed 42's original codes also appear in a prior report in the snapshot. The driver now changes colliding suffixes deterministically and only passes recall for unique codes reproduced in order in **visible** text.
