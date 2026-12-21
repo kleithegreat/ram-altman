@@ -8,6 +8,8 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 
 **Baseline.** One IQ3_XXS slot (`97be0ad8…`), lazy Q8_0 PLE (`537fac73…`), embedded Jinja (`32f281fe…`), 65,536 F16 positions, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation. No prompt reuse, OS cache retained. Wave 2 and Wave 3 matched all **512 FP32 server logit rows byte-for-byte** (`5d659a98…`) and all 32 capped short token sequences. Automatic Wave 3 `server-fused2 --decode` selected `static=0, cache=4,605 MiB` (8,345 MiB projected) and passed six live API checks.
 
+**[200K completed answers](decode.md#completed-200k-answers).** With 13 markers quoted, 200,376 uncached repository tokens, 221,184 Q8_0 positions and 0 + 2,048 MiB experts, `server-fused2 --long` → `server-sparse --long` reached **33.78 → 66.25 committed tok/s** and **728 → 535 s HTTP** for identical 12,387-token responses. Reverse order: sparse repeated the answer at **67.53 tok/s**; dense generated a longer summary at **36.04 tok/s** with 237.70 GB of reads. All four stopped naturally with 3/3 labeled codes. The unquoted prompt failed visible recall. Keep sparse opt-in.
+
 From the repo root on the measurement host, with the GPU idle:
 
 ```sh
@@ -22,7 +24,7 @@ Check for `decode placement` and `static=0` in the plan and actual logs. If the 
 
 ### Next experiment
 
-1. **Check [200K repeatability](decode.md#long-context-repeatability).** At 0 + 2,048 MiB experts in a 221,184-position Q8_0 slot, `server-fused2 --long` → `server-sparse --long` raised committed decode **33.78 → 66.25 tok/s** on [200,376 uncached repository tokens](decode.md#completed-200k-answers). With 13 literal markers quoted and a 20,480-token cap, both returned identical 12,387-token responses with 3/3 visible recall. Reverse the order. The earlier capped answers diverged; four numerical checks matched 6,000 sampled IDs, but one dense run differed at logit row 3,848. Capture actual pool scores and selected sets before attributing this to top-k ties. Keep sparse opt-in.
+1. **Localize [200K variability](decode.md#long-context-repeatability).** Capture actual pool scores and selected sets on matched histories around zero-based logit row 3,848. Four instrumented runs matched 6,000 sampled IDs, but one dense run differed at that row. Synthetic ties changed membership on both plugins; neither observed text path was unique to one backend. Separately measure reads and faults by phase to isolate the reverse-order prefill spike.
 2. **Reclaim long-context memory.** Investigate compute-scratch trimming and lending unused KV space to evictable experts. Measure the gain at fixed context and total VRAM. Neither sparse kernel changes the reserved capacity.
 3. **Adaptive speculation.** Revisit updated Dec-7 ISTA MTP or upstream `858a5fe` DFlash2 with adaptive depth, verified rollback and equal VRAM against the improved plain decoder.
 

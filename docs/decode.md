@@ -143,6 +143,20 @@ Decode improved **96.12%**, saving 179.71 s. HTTP time fell **26.55%** (193.39 s
 
 **Answer check against snapshot `00209ff`.** The response covered architecture, module responsibilities, build and verification, and tradeoffs. It correctly located the notes after sections 0038, 0179 and 0295, identified the last section (0345), described the SM86 build and quoted the async MoE results. It incorrectly called the fused variant the default: the snapshot's `flake.nix` binds `server` to `backend` and `server-fused2` to `backend-fused2`. It also repeated the snapshot roadmap's stale exit-139 warning for the already repaired checker. The recall score measures retrieval, not factual accuracy of the whole summary.
 
+**[Reverse order, same request](../results/wave3-200k-full-reverse.jsonl).** Both stopped naturally with all three labeled codes in order, no prompt reuse or truncation. Sparse ran first and repeated the entire 12,387-token response and upload count. Dense generated 13,651 tokens (`1eb8762b…`), uploading 976,305,979,392 bytes. Its reasoning and visible answer extended the *earlier sparse* 12,288-token control, including all 15,149 visible characters. Both sampled paths therefore occurred on both backends. The longer answer also covered the requested topics and correctly identified the three sections.
+
+| Reverse order | Dense (second) | Sparse (first) |
+|---|---:|---:|
+| Committed decode tok/s | 36.04 | 67.53 |
+| Server prefill / decode s | 490.82 / 378.74 | 341.19 / 183.41 |
+| Client first output / first visible content s | 491.00 / 701.09 | 341.29 / 446.98 |
+| Client time through all three labeled codes s | 702.39 | 447.80 |
+| Client p95 / p99 stream gap ms | 32.63 / 50.48 | 20.23 / 30.41 |
+| HTTP through natural stop s | 869.74 | 524.71 |
+| Physical reads GB / major faults | 237.70 / 356,688 | 14.94 / 87,305 |
+
+The dense process's `/proc` read counter rose from 3,328,172,032 to 241,026,039,808 bytes over the request. These process-level counters include readahead and do not identify the responsible phase. The different output lengths and paging make this a repeatability check, not a second matched speedup.
+
 ### Long-context repeatability
 
 **[Four instrumented server runs](../results/wave3-long-logits.jsonl).** On the quoted 200,376-token prompt, all four runs produced the same **6,000 sampled IDs**, 18,629 reasoning characters and 409,709,035,520 upload bytes. Runs 1–2 were dense then sparse; runs 3–4 reversed the order with `--fit-target 1024` instead of 1,280 MiB because less VRAM was free. The actual context, expert budget and 7,605 MiB projection stayed fixed. These are numerical checks, not throughput measurements.

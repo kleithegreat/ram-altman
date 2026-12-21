@@ -23,7 +23,7 @@ On the [50K coding benchmark](docs/decode.md#repository-and-tool-calls), `--agen
 
 For 262,144 positions, use `nix run .#server -- --long`. The Q8_0 cache can change outputs. Leave room for both reasoning and the answer.
 
-On the RTX 3080, `nix run .#server-sparse -- --long` enables experimental sparse Q8_0 decode. On a [200,376-token repository prompt](docs/decode.md#completed-200k-answers) with literal chat markers quoted, `server-fused2` → `server-sparse` improved committed decode **33.78 → 66.25 tokens/s** and cut HTTP time **728 → 535 seconds**. Both returned the same 12,387-token response with 3/3 labeled codes. The original unquoted prompt produced no visible answer.
+On the RTX 3080, `nix run .#server-sparse -- --long` enables experimental sparse Q8_0 decode. On a [200,376-token repository prompt](docs/decode.md#completed-200k-answers) with literal chat markers quoted, `server-fused2` → `server-sparse` improved committed decode **33.78 → 66.25 tokens/s** and cut HTTP time **728 → 535 seconds** for the same 12,387-token response. Both backends recalled 3/3 labeled codes in both run orders, though the reverse pair produced different summaries. The original unquoted prompt produced no visible answer.
 
 For two simultaneous agents, `nix run .#server -- --parallel 2` gives each a 32,768-position slot. With two 65,536-position slots, [experimental shared prefill](docs/parallel.md#load-a-common-repository-once) cut the time to load the same 50K repository and answer both initial questions from 136 to 70 seconds.
 
