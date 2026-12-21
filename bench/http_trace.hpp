@@ -1,4 +1,4 @@
-// CUPTI-only extension of http_probe.cpp for the final warm code turn (docs/decode.md).
+// CUPTI window for the warm code turn or a single long-context request (docs/decode.md).
 #pragma once
 #include "profile.hpp"
 
@@ -64,14 +64,15 @@ static nlohmann::json breakdown(uint64_t start, uint64_t end) {
 static void sample() {
     static int count = 0;
     static uint64_t start = 0;
+    static const int end = std::getenv("RAM_CUPTI_EARLY") ? 128 : 1024;
     ++count;
-    if (count == 944) {
+    if (count == end - 80) {
         waits.reserve(64*40);
         profile::init();
-    } else if (count == 960) {
+    } else if (count == end - 64) {
         recording = true;
         start = profile::timestamp();
-    } else if (count == 1024) {
+    } else if (count == end) {
         recording = false;
         auto result = profile::summary(start, SIZE_MAX);
         result["pre_router"] = breakdown(start, start + result["window_ns"].get<uint64_t>());

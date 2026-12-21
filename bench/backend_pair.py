@@ -14,7 +14,7 @@ CAP = {"logits": 128, "trace": 256, "short": 768}
 
 def run(mode, i, path, plugin, static, cache):
     env = dict(os.environ, GGML_BACKEND_PATH=str(plugin))
-    if env.get("LD_PRELOAD") or "RAM_PROBE_LOGITS" in env or "RAM_CUPTI_API" in env:
+    if env.get("LD_PRELOAD") or any(k in env for k in ("RAM_PROBE_LOGITS", "RAM_CUPTI_API", "RAM_CUPTI_EARLY")):
         raise ValueError("clear diagnostic environment before running pairs")
     if mode == "logits":
         env.update(LD_PRELOAD=str(Path("build/probe/lib/probe.so").resolve(strict=True)),
