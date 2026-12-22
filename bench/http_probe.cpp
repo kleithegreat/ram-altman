@@ -94,6 +94,10 @@ int32_t llama_process(llama_context * ctx, llama_process_type type, llama_batch_
     stats = {};
 #ifdef RAM_CUPTI
     trace::pending = {};
+    const bool prefill = trace::window < trace::targets.size() && !batch->tokens.empty();
+    const int pos = prefill ? batch->tokens.front().pos[0] : 0;
+    const int n = batch->tokens.size();
+    if (prefill) trace::prefill_batch(ctx, pos, n, true);
 #endif
     routes.clear();
     active = true;
@@ -102,6 +106,10 @@ int32_t llama_process(llama_context * ctx, llama_process_type type, llama_batch_
     int32_t rc = fn(ctx, type, batch);
     pool_pos = -1;
     active = false;
+#ifdef RAM_CUPTI
+    if (prefill && rc) throw std::runtime_error("failed prefill batch");
+    if (prefill) trace::prefill_batch(ctx, pos, n, false);
+#endif
     if (capture && !batch->tokens.empty()) {
         std::string line = "probe: batch " + std::to_string(batch->tokens.front().pos[0]) + " " + routes;
         for (const auto & token : batch->tokens) line += " " + std::to_string(token.id);

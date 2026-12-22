@@ -42,7 +42,7 @@ def profile(path, log, ids, check, routed_layers):
         covered = wait["ns"] - wait["uncovered_ns"]
         check(n == 256 and wait["count"] == 64*routed_layers and 0 < wait["ns"] <= trace["window_ns"]
               and 0 < wait["kernel_ns"] <= covered <= min(wait["ns"], trace["busy_ns"])
-              and covered <= sum(wait[k+"_ns"] for k in ("kernel", "h2d", "d2h", "other_copy")),
+              and covered <= sum(wait[k+"_ns"] for k in ("kernel", "h2d", "d2h", "other_copy")) + wait.get("memset_ns", 0),
               "pre-router activity")
         for kernel in trace["top_kernels"]:
             if "launches" in kernel:

@@ -9,7 +9,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from bench import long_decode, long_logits, pool_report, residency, wave_summary
+from bench import long_decode, long_logits, phase_report, pool_report, residency, wave_summary
 
 
 def _sample_files() -> list[tuple[str, str]]:
@@ -21,6 +21,18 @@ def _sample_files() -> list[tuple[str, str]]:
 
 
 class LongDecodeTests(unittest.TestCase):
+    def test_profile_partition_counts_overlaps_once(self):
+        trace = dict(window_ns=100, busy_ns=70, kernel_h2d_ns=20, kernel=dict(ns=50), h2d=dict(ns=35),
+                     d2h=dict(ns=7), other_copy=dict(ns=0), memset=dict(ns=2), clipped_device=0,
+                     runtime_gap_ns=12, runtime={k: dict(gap_ns=5, ns=40)
+                                                 for k in ("memcpy_async", "stream_sync", "graph_launch", "other")})
+        self.assertEqual(phase_report.partition(trace),
+                         dict(kernel=50, h2d_only_vs_kernel=15, remaining_device=5,
+                              runtime_without_device=12, uncovered=18))
+        for key, val in [("kernel_h2d_ns", 0), ("runtime_gap_ns", 21), ("busy_ns", 80), ("clipped_device", 1)]:
+            with self.assertRaises(ValueError):
+                phase_report.partition({**trace, key: val})
+
     def test_cutoff_membership_is_not_order(self):
         scores = [4., 1., 1., 2., -float("inf")]
         for ids in [(0, 3, 1), (2, 3, 0)]:
