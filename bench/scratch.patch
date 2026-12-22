@@ -56,24 +56,7 @@
 +
  static bool ggml_gallocr_reserve_n_impl(
          ggml_gallocr_t galloc, struct ggml_cgraph * graph, const int * node_buffer_ids, const int * leaf_buffer_ids, bool no_alloc) {
-@@ -918,1 +958,16 @@
-+            extern bool ram_trim_active(void) __attribute__((weak));
-+            if (!no_alloc && ram_trim_active && ram_trim_active() &&
-+                !strcmp(ggml_backend_buft_name(galloc->bufts[i]), "CUDA0") &&
-+                cur_chunk_size > 64*1024*1024 && new_chunk_size <= 64*1024*1024) {
-+                GGML_ASSERT(c == 0 && galloc->buf_tallocs[i]->n_chunks == 1);
-+                new_chunk_size = 64*1024*1024;
-+                galloc->buf_tallocs[i]->chunks[c]->max_size = new_chunk_size;
-+                fprintf(stderr, "probe: scratch-trim %zu %zu\n", cur_chunk_size, new_chunk_size);
-+                realloc = true;
-+            }
-+            extern void ram_scratch_resize(size_t, size_t) __attribute__((weak));
-+            if (!no_alloc && ram_scratch_resize && cur_chunk_size && cur_chunk_size != new_chunk_size &&
-+                (realloc || new_chunk_size > cur_chunk_size) && !strcmp(ggml_backend_buft_name(galloc->bufts[i]), "CUDA0")) {
-+                ram_scratch_resize(cur_chunk_size, new_chunk_size);
-+            }
-             new_size += new_chunk_size;
-@@ -946,2 +996,7 @@
+@@ -961,2 +1001,7 @@
 +    if (!no_alloc) {
 +        save_ids(&galloc->plan_nodes, node_buffer_ids, graph->n_nodes);
 +        save_ids(&galloc->plan_leafs, leaf_buffer_ids, graph->n_leafs);
@@ -81,18 +64,18 @@
 +    }
      return true;
  }
-@@ -951,2 +996,3 @@
+@@ -966,2 +1011,3 @@
      GGML_ASSERT(ggml_gallocr_reserve_n_impl(galloc, graph, node_buffer_ids, leaf_buffer_ids, /*no_alloc =*/ true));
 +    report_scratch(galloc, galloc, "fit");
      for (int i = 0; i < galloc->n_buffers; i++) {
-@@ -985,2 +1031,6 @@
+@@ -1000,2 +1046,6 @@
 +            struct ggml_dyn_tallocr * a = galloc->buf_tallocs[buffer_id];
 +            size_t bytes = ggml_backend_buft_get_alloc_size(galloc->bufts[buffer_id], tensor);
 +            size_t end = tensor_alloc->addr.offset + aligned_offset(NULL, bytes, a->alignment);
 +            a->assigned = MAX(a->assigned, end);
              ggml_vbuffer_tensor_alloc(galloc->buffers[buffer_id], tensor, tensor_alloc->addr);
          } else {
-@@ -1067,3 +1117,7 @@
+@@ -1082,3 +1132,7 @@
 +    ggml_gallocr_t shadow = ggml_gallocr_new_n(galloc->bufts, galloc->n_buffers);
 +    GGML_ASSERT(ggml_gallocr_reserve_n_impl(shadow, graph, galloc->plan_nodes, galloc->plan_leafs, true));
 +
@@ -100,7 +83,7 @@
      for (int i = 0; i < galloc->n_buffers; i++) {
 +        galloc->buf_tallocs[i]->assigned = 0;
          if (galloc->buffers[i] != NULL) {
-@@ -1095,2 +1149,4 @@
+@@ -1110,2 +1164,4 @@
 +    report_scratch(galloc, shadow, "bind");
 +    ggml_gallocr_free(shadow);
      return true;

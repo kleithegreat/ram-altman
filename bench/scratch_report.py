@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import struct
 import subprocess
 
 if __package__:
@@ -159,27 +160,45 @@ def replay(path, binary, row, log, loans):
                 if sim["uploads_bytes"] - sim["decode_bytes"] != prefix:
                     raise ValueError("loan changed prefill")
             runs.append(sim)
-    return dict(session=row["session"], trace_sha256=hashlib.sha256(trace.read_bytes()).hexdigest(),
-                live_decode_bytes=fixed, live_uploads_bytes=row["uploads_bytes"], simulation=runs)
+    result = dict(session=row["session"], trace_sha256=hashlib.sha256(trace.read_bytes()).hexdigest(),
+                  live_decode_bytes=fixed, live_uploads_bytes=row["uploads_bytes"], simulation=runs)
+    if "victim" in row:
+        stats = row["victim"]
+        cmd = [binary, trace, str(row["cache_mib"]), "128", str(steps), str(stats["capacity"] >> 20), str(stats["steps"])]
+        sim = json.loads(subprocess.check_output(cmd))
+        fifo = sim.pop("fifo")
+        if sim != runs[0] or fifo != {k: stats[k] for k in ("capacity", "steps", "saved", "restored", "hits", "active_h2d")}:
+            raise ValueError("FIFO replay differs from live transfers")
+        result["fifo"] = fifo
+    return result
 
 
-def victim_summary(log, row):
-    opened, = re.findall(r"^probe: victim open (\d+) (\d+) (\d+)$", log, re.M)
-    credit, capacity, available = map(int, opened)
+def victim_summary(log, row, *, timing=False):
+    opened, = re.finditer(r"^probe: victim open (\d+) (\d+) (\d+)$", log, re.M)
+    credit, capacity, available = map(int, opened.groups())
     trim = row["scratch"]["trim"]
     if credit != trim["before"] - trim["after"] or not 0 < capacity <= credit or available-capacity < row["reserve_mib"]*2**20:
         raise ValueError("invalid victim budget")
     release, = re.finditer(r"^probe: victim free (\w+) (\d+) (\d+) (\d+) (\d+) (\d+)$", log, re.M)
     reason = release[1]
     size, written, served, hits, received = map(int, release.groups()[1:])
-    if size != capacity or reason not in ("kv", "scratch", "teardown"):
+    if size != capacity or reason not in ("kv", "scratch", "teardown") or opened.end() >= release.start():
         raise ValueError("invalid victim release")
+    if "probe: kv free " in log[:release.end()] or "probe: kv grow " in log[opened.start():release.end()]:
+        raise ValueError("KV changed before revocation")
+    steps = row["predicted_n"]-1
+    growth = [e for e in row["kv"]["growth"] if e["pos"] > row["prompt_n"]]
+    stats = dict(capacity=capacity, free_before=available, reason=reason, saved=written,
+                 restored=served, hits=hits, active_h2d=received)
+    if timing:
+        if reason != "teardown" or growth or not 0 < received+served <= row["uploads_bytes"]:
+            raise ValueError("timing requires a full decode loan")
+        return dict(stats, steps=steps, decode_h2d=received, decode_logical=received+served)
     batches = re.findall(r"^probe: sample .+$", log, re.M)
     active = len(re.findall(r"^probe: sample ", log[:release.start()], re.M))-1
-    steps = row["predicted_n"]-1
-    if not 0 < active <= steps or len(batches) != steps+1:
+    if (not 0 < active <= steps or len(batches) != steps+1 or
+            len(re.findall(r"^probe: sample ", log[:opened.start()], re.M)) != 1):
         raise ValueError("incomplete victim window")
-    growth = [e for e in row["kv"]["growth"] if e["pos"] > row["prompt_n"]]
     if reason == "kv":
         if not growth or growth[0]["pos"] != row["prompt_n"]+active or log.index(
                 f"probe: kv grow {growth[0]['pos']} ") < release.end():
@@ -189,9 +208,56 @@ def victim_summary(log, row):
     transfers = [int(s.split()[7]) for s in batches[1:]]
     if received != sum(transfers[:active]):
         raise ValueError("victim misses disagree with forwarded H2D bytes")
-    return dict(capacity=capacity, free_before=available, reason=reason, steps=active, saved=written,
-                restored=served, hits=hits, active_h2d=received, decode_h2d=sum(transfers),
-                decode_logical=sum(transfers)+served)
+    return dict(stats, steps=active, decode_h2d=sum(transfers), decode_logical=sum(transfers)+served)
+
+
+def timing_report(path):
+    row = long_logits.audit_session(path)
+    log = (path / "server.log").read_text()
+    if (row["settings"]["speculative"] != "none" or row["truncated"] or row["cache_n"] or
+            row["static"] or row["predicted_n"] < 2 or (path / "routes.bin").exists() or
+            (path / "logits.bin").exists() or re.search(r"^probe: (?!kv |victim |scratch-trim |window )", log, re.M)):
+        raise ValueError("expected trim-only plain decoding without capture")
+    trim, = re.finditer(r"^probe: scratch-trim (\d+) (\d+)$", log, re.M)
+    before, after = map(int, trim.groups())
+    if not before > after == 64*2**20 or "probe: victim " in log[:trim.end()] or "probe: kv grow " in log[trim.end():]:
+        raise ValueError("invalid timing trim")
+    row["scratch"] = dict(trim=dict(before=before, after=after))
+    row["reserve_mib"] = int(re.search(r"compute=\d+ reserve=(\d+)", log)[1])
+    if row["reserve_mib"] != 768:
+        raise ValueError("timing requires the 768 MiB reserve")
+    row["kv"] = kv_growth(log, row["ctx"], row["prompt_n"], row["predicted_n"])
+    start = row["prompt_n"]
+    expected = [("trim", start)]
+    if "probe: victim " in log:
+        expected.extend([("open", start), ("free", start+row["predicted_n"]-1)])
+        row["victim"] = victim_summary(log, row, timing=True)
+    if [(kind, int(pos)) for kind, pos in re.findall(r"^probe: window (\w+) (\d+)$", log, re.M)] != expected:
+        raise ValueError("wrong timing window")
+    row["timing_mode"] = "trim-only"
+    return row
+
+
+def route_trace(path):
+    data = bytearray((path / "routes.bin").read_bytes())
+    if data[:16] != struct.pack("<4sIII", b"MCT1", 41, 8, 13):
+        raise ValueError("expected IQ3_XXS lookup trace")
+    offset, splits = 16, set()
+    for _ in range(13):
+        device, experts, layers = struct.unpack_from("<III", data, offset)
+        if device or experts != 256 or not 1 <= layers <= 40:
+            raise ValueError("invalid cache group")
+        offset += 12+4*layers
+        split, total, _, _, alignment, tensors = struct.unpack_from("<ddQQQI", data, offset)
+        if not 1 <= split == total <= 1e15 or alignment != 128 or tensors != 3:
+            raise ValueError("invalid single-device allocation")
+        splits.add(split)
+        # Free device memory varies at startup; the single-device share is always one.
+        data[offset:offset+16] = bytes(16)
+        offset += 44+8*tensors
+    if len(splits) != 1 or offset >= len(data):
+        raise ValueError("incomplete cache trace or inconsistent device split")
+    return data, splits.pop(), hashlib.sha256(data[offset:]).hexdigest()
 
 
 def victim_pair(control, path, row):
@@ -208,6 +274,12 @@ def victim_pair(control, path, row):
     if ("probe: victim " in log or row["uploads_bytes"] != base["uploads_bytes"] or
             sum(transfers) != stats["decode_logical"] or sum(transfers[:steps]) != stats["active_h2d"]+stats["restored"]):
         raise ValueError("control traffic differs from logical victim fills")
+    if (path / "routes.bin").exists() or (control / "routes.bin").exists():
+        original, base_split, _ = route_trace(control)
+        candidate, split, digest = route_trace(path)
+        if original != candidate:
+            raise ValueError("different expert lookup records or group layout")
+        row["route_comparison"] = dict(records_sha256=digest, control_split=base_split, split=split)
     stats.update(control=base["session"], control_active_h2d=sum(transfers[:steps]),
                  control_after_h2d=sum(transfers[steps:]), matched_logits=comparison["compared_rows"])
 
@@ -243,13 +315,16 @@ if __name__ == "__main__":
     parser.add_argument("--replay", type=Path, help="cache-replay executable; emit audited trace simulations")
     parser.add_argument("--loan", type=int, action="append", default=[], help="simulate a decode-only loan in MiB")
     parser.add_argument("--victim-control", type=Path, help="require matching logits and cache traffic vs this session")
+    parser.add_argument("--timing", action="store_true", help="audit trim.so sessions with lifecycle logging only")
     args = parser.parse_args()
     if args.loan and not args.replay:
         parser.error("--loan requires --replay")
     if args.victim_control and args.replay:
         parser.error("run replay and paired comparison separately")
+    if args.timing and (args.victim_control or args.replay):
+        parser.error("timing sessions have no logit or route capture")
     for session in args.sessions:
-        result = report(session, args.replay, args.loan)
+        result = timing_report(session) if args.timing else report(session, args.replay, args.loan)
         if args.victim_control:
             victim_pair(args.victim_control, session, result)
         print(json.dumps(result, separators=(",", ":")))

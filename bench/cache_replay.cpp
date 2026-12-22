@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <fstream>
 #include <stdexcept>
 #include <vector>
@@ -23,6 +24,8 @@ template<class T> T read(std::istream & in) {
 struct group {
     moe_cache_lru policy;
     size_t bytes;
+    std::array<size_t, 3> strides;
+    std::vector<int> owners;
     int base, expanded;
 
     void lend() {
@@ -90,6 +93,42 @@ struct group {
     }
 };
 
+// Replay the live FIFO independently, identifying slices by (layer, expert, tensor).
+struct fifo {
+    size_t capacity = 0, end = 0, saved = 0, restored = 0, hits = 0, forwarded = 0;
+    std::deque<std::pair<size_t, int>> entries;
+    std::array<bool, 40*256*3> present{};
+
+    void upload(group & g, int layer, const std::vector<moe_cache_lru::fill> & fills) {
+        for (int ip = 0; ip < 3; ++ip) {
+            size_t size = g.strides[ip];
+            require(size <= capacity);
+            for (auto f : fills) {
+                int old = g.owners.at(f.slot)*3 + ip;
+                if (old >= 0 && !present[old]) {
+                    size_t left = capacity - end%capacity;
+                    if (left < size) end += left;
+                    entries.emplace_back(end, old);
+                    present[old] = true;
+                    end += size;
+                    saved += size;
+                    while (end-entries.front().first > capacity) {
+                        present[entries.front().second] = false;
+                        entries.pop_front();
+                    }
+                }
+                if (present[(layer*256+f.expert)*3+ip]) {
+                    restored += size;
+                    ++hits;
+                } else {
+                    forwarded += size;
+                }
+            }
+        }
+        for (auto f : fills) g.owners[f.slot] = layer*256+f.expert;
+    }
+};
+
 int number(const char * s) {
     size_t n;
     int result = std::stoi(s, &n);
@@ -99,13 +138,19 @@ int number(const char * s) {
 }
 
 int main(int argc, char ** argv) try {
-    if (argc != 4 && argc != 6) throw std::runtime_error(
-        "usage: cache-replay routes.bin budget-MiB half-life-tokens (0 = LRU) [decode-steps loan-MiB]");
+    if (argc != 4 && argc != 6 && argc != 7) throw std::runtime_error(
+        "usage: cache-replay routes.bin budget-MiB half-life-tokens (0 = LRU) [decode-steps loan-MiB [fifo-steps]]");
     std::ifstream in(argv[1], std::ios::binary);
     const int mib = number(argv[2]);
     const int half_life = number(argv[3]);
-    const int steps = argc == 6 ? number(argv[4]) : 0;
+    const int steps = argc >= 6 ? number(argv[4]) : 0;
     const int loan = argc == 6 ? number(argv[5]) : 0;
+    const int active = argc == 7 ? number(argv[6]) : 0;
+    fifo victims;
+    if (argc == 7) {
+        victims.capacity = number(argv[5])*1048576ULL;
+        require(victims.capacity && active > 0 && active <= steps);
+    }
     require(half_life <= 128 && (!loan || steps));
     require(mib >= 512 && read<uint32_t>(in) == 0x3154434d && read<int>(in) == 41 && read<int>(in) == 8);
     const int count = read<int>(in);
@@ -134,6 +179,7 @@ int main(int argc, char ** argv) try {
         for (int i = 0; i < 3; ++i) {
             size_t size = read<uint64_t>(in);
             require(size && size <= 1048576 && size % 128 == 0);
+            g.strides[i] = size;
             g.bytes += size;
         }
         require(bytes == g.bytes*256*n && total >= bytes);
@@ -143,6 +189,7 @@ int main(int argc, char ** argv) try {
         const int added = int(double(loan*1048576ULL)*bytes/total/g.bytes);
         g.expanded = std::min(n*256, capacity+added);
         require(capacity >= 8);
+        if (active) g.owners.assign(capacity, -1);
         allocated += (capacity+1)*g.bytes;
         extra += (g.expanded-capacity)*g.bytes;
         g.policy.init(41, 256, capacity);
@@ -185,6 +232,7 @@ int main(int argc, char ** argv) try {
         }
         size_t hit;
         require(g.policy.plan(l, ids, n, n/8, 8, 0, [](size_t) { return size_t(0); }, fills, cpu, hit));
+        if (single && decode_lookups <= size_t(active)*40) victims.upload(g, l, fills);
         ++lookups;
         hits += hit;
         misses += fills.size();
@@ -197,7 +245,12 @@ int main(int argc, char ** argv) try {
     size_t dropped = 0;
     for (auto & g : groups) dropped += g.reclaim();
     require(dropped <= extra);
-    std::printf("{\"cache_mib\":%d,\"half_life\":%d,\"allocated\":%zu,\"lookups\":%zu,"
+    std::printf("{");
+    if (active) {
+        std::printf("\"fifo\":{\"capacity\":%zu,\"steps\":%d,\"saved\":%zu,\"restored\":%zu,\"hits\":%zu,\"active_h2d\":%zu},",
+                    victims.capacity, active, victims.saved, victims.restored, victims.hits, victims.forwarded);
+    }
+    std::printf("\"cache_mib\":%d,\"half_life\":%d,\"allocated\":%zu,\"lookups\":%zu,"
                 "\"hits\":%zu,\"misses\":%zu,\"uploads_bytes\":%zu,\"calls\":%zu,"
                 "\"steps\":%d,\"loan_mib\":%d,\"extra_bytes\":%zu,\"decode_bytes\":%zu,\"discarded_bytes\":%zu}\n",
                 mib, half_life, allocated, lookups, hits, misses, bytes, calls, steps, loan, extra, steps ? bytes-prefix : 0,

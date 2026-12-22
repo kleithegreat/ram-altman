@@ -118,6 +118,14 @@ Synchronize the device, invalidate all FIFO and owner records and free the alloc
 
 To check the paired result, use `python3 -B bench/scratch_report.py --victim-control NO_LOAN WITH_LOAN` on the captured sessions. This requires a full logit and ID match, identical scheduled routes and the same logical cache-fill bytes inside and outside the loan window. For independent MCT1 validation, run the `--replay` command without `--loan`. Count D2D hits as logical fills for that comparison.
 
+Replay also reconstructs the physical FIFO from the **logical** fills in tensor-major order. Its keys are layer, expert and tensor numbers instead of addresses. Start with unknown slot owners, process only the active steps and model wrap gaps. Require exact agreement on save bytes, restore bytes, hits and forwarded H2D. This matched all three 16K traces. To simulate a FIFO using a no-loan trace, use `cache-replay routes.bin 2048 128 1023 768 1023`. The final argument is the number of steps before revocation; omitting it models expanded banks instead.
+
+### 200K live loan
+
+The 768 MiB FIFO was active for all 1,023 decode steps and freed at teardown. [Measured decode cache fills](../results/wave5-victim.jsonl) sent **58.566 GB** from the host instead of **78.885 GB** (−25.76%). This required 73.581 GB of device saves and 20.318 GB of restores across 53,449 hits. Replay matched all four counters exactly. The expanded-bank **simulation** saved more (30.49%) and would avoid these D2D copies, but requires a way to safely change the live banks. Neither experiment saves the bulk prefill uploads.
+
+The two 200K sessions had 2,290 / 1,479 MiB free after the request and read 3.14 / 4.93 GB. The loan opened with 2,246 MiB free. All **1,024 FP32 rows and sampled IDs** matched the no-loan growth/trim control (`9c600a78…` logits). All **41,065 expert lookup records** were byte-identical (`1467403e…`). The MCT1 files differ only in 13 copies of the startup device split and its sum. The ratio is exactly one in each group; the paired audit checks that before ignoring the two fields. Compare raw lookup records as well as the scheduled `L/C/G` layer types.
+
 ### Two ties after revocation
 
 Three different 1,024-draw trajectories occurred in the 7,472-token test. Each was reproduced **with and without** the loan, byte-for-byte across all 1,024 FP32 rows and with matching sampled IDs. Both first differences were after step 720. [Window captures](../results/wave5-pools.jsonl) and [full comparisons](../results/wave5-parity.jsonl) use zero-based rows:
@@ -128,3 +136,14 @@ Three different 1,024-draw trajectories occurred in the 7,472-token test. Each w
 | 834 / 23 | 466 vs 846 | 847 | `7d79b82f` vs `1029c058` |
 
 The second comparison is on the 1,723 path. In each case, starting with the first choice and requesting the second on a **no-loan** run reproduced the other capture. These are counterfactual reproductions, not direct observations of pool membership on the original uncaptured steps. Use the current `.#probe` with `RAM_PROBE_POOLS`, `RAM_POOL_ROW`, `RAM_POOL_LAYER` and `RAM_POOL_PICK` as in [Wave 4](wave4.md). An earlier diagnostic stopped before row 822 because an old probe ignored `RAM_POOL_LAYER` and expected a layer-39 tie; that incomplete run is excluded.
+
+### Timing protocol
+
+For the same 200K request and 1,024 draws, replace the `LD_PRELOAD` and probe environment above with:
+
+```bash
+LD_PRELOAD="$PWD/build/w5-scratch/lib/trim.so:$PWD/build/w5-growth/lib/growth.so" \
+RAM_TRIM_AT=200376 RAM_VICTIM_MIB=768 \
+```
+
+Omit `RAM_VICTIM_MIB` for the control. Both use [the same trim](../bench/trim.patch) and incremental KV. The `.#scratch` output builds `trim.so` without shadow allocation, per-binding accounting or graph logs. Exclude `probe.so`, route capture, logit dumps and profiler hooks. The remaining lifetime messages still flag the run as instrumented in `long_decode`; `python3 -B bench/scratch_report.py --timing SESSION…` checks for those alone and requires that any loan last through teardown. Compare response hashes, logical fills, VRAM, OS reads and `(predicted_n - 1) / decode_seconds`. This isolates the FIFO at fixed placement. It is a capped decode comparison; it cannot establish complete-answer time or recall.

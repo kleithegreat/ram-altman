@@ -72,9 +72,42 @@ probe: kv grow 8192 16384 120 40
 probe: sample 97 0 0 0 0 71"""
         self.assertEqual(scratch_report.victim_summary(log, row)["decode_logical"], 248)
         for bad in (log.replace("1 49", "1 50"), log.replace("1049088", "1049087"),
+                    log.replace("sample 98", "kv grow 9999 16384 120 40\nprobe: sample 98"),
                     "probe: kv grow 8192 16384 120 40\n"+log):
             with self.assertRaises(ValueError):
                 scratch_report.victim_summary(bad, row)
+
+    def test_timing_loan_requires_full_lifetime(self):
+        row = dict(prompt_n=1024, predicted_n=3, reserve_mib=1, uploads_bytes=200, scratch=dict(trim=dict(before=1024, after=256)),
+                   kv=dict(growth=[dict(pos=0)]))
+        log = "probe: victim open 768 512 1049088\nprobe: victim free teardown 512 256 128 1 49\n"
+        self.assertEqual(scratch_report.victim_summary(log, row, timing=True)["active_h2d"], 49)
+        for bad in (log.replace("teardown", "scratch"), log.replace("128 1 49", "128 1 99"), "probe: kv free 20 120\n"+log,
+                    "\n".join(reversed(log.splitlines()))):
+            with self.assertRaises(ValueError):
+                scratch_report.victim_summary(bad, row, timing=True)
+
+    def test_route_comparison_ignores_only_unit_device_share(self):
+        def trace(split, expert=7):
+            buf = struct.pack("<4sIII", b"MCT1", 41, 8, 13)
+            for i in range(13):
+                layers = list(range(i, 40, 13))
+                buf += struct.pack(f"<III{len(layers)}I", 0, 256, len(layers), *layers)
+                buf += struct.pack("<ddQQQIQQQ", split, split, 98304*len(layers), 3932160, 128, 3, 128, 128, 128)
+            return buf + struct.pack("<11i", 0, 8, 8, *range(7), expert)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            f = path / "routes.bin"
+            f.write_bytes(trace(1000))
+            data, _, records = scratch_report.route_trace(path)
+            f.write_bytes(trace(2000))
+            self.assertEqual(scratch_report.route_trace(path), (data, 2000, records))
+            f.write_bytes(trace(1000, 8))
+            self.assertNotEqual(scratch_report.route_trace(path)[2], records)
+            f.write_bytes(trace(1000).replace(struct.pack("<d", 1000), struct.pack("<d", 500), 1))
+            with self.assertRaises(ValueError):
+                scratch_report.route_trace(path)
 
     def test_profile_partition_counts_overlaps_once(self):
         trace = dict(window_ns=100, busy_ns=70, kernel_h2d_ns=20, kernel=dict(ns=50), h2d=dict(ns=35),

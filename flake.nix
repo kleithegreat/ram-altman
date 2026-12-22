@@ -153,13 +153,17 @@
       runner = mkRunner false;
       scratch = pkgs.runCommandCC "ram-scratch-probe" { buildInputs = [ llama ]; } ''
         mkdir -p $out/lib
-        patch -F0 -o scratch.c ${llama.src}/ggml/src/ggml-alloc.c < ${./bench/scratch.patch}
+        patch -F0 -o trim.c ${llama.src}/ggml/src/ggml-alloc.c < ${./bench/trim.patch}
+        patch -F0 -o scratch.c trim.c < ${./bench/scratch.patch}
         # Reuse the allocator's four private hash functions, which libggml-base hides.
         sed -n '/^struct ggml_hash_set ggml_hash_set_new(/,/^struct hash_map {/p' ${llama.src}/ggml/src/ggml.c \
-          | sed '$d;s/GGML_MALLOC/malloc/g;s/GGML_CALLOC/calloc/g;s/GGML_FREE/free/g' >> scratch.c
+          | sed '$d;s/GGML_MALLOC/malloc/g;s/GGML_CALLOC/calloc/g;s/GGML_FREE/free/g' > hash.inc
         echo '{ global: ggml_gallocr_*; local: *; };' > exports.map
-        gcc -std=c11 -DNDEBUG -O2 -fPIC -shared -isystem ${llama.src}/ggml/src scratch.c \
-          -Wl,--version-script=exports.map,-z,defs -lggml-base -o $out/lib/scratch.so
+        for name in scratch trim; do
+          cat hash.inc >> "$name.c"
+          gcc -std=c11 -DNDEBUG -O2 -fPIC -shared -isystem ${llama.src}/ggml/src "$name.c" \
+            -Wl,--version-script=exports.map,-z,defs -lggml-base -o "$out/lib/$name.so"
+        done
       '';
       cache-replay = pkgs.runCommandCC "ram-cache-replay" { buildInputs = [ llama ]; } ''
         mkdir -p $out/bin

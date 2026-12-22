@@ -30,6 +30,7 @@ struct victim_cache {
         if (buffer) {
             banks = source;
             GGML_ASSERT(ggml_backend_buffer_get_size(buffer) == capacity);
+            std::fprintf(stderr, "probe: window open %zu\n", processed-1);
             std::fprintf(stderr, "probe: victim open %zu %zu %zu\n", credit, capacity, avail);
         } else {
             std::fprintf(stderr, "probe: victim skipped %zu %zu\n", capacity, avail);
@@ -48,6 +49,7 @@ struct victim_cache {
         owners.clear();
         resident.clear();
         ggml_backend_buffer_free(old);
+        if (std::string_view(reason) == "teardown") std::fprintf(stderr, "probe: window free %zu\n", processed);
         std::fprintf(stderr, "probe: victim free %s %zu %zu %zu %zu %zu\n",
                      reason, capacity, written, served, hits, received);
     }
@@ -104,7 +106,10 @@ victim_cache victims;
 
 extern "C" void ram_scratch_resize(size_t before, size_t after) {
     if (after > before) victims.revoke("scratch");
-    else if (trimming && !victims.capacity && std::getenv("RAM_VICTIM_MIB")) victims.credit = before-after;
+    else if (trimming) {
+        std::fprintf(stderr, "probe: window trim %zu\n", processed-1);
+        if (!victims.capacity && std::getenv("RAM_VICTIM_MIB")) victims.credit = before-after;
+    }
 }
 
 void ggml_backend_tensor_set_async(ggml_backend_t backend, ggml_tensor * t, const void * data, size_t off, size_t n) {

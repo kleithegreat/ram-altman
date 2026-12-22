@@ -1,0 +1,21 @@
+--- ggml-alloc.c
++++ trim.c
+@@ -917,3 +917,18 @@
+             size_t new_chunk_size = ggml_dyn_tallocr_max_size(galloc->buf_tallocs[i], c);
++            extern bool ram_trim_active(void) __attribute__((weak));
++            if (!no_alloc && ram_trim_active && ram_trim_active() &&
++                !strcmp(ggml_backend_buft_name(galloc->bufts[i]), "CUDA0") &&
++                cur_chunk_size > 64*1024*1024 && new_chunk_size <= 64*1024*1024) {
++                GGML_ASSERT(c == 0 && galloc->buf_tallocs[i]->n_chunks == 1);
++                new_chunk_size = 64*1024*1024;
++                galloc->buf_tallocs[i]->chunks[c]->max_size = new_chunk_size;
++                fprintf(stderr, "probe: scratch-trim %zu %zu\n", cur_chunk_size, new_chunk_size);
++                realloc = true;
++            }
++            extern void ram_scratch_resize(size_t, size_t) __attribute__((weak));
++            if (!no_alloc && ram_scratch_resize && cur_chunk_size && cur_chunk_size != new_chunk_size &&
++                (realloc || new_chunk_size > cur_chunk_size) && !strcmp(ggml_backend_buft_name(galloc->bufts[i]), "CUDA0")) {
++                ram_scratch_resize(cur_chunk_size, new_chunk_size);
++            }
+             new_size += new_chunk_size;
+             if (new_chunk_size > cur_chunk_size) {
