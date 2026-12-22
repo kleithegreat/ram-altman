@@ -179,12 +179,18 @@ int32_t llama_process(llama_context * ctx, llama_process_type type, llama_batch_
         const size_t end = std::min(rows, (processed+8191)/8192*8192);
         if (end > committed) {
             GGML_ASSERT(cudaSetDevice(0) == cudaSuccess);
+            const size_t renew = victims.renewable;
+            GGML_ASSERT(!renew || (trimming && victims.buffer && size_t(pos) == committed));
             victims.revoke("kv");
             check(cuCtxSynchronize());
             for (auto & a : caches) a.grow(end);
             check(cuCtxSynchronize());
             committed = end;
             std::fprintf(stderr, "probe: kv grow %d %zu %zu %zu\n", pos, end, caches[0].total, caches[1].total);
+            if (renew) {
+                victims = {};
+                victims.credit = renew;
+            }
         }
     }
     return fn(ctx, type, batch);

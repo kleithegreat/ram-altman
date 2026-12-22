@@ -4,7 +4,7 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 
 ## Resume here
 
-**Active: [Wave 5 — reclaim VRAM](wave5.md#results).** A 200K diagnostic mapped KV incrementally and released 875 MiB of decode scratch. A [768 MiB FIFO](wave5.md#200k-live-loan) cut decode H2D 25.76% at the cost of 93.90 GB D2D. All 1,024 FP32 rows and 41,065 expert lookup records matched. [Capped A/B/B/A](wave5.md#200k-capped-timing) improved 63.99 → 69.29 committed tok/s. Next test a fresh loan after synchronous revocation and KV growth, then compare complete answers.
+**Active: [Wave 5 — reclaim VRAM](wave5.md#results).** A 200K diagnostic mapped KV incrementally and released 875 MiB of decode scratch. A [768 MiB FIFO](wave5.md#200k-live-loan) cut decode H2D 25.76% at the cost of 93.90 GB D2D. All 1,024 FP32 rows and 41,065 expert lookup records matched. [Capped A/B/B/A](wave5.md#200k-capped-timing) improved 63.99 → 69.29 committed tok/s. [Renewal after growth](wave5.md#renewal-after-growth) passed the 16K boundary test. Compare complete answers on the same trajectory.
 
 **[Wave 4 results](wave4.md).** Two actual top-512 ties explain distinct forms of variability: one alternate pool reproduced the archived row-3,848 hash, another at row 5,714 [reproduced the sampled branch](wave4.md#a-second-tie-changes-the-sampled-path) 56 draws later. Offload minimum four restored 128-row agreement across placements but changed the baseline. Keep defaults. Two [200K profiles](wave4.md#conditional-ceilings-and-priority) found no kernel/H2D overlap. H2D occupied 49% of sampled prefill time, with a further 25–27% in `cudaMemcpyAsync` outside device work. Bulk expert transfers totaled **3.21 TB** per 200K prompt.
 
@@ -46,7 +46,7 @@ The matched warm 200K answer spent 350 of 549 seconds in prefill (64%). Its serv
 
 **Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging, readahead and async MoE](../src/staging.cpp) → [SM86 fusion v2 kernels](../kernels/fused2-kernels.cuh). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`.
 
-**Last checks:** `nix flake check`, 64 Python tests, [repaired synthetic checker](decode.md#synthetic-parity) matching 8,660,800 bytes across three builds, paired logits, full CUPTI profiles, short sessions and six live API checks. The Q8_0 trace confirmed both sparse kernels and 128 matching logit rows. Flake checks alone do not run CUDA.
+**Last checks:** `nix flake check`, 65 Python tests, [repaired synthetic checker](decode.md#synthetic-parity) matching 8,660,800 bytes across three builds, paired logits, full CUPTI profiles, short sessions and six live API checks. The Q8_0 trace confirmed both sparse kernels and 128 matching logit rows. Flake checks alone do not run CUDA.
 
 ## Optimization order
 

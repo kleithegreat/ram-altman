@@ -164,7 +164,9 @@ def replay(path, binary, row, log, loans):
                   live_decode_bytes=fixed, live_uploads_bytes=row["uploads_bytes"], simulation=runs)
     if "victim" in row:
         stats = row["victim"]
-        cmd = [binary, trace, str(row["cache_mib"]), "128", str(steps), str(stats["capacity"] >> 20), str(stats["steps"])]
+        windows = stats.get("windows", [stats])
+        cmd = [binary, trace, str(row["cache_mib"]), "128", str(steps), str(stats["capacity"] >> 20),
+               *(str(w["steps"]) for w in windows)]
         sim = json.loads(subprocess.check_output(cmd))
         fifo = sim.pop("fifo")
         if sim != runs[0] or fifo != {k: stats[k] for k in ("capacity", "steps", "saved", "restored", "hits", "active_h2d")}:
@@ -174,41 +176,61 @@ def replay(path, binary, row, log, loans):
 
 
 def victim_summary(log, row, *, timing=False):
-    opened, = re.finditer(r"^probe: victim open (\d+) (\d+) (\d+)$", log, re.M)
-    credit, capacity, available = map(int, opened.groups())
+    opens = list(re.finditer(r"^probe: victim open (\d+) (\d+) (\d+)$", log, re.M))
+    frees = list(re.finditer(r"^probe: victim free (\w+) (\d+) (\d+) (\d+) (\d+) (\d+)$", log, re.M))
+    if not opens or len(opens) != len(frees) or "probe: victim skipped " in log:
+        raise ValueError("missing victim allocation or release")
     trim = row["scratch"]["trim"]
-    if credit != trim["before"] - trim["after"] or not 0 < capacity <= credit or available-capacity < row["reserve_mib"]*2**20:
-        raise ValueError("invalid victim budget")
-    release, = re.finditer(r"^probe: victim free (\w+) (\d+) (\d+) (\d+) (\d+) (\d+)$", log, re.M)
-    reason = release[1]
-    size, written, served, hits, received = map(int, release.groups()[1:])
-    if size != capacity or reason not in ("kv", "scratch", "teardown") or opened.end() >= release.start():
-        raise ValueError("invalid victim release")
-    if "probe: kv free " in log[:release.end()] or "probe: kv grow " in log[opened.start():release.end()]:
-        raise ValueError("KV changed before revocation")
     steps = row["predicted_n"]-1
-    growth = [e for e in row["kv"]["growth"] if e["pos"] > row["prompt_n"]]
-    stats = dict(capacity=capacity, free_before=available, reason=reason, saved=written,
-                 restored=served, hits=hits, active_h2d=received)
-    if timing:
-        if reason != "teardown" or growth or not 0 < received+served <= row["uploads_bytes"]:
-            raise ValueError("timing requires a full decode loan")
-        return dict(stats, steps=steps, decode_h2d=received, decode_logical=received+served)
-    batches = re.findall(r"^probe: sample .+$", log, re.M)
-    active = len(re.findall(r"^probe: sample ", log[:release.start()], re.M))-1
-    if (not 0 < active <= steps or len(batches) != steps+1 or
-            len(re.findall(r"^probe: sample ", log[:opened.start()], re.M)) != 1):
+    prompt = row["prompt_n"]
+    growth = [e["pos"] for e in row["kv"]["growth"] if e["pos"] > prompt]
+    samples = list(re.finditer(r"^probe: sample .+$", log, re.M))
+    if not timing and len(samples) != steps+1:
         raise ValueError("incomplete victim window")
-    if reason == "kv":
-        if not growth or growth[0]["pos"] != row["prompt_n"]+active or log.index(
-                f"probe: kv grow {growth[0]['pos']} ") < release.end():
-            raise ValueError("loan retained across KV growth")
-    elif reason == "teardown" and (growth or active != steps):
-        raise ValueError("unexpected victim lifetime")
-    transfers = [int(s.split()[7]) for s in batches[1:]]
-    if received != sum(transfers[:active]):
-        raise ValueError("victim misses disagree with forwarded H2D bytes")
-    return dict(stats, steps=active, decode_h2d=sum(transfers), decode_logical=sum(transfers)+served)
+    transfers = [int(s[0].split()[7]) for s in samples[1:]]
+    windows = []
+    start = last = 0
+    for i, (opened, release) in enumerate(zip(opens, frees)):
+        credit, capacity, available = map(int, opened.groups())
+        if (credit != trim["before"]-trim["after"] or not 0 < capacity <= credit or
+                available-capacity < row["reserve_mib"]*2**20 or (i and capacity != windows[0]["capacity"])):
+            raise ValueError("invalid victim budget")
+        reason = release[1]
+        size, written, served, hits, received = map(int, release.groups()[1:])
+        if size != capacity or not last <= opened.start() < release.start():
+            raise ValueError("invalid victim release")
+        if "probe: kv free " in log[:release.end()] or "probe: kv grow " in log[opened.start():release.end()]:
+            raise ValueError("KV changed before revocation")
+        if reason == "kv" and i < len(growth):
+            end = growth[i]-prompt
+            last = log.index(f"probe: kv grow {growth[i]} ")
+            if last < release.end():
+                raise ValueError("loan retained across KV growth")
+        elif reason == "teardown" and i == len(growth) and i+1 == len(opens):
+            end = steps
+        elif reason == "scratch" and not timing and i+1 == len(opens):
+            end = sum(s.start() < release.start() for s in samples)-1
+        else:
+            raise ValueError("unexpected victim lifetime")
+        if not start < end <= steps or not received+served:
+            raise ValueError("empty victim window")
+        if not timing:
+            if (sum(s.start() < opened.start() for s in samples) != start+1 or
+                    sum(s.start() < release.start() for s in samples) != end+1 or
+                    received != sum(transfers[start:end])):
+                raise ValueError("victim window disagrees with sampled transfers")
+        windows.append(dict(capacity=capacity, free_before=available, reason=reason, steps=end-start,
+                            saved=written, restored=served, hits=hits, active_h2d=received))
+        start = end
+    stats = windows[-1].copy()
+    if len(windows) > 1:
+        stats.update(windows=windows, free_before=min(w["free_before"] for w in windows))
+        for key in ("steps", "saved", "restored", "hits", "active_h2d"):
+            stats[key] = sum(w[key] for w in windows)
+    total = stats["active_h2d"] if timing else sum(transfers)
+    if timing and (stats["reason"] != "teardown" or total+stats["restored"] > row["uploads_bytes"]):
+        raise ValueError("timing requires a full decode loan")
+    return dict(stats, decode_h2d=total, decode_logical=total+stats["restored"])
 
 
 def timing_report(path):
@@ -220,7 +242,7 @@ def timing_report(path):
         raise ValueError("expected trim-only plain decoding without capture")
     trim, = re.finditer(r"^probe: scratch-trim (\d+) (\d+)$", log, re.M)
     before, after = map(int, trim.groups())
-    if not before > after == 64*2**20 or "probe: victim " in log[:trim.end()] or "probe: kv grow " in log[trim.end():]:
+    if not before > after == 64*2**20 or "probe: victim " in log[:trim.end()]:
         raise ValueError("invalid timing trim")
     row["scratch"] = dict(trim=dict(before=before, after=after))
     row["reserve_mib"] = int(re.search(r"compute=\d+ reserve=(\d+)", log)[1])
@@ -230,8 +252,11 @@ def timing_report(path):
     start = row["prompt_n"]
     expected = [("trim", start)]
     if "probe: victim " in log:
-        expected.extend([("open", start), ("free", start+row["predicted_n"]-1)])
-        row["victim"] = victim_summary(log, row, timing=True)
+        stats = row["victim"] = victim_summary(log, row, timing=True)
+        for window in stats.get("windows", [stats]):
+            expected.append(("open", start))
+            start += window["steps"]
+            expected.append(("free", start))
     if [(kind, int(pos)) for kind, pos in re.findall(r"^probe: window (\w+) (\d+)$", log, re.M)] != expected:
         raise ValueError("wrong timing window")
     row["timing_mode"] = "trim-only"

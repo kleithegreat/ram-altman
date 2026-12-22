@@ -138,18 +138,24 @@ int number(const char * s) {
 }
 
 int main(int argc, char ** argv) try {
-    if (argc != 4 && argc != 6 && argc != 7) throw std::runtime_error(
-        "usage: cache-replay routes.bin budget-MiB half-life-tokens (0 = LRU) [decode-steps loan-MiB [fifo-steps]]");
+    if (argc != 4 && argc < 6) throw std::runtime_error(
+        "usage: cache-replay routes.bin budget-MiB half-life-tokens (0 = LRU) [decode-steps loan-MiB [fifo-steps ...]]");
     std::ifstream in(argv[1], std::ios::binary);
     const int mib = number(argv[2]);
     const int half_life = number(argv[3]);
     const int steps = argc >= 6 ? number(argv[4]) : 0;
     const int loan = argc == 6 ? number(argv[5]) : 0;
-    const int active = argc == 7 ? number(argv[6]) : 0;
+    int active = 0;
+    std::deque<size_t> starts;
     fifo victims;
-    if (argc == 7) {
+    if (argc >= 7) {
         victims.capacity = number(argv[5])*1048576ULL;
-        require(victims.capacity && active > 0 && active <= steps);
+        for (int i = 6; i < argc; ++i) {
+            const int window = number(argv[i]);
+            require(victims.capacity && window > 0 && window <= steps-active);
+            starts.push_back(size_t(active)*40);
+            active += window;
+        }
     }
     require(half_life <= 128 && (!loan || steps));
     require(mib >= 512 && read<uint32_t>(in) == 0x3154434d && read<int>(in) == 41 && read<int>(in) == 8);
@@ -221,6 +227,13 @@ int main(int argc, char ** argv) try {
         require(n > 0 && n <= 256 && n % 8 == 0);
         if (single) {
             require(n == 8 && l == int(decode_lookups%40));
+            if (!starts.empty() && decode_lookups == starts.front()) {
+                starts.pop_front();
+                victims.entries.clear();
+                victims.end = 0;
+                victims.present.fill(false);
+                for (auto & g : groups) std::fill(g.owners.begin(), g.owners.end(), -1);
+            }
             ++decode_lookups;
         }
         group & g = *layers[l];

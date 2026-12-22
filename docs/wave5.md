@@ -112,7 +112,7 @@ Every added slot held an expert on reclamation. Keep the 128-token decay: 64 won
 
 After a successful scratch shrink, the first bank upload may allocate at most the released bytes, keeping at least 768 MiB free at that check. No credit is taken from future KV pages. Before overwriting a tracked slot, save its old contents on the same device stream. Use the immutable host source address as key. Restore hits from the FIFO on that stream; forward contiguous misses to the original uploader. The upstream staging counter measures logical fills, including restores. The inner probe counts the remaining H2D bytes. Saves and restores are additional D2D copies.
 
-Synchronize the device, invalidate all FIFO and owner records and free the allocation **before** another KV mapping or scratch growth, or at teardown. No re-lending. The report checks the release order, covered steps, credit, free space and the byte totals. Baseline policy replay must match the logical fills. Reclamation frees the loan synchronously; it cannot prevent other desktop processes from subsequently allocating memory.
+Synchronize the device, invalidate all FIFO and owner records and free the allocation **before** another KV mapping or scratch growth, or at teardown. A loan is one-shot by default. The report checks the release order, covered steps, credit, free space and the byte totals. Baseline policy replay must match the logical fills. Reclamation frees the loan synchronously; it cannot prevent other desktop processes from subsequently allocating memory.
 
 **[16K revocation](../results/wave5-victim.jsonl).** Repeat the decode growth control with `RAM_VICTIM_MIB=128`. The FIFO served 3,946 weight slices in the first 720 decode steps. It reduced H2D **29.800 → 28.344 GB** (4.89%), at the cost of 26.006 GB of D2D saves and 1.456 GB of restores. `victim free kv` preceded the `kv grow 8192` event. In a byte-identical 1,024-row repeat the remaining 303 steps transferred exactly the control's 9,662,119,936 bytes. No continuing credit after revocation.
 
@@ -146,7 +146,7 @@ LD_PRELOAD="$PWD/build/w5-scratch/lib/trim.so:$PWD/build/w5-growth/lib/growth.so
 RAM_TRIM_AT=200376 RAM_VICTIM_MIB=768 \
 ```
 
-Omit `RAM_VICTIM_MIB` for the control. Both use [the same trim](../bench/trim.patch) and incremental KV. The `.#scratch` output builds `trim.so` without shadow allocation, per-binding accounting or graph logs. Exclude `probe.so`, route capture, logit dumps and profiler hooks. The remaining lifetime messages still flag the run as instrumented in `long_decode`; `python3 -B bench/scratch_report.py --timing SESSION…` checks for those alone and requires that any loan last through teardown. Compare response hashes, logical fills, VRAM, OS reads and `(predicted_n - 1) / decode_seconds`. This isolates the FIFO at fixed placement. It is a capped decode comparison; it cannot establish complete-answer time or recall.
+Omit `RAM_VICTIM_MIB` for the control. Both use [the same trim](../bench/trim.patch) and incremental KV. The `.#scratch` output builds `trim.so` without shadow allocation, per-binding accounting or graph logs. Exclude `probe.so`, route capture, logit dumps and profiler hooks. The remaining lifetime messages still flag the run as instrumented in `long_decode`; `python3 -B bench/scratch_report.py --timing SESSION…` checks for those alone and requires that the loan windows cover all decode inputs through teardown. Compare response hashes, logical fills, VRAM, OS reads and `(predicted_n - 1) / decode_seconds`. This isolates the FIFO at fixed placement. It is a capped decode comparison; it cannot establish complete-answer time or recall.
 
 ### 200K capped timing
 
@@ -160,3 +160,11 @@ Omit `RAM_VICTIM_MIB` for the control. Both use [the same trim](../bench/trim.pa
 | A2 | 0 | 340.95 | 15.942 | 64.17 | 356.97 | 15.28 / 21.72 / 30.99 | 0 | 2,296 |
 
 Decode saved about 1.22 seconds per request. Prefill variation was larger: the fastest HTTP result was A2. The loan opens **after** prefill. Do not attribute prefill differences to the loan or extrapolate this capped rate to a complete answer.
+
+### Renewal after growth
+
+`RAM_VICTIM_RENEW=1` allows a new loan only after an active FIFO is synchronously freed, both KV arenas grow successfully and the new pages are zeroed and synchronized. The next expert fill checks free space again. Credit remains limited to the same released scratch bytes. No entries or owner records survive the boundary. A scratch increase cancels credit. A skipped allocation falls back to direct copies and fails the full-loan timing gate.
+
+The [16K capture](../results/wave5-victim.jsonl) with `RAM_VICTIM_MIB=128 RAM_VICTIM_RENEW=1` matched all 1,024 FP32 rows and sampled IDs across 720 + 303 steps. The second window restored 451,690,496 bytes in 1,260 hits. The two windows together cut decode H2D from 39.462 to 37.554 GB. To replay the resets use `cache-replay routes.bin 3900 128 1023 128 720 303`. The FIFO starts empty for each window; the main cache persists.
+
+For a complete answer, set `--tokens 20480`. Keep `--server-fit` on both sides at fixed placement. Use a plain eager control with **no preloads** (`bench/long_decode.py --audit SESSION`) versus the trim-only timing command above with `RAM_VICTIM_MIB=768 RAM_VICTIM_RENEW=1`. This compares the combined incremental KV, trim and renewable FIFO experiment with the plain server. Positions 204,800 and 212,992 are 4,424 and 12,616 decode inputs beyond the prompt. Check every `free kv` before mapping, each new opening after growth and the last release at teardown. Match the full reasoning and content hash before comparing HTTP times.

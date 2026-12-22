@@ -87,6 +87,19 @@ probe: sample 97 0 0 0 0 71"""
             with self.assertRaises(ValueError):
                 scratch_report.victim_summary(bad, row, timing=True)
 
+    def test_renewal_requires_growth_between_loans(self):
+        row = dict(prompt_n=8191, predicted_n=4, reserve_mib=1, uploads_bytes=500, scratch=dict(trim=dict(before=1024, after=256)),
+                   kv=dict(growth=[dict(pos=8192)]))
+        first = "probe: victim open 768 512 1049088\nprobe: victim free kv 512 256 128 1 49\n"
+        grow = "probe: kv grow 8192 16384 120 40\n"
+        second = "probe: victim open 768 512 1049088\nprobe: victim free teardown 512 128 64 1 100\n"
+        report = scratch_report.victim_summary(first+grow+second, row, timing=True)
+        self.assertEqual([w["steps"] for w in report["windows"]], [1, 2])
+        self.assertEqual(report["decode_logical"], 341)
+        for bad in (grow+first+second, first+second+grow, first+grow, first+grow+second.replace("1049088", "1049087")):
+            with self.assertRaises(ValueError):
+                scratch_report.victim_summary(bad, row, timing=True)
+
     def test_route_comparison_ignores_only_unit_device_share(self):
         def trace(split, expert=7):
             buf = struct.pack("<4sIII", b"MCT1", 41, 8, 13)

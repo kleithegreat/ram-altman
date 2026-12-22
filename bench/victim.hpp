@@ -10,6 +10,7 @@ struct victim_cache {
         size_t offset, bytes;
     };
     size_t credit = 0, capacity = 0, cursor = 0, written = 0, served = 0, hits = 0, received = 0;
+    size_t renewable = 0;
     ggml_backend_buffer_t buffer = nullptr;
     ggml_backend_buffer_t banks = nullptr;
     std::deque<saved> fifo;
@@ -29,6 +30,10 @@ struct victim_cache {
         if (avail >= capacity+(768u<<20)) buffer = ggml_backend_buft_alloc_buffer(type, capacity);
         if (buffer) {
             banks = source;
+            if (const char * renew = std::getenv("RAM_VICTIM_RENEW")) {
+                GGML_ASSERT(std::string_view(renew) == "1");
+                renewable = credit;
+            }
             GGML_ASSERT(ggml_backend_buffer_get_size(buffer) == capacity);
             std::fprintf(stderr, "probe: window open %zu\n", processed-1);
             std::fprintf(stderr, "probe: victim open %zu %zu %zu\n", credit, capacity, avail);
@@ -50,6 +55,8 @@ struct victim_cache {
         resident.clear();
         ggml_backend_buffer_free(old);
         if (std::string_view(reason) == "teardown") std::fprintf(stderr, "probe: window free %zu\n", processed);
+        if (std::string_view(reason) == "kv") std::fprintf(stderr, "probe: window free %zu\n", committed);
+        renewable = 0;
         std::fprintf(stderr, "probe: victim free %s %zu %zu %zu %zu %zu\n",
                      reason, capacity, written, served, hits, received);
     }
