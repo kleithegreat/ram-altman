@@ -63,7 +63,7 @@ def delta_text(delta, key):
     return text
 
 
-def read_stream(lines, elapsed_ms, emit=None):
+def read_stream(lines, elapsed_ms, emit=None, on_first_output=None):
     content, reasoning, trace = [], [], []
     calls = {}
     response = {}
@@ -131,6 +131,9 @@ def read_stream(lines, elapsed_ms, emit=None):
             sample["content_chars"] = len(text)
             if emit:
                 emit(text)
+        if on_first_output is not None and (thought or text or sample.get("tool_delta")):
+            on_first_output()
+            on_first_output = None
 
     output = [s["at_ms"] for s in trace if "content_chars" in s or "reasoning_chars" in s or "tool_delta" in s]
     if not output:
@@ -159,7 +162,7 @@ def read_stream(lines, elapsed_ms, emit=None):
     }
 
 
-def fetch(args, body, headers):
+def fetch(args, body, headers, on_first_output=None):
     url = urlsplit(args.base_url)
     cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     conn = cls(url.hostname, url.port, timeout=args.timeout)
@@ -179,7 +182,7 @@ def fetch(args, body, headers):
                 detail = res.read(2048).decode("utf-8", "replace")
                 raise ValueError(f"expected HTTP 200 SSE, got {res.status} "
                                  f"{res.getheader('Content-Type')}: {detail}")
-            run = read_stream(res, elapsed_ms, emit if args.chat else None)
+            run = read_stream(res, elapsed_ms, emit if args.chat else None, on_first_output)
             run["client"]["headers_ms"] = headers_ms
             run["http_server"] = res.getheader("Server")
             run["request_id"] = res.getheader("x-request-id")

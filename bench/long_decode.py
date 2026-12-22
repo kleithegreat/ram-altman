@@ -367,7 +367,7 @@ def build_summary(session_name: str, meta: dict, raw: dict, log_text: str | None
     reasoning = run.get("reasoning", "")
     text_sha = digest(json.dumps([reasoning, content]).encode("utf-8"))
     gaps = client.get("output_gap_ms") or {}
-    for pct in ("p95", "p99"):
+    for pct in ("p50", "p95", "p99"):
         val = gaps.get(pct)
         check(val is None or val >= 0, f"{pct} gap")
 
@@ -411,6 +411,7 @@ def build_summary(session_name: str, meta: dict, raw: dict, log_text: str | None
         "first_output_ms": client.get("first_output_ms"),
         "first_content_ms": client.get("first_content_ms"),
         "elapsed_ms": client.get("elapsed_ms"),
+        "p50_gap_ms": gaps.get("p50"),
         "p95_gap_ms": gaps.get("p95"),
         "p99_gap_ms": gaps.get("p99"),
         "recall": recall,
@@ -438,6 +439,18 @@ def build_summary(session_name: str, meta: dict, raw: dict, log_text: str | None
     if backend_sha is not None:
         check(bool(SHA256_RE.fullmatch(backend_sha)), "backend_sha256")
         summary["backend_sha256"] = backend_sha
+    if "host" in raw:
+        host = raw["host"]
+        split = host["first_output"]
+        summary["host"] = {
+            "residency": host["residency"],
+            "to_first_output": _validate_delta(raw["before"], split),
+            "after_first_output": _validate_delta(split, raw["after"]),
+            "snapshot_ms": host["snapshot_ms"],
+            "ready_s": meta["ready_s"],
+            "startup_read_bytes": raw["before"]["read_bytes"],
+            "startup_major_faults": raw["before"]["major_faults"],
+        }
     if log_text is not None:
         summary.update(_validate_server_log(log_text, check))
     return summary
@@ -550,7 +563,8 @@ def _fetch_props(root: str) -> dict:
         return json.load(f)
 
 
-def _execute_request(args, root: str, pid: int | None, props: dict, cmd: list[str] | None, ready_s: float | None, built: dict) -> dict:
+def _execute_request(args, root: str, pid: int | None, props: dict, cmd: list[str] | None, ready_s: float | None, built: dict,
+                     host=None) -> dict:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from bench.serve_memory import snapshot
     from tools import chat_bench
@@ -603,11 +617,18 @@ def _execute_request(args, root: str, pid: int | None, props: dict, cmd: list[st
         meta["offload_min_batch"] = int(os.environ["GGML_OP_OFFLOAD_MIN_BATCH"])
     (args.out / "meta.json").write_text(json.dumps(meta))
 
+    def split():
+        start = time.perf_counter_ns()
+        host["first_output"] = snapshot(pid)
+        host["snapshot_ms"] = (time.perf_counter_ns() - start) / 1e6
+
     before = snapshot(pid) if pid is not None else None
-    run = chat_bench.fetch(args, body, {"Content-Type": "application/json", "Accept": "text/event-stream"})
+    run = chat_bench.fetch(args, body, {"Content-Type": "application/json", "Accept": "text/event-stream"},
+                           on_first_output=split if host is not None else None)
     after = snapshot(pid) if pid is not None else None
     raw = {"request": payload, "response": run, "before": before, "after": after, "free_mib": _free_mib()}
-    (args.out / "request.json").write_text(json.dumps(raw))
+    if host is not None:
+        raw["host"] = host
     return meta, raw
 
 
@@ -617,6 +638,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--out", type=Path, help="output directory for a live run")
     p.add_argument("--root", help="running server root URL, e.g. http://127.0.0.1:18080")
     p.add_argument("--pid", type=int, help="PID of running server when using --root for /proc stats")
+    p.add_argument("--host-layout", type=Path, help="qwen --inspect JSON for Linux residency and first-output I/O split; set MODEL and PLE")
     p.add_argument("--server", default="build/server/bin/ram-server")
     p.add_argument("--port", type=int, default=18081)
     p.add_argument("--model", default="qwen4")
@@ -631,6 +653,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("options", nargs=argparse.REMAINDER, help="extra server flags after --")
     args = p.parse_args(argv)
     if args.audit is None:
+        if args.host_layout and (args.root or not os.getenv("MODEL") or not os.getenv("PLE")):
+            p.error("--host-layout requires a fresh server with MODEL and PLE set")
         if args.out is None:
             p.error("--out is required unless --audit is specified")
         if args.target_tokens < 1 or args.tokens < 1:
@@ -653,12 +677,27 @@ def main(argv: list[str] | None = None) -> int:
         log_text = None
         backend_sha = None
     else:
+        host = None
+        if args.host_layout:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            from bench.residency import residency
+            layout = json.loads(args.host_layout.read_bytes())
+            def measure():
+                return residency(layout, os.environ["MODEL"], os.environ["PLE"])
+            host = {"residency": {"before_launch": measure()}}
         with launch_server(args) as (root, pid, props, cmd, ready_s):
-            meta, raw = _execute_request(args, root, pid, props, cmd, ready_s, built)
+            if host is not None:
+                if not Path(props["model_path"]).samefile(os.environ["MODEL"]):
+                    raise ValueError("server model differs from MODEL")
+                host["residency"]["before_request"] = measure()
+            meta, raw = _execute_request(args, root, pid, props, cmd, ready_s, built, host)
+            if host is not None:
+                host["residency"]["after_request"] = measure()
         log_path = args.out / "server.log"
         log_text = log_path.read_text() if log_path.exists() else None
         sha_path = args.out / "backend.sha256"
         backend_sha = sha_path.read_text().strip() if sha_path.exists() else None
+    (args.out / "request.json").write_text(json.dumps(raw))
     summary = build_summary(args.out.name, meta, raw, log_text=log_text, backend_sha=backend_sha)
     (args.out / "summary.jsonl").write_text(json.dumps(summary, separators=(",", ":")) + "\n")
     emit_jsonl([summary], stream=sys.stdout)

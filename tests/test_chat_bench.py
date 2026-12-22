@@ -25,6 +25,17 @@ def stream(*events):
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_first_output_callback_skips_headers_and_runs_once(self):
+        events = [chunk({"role": "assistant"}), chunk({"reasoning_content": "a"}), chunk({"content": "b"})]
+        times = []
+        def clock():
+            times.append(len(times) + 1)
+            return times[-1]
+
+        observed = []
+        bench.read_stream(io.BytesIO(stream(*events)), clock, on_first_output=lambda: observed.append(times[-1]))
+        self.assertEqual(observed, [2])
+
     def test_interleaved_tool_stream_without_visible_text(self):
         body = stream(
             chunk({"tool_calls": [{"index": 0, "id": "a", "function": {"name": "read", "arguments": '{"p":'}},

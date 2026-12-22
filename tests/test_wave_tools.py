@@ -9,7 +9,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from bench import long_decode, long_logits, wave_summary
+from bench import long_decode, long_logits, residency, wave_summary
 
 
 def _sample_files() -> list[tuple[str, str]]:
@@ -21,6 +21,30 @@ def _sample_files() -> list[tuple[str, str]]:
 
 
 class LongDecodeTests(unittest.TestCase):
+    def test_tensor_residency_counts_only_intersecting_bytes(self):
+        pages = bytes([1, 0, 1])
+        self.assertEqual(residency.cached_bytes(pages, 2, 3, page=8), 3)
+        self.assertEqual(residency.cached_bytes(pages, 5, 14, page=8), 6)
+        self.assertEqual(residency.cached_bytes(pages, 8, 8, page=8), 0)
+        self.assertEqual(residency.cached_bytes(pages, 0, 24, page=8), 16)
+        with self.assertRaises(ValueError):
+            residency.cached_bytes(pages, 16, 9, page=8)
+
+    def test_first_output_io_split_rejects_counter_reset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "host"
+            meta = self._write_fixture_session(path)
+            meta["ready_s"] = 5
+            raw = json.loads((path / "request.json").read_bytes())
+            split = dict(raw["before"], read_bytes=4000000, major_faults=45)
+            raw["host"] = dict(first_output=split, snapshot_ms=0.2, residency={})
+            host = long_decode.build_summary("host", meta, raw)["host"]
+            self.assertEqual(host["to_first_output"], dict(read_bytes=3000000, major_faults=35))
+            self.assertEqual(host["after_first_output"], dict(read_bytes=1000000, major_faults=7))
+            split["major_faults"] = 53
+            with self.assertRaisesRegex(ValueError, "went backwards"):
+                long_decode.build_summary("host", meta, raw)
+
     def test_build_prompt_is_deterministic_and_uses_numbered_sections(self):
         files = _sample_files()
         a = long_decode.build_prompt(files, target_tokens=4096, seed=42)
