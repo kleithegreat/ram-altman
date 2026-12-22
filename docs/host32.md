@@ -64,9 +64,9 @@ The [cold/warm pair](../results/host32-cold-warm.jsonl) uses the same sparse plu
 | After first output GB / major faults | 0.79 / 543 | 0.58 / 93 |
 | Target expert / PLE cached at end, MiB | 11,543.54 / 525.01 | 11,544.16 / 173.77 |
 
-Warming reduced request reads **15.72 → 5.29 GB** and major faults **14,260 → 406**. Prefill saved 10.38 s but decode took 11.27 s longer. This pair shows a clear I/O reduction without a measured end-to-end gain. The already warm expert pages make another full host copy a low priority.
+Warming reduced request reads **15.72 → 5.29 GB** and major faults **14,260 → 406**. Prefill saved 10.38 s but decode took 11.26 s longer. This pair shows a clear I/O reduction without a measured end-to-end gain. The already warm expert pages make another full host copy a low priority.
 
-**Warm dense control.** The first follow-up launch was refused with only 1,384 MiB available for experts. Once the original 1,536 MiB budget fit again, `04-warm-dense` reproduced the same answer and uploads. It took 395.68 s to prefill and 400.02 s to decode, with 31.74 / 40.31 / 57.15 ms client p50/p95/p99 gaps. The warm sparse run improved committed decode **30.96 → 50.70 tok/s** and reduced HTTP time **795.79 → 634.37 s** (20.28%). Dense read 4.59 GB through first output and 0.31 GB afterwards, with 2,337 and 3,251 major faults respectively. Target experts stayed near 11,544 MiB resident; PLE grew from 170 to 3,730 MiB. No global cache flush, host pinning or inference-policy change.
+**Warm dense control.** The first follow-up launch was refused with only 1,384 MiB available for experts. Once the original 1,536 MiB budget fit again, `04-warm-dense` reproduced the same answer and uploads. It took 395.68 s to prefill and 400.02 s to decode, with 31.74 / 40.31 / 57.15 ms client p50/p95/p99 gaps. Warm dense vs sparse: **30.96 vs 50.70 committed tok/s**, **795.79 vs 634.37 s HTTP** (20.28% less). Dense read 4.59 GB through first output and 0.31 GB afterwards, with 2,337 and 3,251 major faults respectively. Both started with about 11,544 MiB resident experts, but dense started with 170 MiB cached PLE vs 525 MiB for sparse, ended with 3,730 MiB cached PLE and reported 810 MiB process swap vs zero for sparse. The wall-time difference includes these host-state changes.
 
 ## Numerical and short controls
 
@@ -105,6 +105,19 @@ The client samples `/proc` once at the first nonempty output event, including re
 For separate **sampler latency** diagnostics, build `nix build .#probe --builders '' -o build/b32-probe` and set `LD_PRELOAD="$PWD/build/b32-probe/lib/probe.so" RAM_PROBE_SAMPLE_CLOCK=1` only on the benchmark command. Use fresh single-slot sessions, no speculation, no logits or CUPTI. The probe records a monotonic timestamp immediately after each target draw without forcing an extra `llama_synchronize`. The auditor requires one draw per committed token and positive gaps. Keep logs with token IDs private; report only digests and aggregates. Exclude clock runs from throughput comparisons.
 
 For separate **expert prewarming**, run `python3 -B bench/residency.py build/layout.json "$MODEL" "$PLE" --touch-experts` before launch. It visits the target expert pages in file order and releases the read-only mapping. It does not lock pages; Linux may read adjacent data or reclaim it. Omit the flag to measure without touching. Account for prewarm time separately.
+
+### Short placement and transfer protocol
+
+Use the same `MODEL`, `PLE` and `build/layout.json` as above, with the short dense plugin and separate probe build. Run serially. To recheck without inference, append `--audit` to either command.
+
+```sh
+export GGML_BACKEND_PATH="$PWD/build/w3-backend/lib/ggml-cuda.so"
+nix build .#probe --builders '' -o build/probe
+python3 -B bench/host_trials.py logits build/host-logits >build/host-logits.jsonl
+python3 -B bench/host_trials.py short build/host-short >build/host-short.jsonl
+```
+
+The short run measures base, async direct (`RAM_ASYNC_MOE=1 RAM_ASYNC_DIRECT=1`), touch only, both, and six static layers, then reverses order. Dynamic-only arms use 3,400 MiB; the mixed arm uses 1,504 MiB plus six layers, within 10 MiB of the same projected total. Compare identical token sequences and uploads for transfer changes. Use the 128-token diagnostic to check FP32 rows separately from the 768-token timing runs. Session `ready_s` excludes expert prewarming, which is charged separately in `host.touch_s`. Repeated warm turns omit each process's first request.
 
 ## Higher-precision candidate
 

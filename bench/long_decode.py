@@ -472,6 +472,15 @@ def build_summary(session_name: str, meta: dict, raw: dict, log_text: str | None
         check(log_text and "probe: draw " in log_text, "missing sampler clock")
     if log_text is not None:
         summary.update(_validate_server_log(log_text, check))
+        if "host" in raw or meta.get("sample_clock"):
+            shutdown = re.findall(r"^ram: demand=1 layers=\d+ uploads=(\d+) bytes hints=(\d+)$", log_text, re.M)
+            check(len(shutdown) == 1, "upload counters")
+            summary["uploads_bytes"], summary["hint_calls"] = map(int, shutdown[0])
+            cmd = meta.get("command") or []
+            if "--n-cpu-moe" in cmd:
+                check(summary.get("static") == "manual" and cmd.count("--n-cpu-moe") == 1, "placement")
+                summary["static"] = 40 - int(cmd[cmd.index("--n-cpu-moe") + 1])
+                check(0 <= summary["static"] <= 40, "static layers")
         if "probe: draw " in log_text:
             check(summary["settings"]["speculative"] == "none", "sampler clock requires plain decoding")
             summary["sample_clock"] = sample_clock(log_text, timings["predicted_n"])
