@@ -51,11 +51,28 @@ build/w4-topk "$GGML_BACKEND_PATH" build/w4/dense/pools.bin
 
 To test the downstream effect separately, add `RAM_POOL_PICK=15351` to the pool run. This diagnostic-only intervention requires exactly two equal scores for one remaining place at the target row's layer 39. It logs the original choice, writes one ID before the mask, reads back the effective selection and saves it to `pools.bin`. Use `31823` as the write-back control. Check `intervention`, all scores, changed membership, sample histories and the **whole** logit hash. Never count these as spontaneous changes.
 
-**[Row 3,848 intervention](../results/wave4-intervention.jsonl).** With VRAM available again, reverse order at the original 0 + 2,048 MiB, 212,992 positions (7,605 MiB projected). Add `RAM_PROBE_BULK=1` to both. The sparse control wrote 31,823 back unchanged; dense replaced 31,823 with 15,351. All 30 score vectors still matched; this was the only changed set. Both consumed the same input tokens. The first difference was row 3,848, all 248,320 logits, max absolute change **0.12300705909729004**. Row 3,849 matched again.
+**[Row 3,848 intervention](../results/wave4-intervention.jsonl).** With VRAM available again, reverse order at the original 0 + 2,048 MiB, 212,992 positions (7,605 MiB projected). Add `RAM_PROBE_BULK=1` to both. The sparse control wrote 31,823 back unchanged; dense replaced 31,823 with 15,351. All 30 score vectors still matched; this was the only changed set. Both consumed the same input tokens through the window. The first difference was row 3,848, all 248,320 logits, max absolute change **0.12300705909729004**. Row 3,849 matched again.
 
 `python3 -B bench/pool_report.py CONTROL ALTERNATE --substitute` hashes the whole left binary twice, once untouched and once replacing only the designated row from matched history on the right. **The offline substitution recovered the exact archived anomalous hash `f1165ec1…` from the normal `c235fa65…` control.** This establishes that the other legal pool choice is sufficient to reproduce the old FP32 discrepancy. No original pool capture exists to prove what that run selected. A subsequent sparse run targeting a different window (no override) **naturally** reproduced `f1165ec1…` with the same 6,000 sampled IDs. The anomaly is not dense-specific.
 
 The **live** alternate binary hashed to `6369ed32…`, not the substituted hash. After 1,865 more identical rows, logits differed again from row 5,714 through 5,770, where sampling diverged (5,770 common IDs). Stop the comparison there. Both reasoning prefixes match earlier uninstrumented trajectories: all 18,629 control characters match cold and warm-repeat sparse, and all 18,504 alternate characters match warm sparse and dense-last. The split at character 18,105 predates the intervention; the layer-39 swap does not establish the cause of that later branch.
+
+### A second tie changes the sampled path
+
+**[Row 5,714, layer 11](../results/wave4-branch.jsonl)**, sparse 0 + 2,048 MiB. The only ambiguous boundary across rows 5,713–5,715 was at position 206,089: pools 21,045 and 41,020 both scored **11.060210227966309**. The natural capture (09) and intervention (12) selected 21,045 before the hook. Changing it to 41,020 left the 51,584 scores unchanged at layer 11. At layer 15 the scores changed and two pools differed. The next row still differed from layer 15 onward. In [standalone replay](../results/wave4-replay.jsonl), sparse selected 41,020 once in 256 launches, dense zero times in 256.
+
+**[Cross-check](../results/wave4-cross.jsonl)** via `bench/long_logits.py` on the four 6,000-draw sessions:
+
+| Pair | Common sampled IDs | Differing FP32 rows on common histories (inclusive) |
+|---|---:|---|
+| 07 sparse layer-39 write-back vs 12 sparse layer-11 swap | 5,770 | 5,714–5,770 |
+| 09 natural sparse vs 08 dense layer-39 swap | 5,770 | 5,714–5,770 |
+| 08 vs 12, alternate path | 6,000 | 3,848 and 5,983–5,999 |
+| 07 vs 09, original path | 6,000 | 3,848 |
+
+The first pair matches through row 5,713; row 5,714 then differs in all 248,320 logits (max absolute change 0.3954122). **The layer-11 swap is sufficient to reproduce the earlier sampled branch.** The [57-row FP32 hashes](../results/wave4-draw.jsonl) match within each path, as do all 6,000 sampled IDs. At row 5,770 the top-20 set is identical, but the two sampled candidates trade ranks seven and eight. Both paths sample rank seven. No original capture proves which pool was used by the uninstrumented server. The later difference at 5,983 has no pool capture and remains unattributed; it did not change any sampled IDs before the cap.
+
+To repeat, use `RAM_POOL_ROW=5714` for both sparse runs, adding `RAM_POOL_LAYER=11 RAM_POOL_PICK=41020` only for the intervention. Compare with `bench/pool_report.py LEFT RIGHT --row 5714`. For GPU replay pass `LEFT/pools.bin 5714 11` after the plugin. The two normal histories can recur on either side of an A/B. Treat exact ties as a repeatability control, not permission to ignore unrelated mismatches or to change the production tie rule.
 
 ### Placement
 

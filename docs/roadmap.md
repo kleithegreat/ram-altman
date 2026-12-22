@@ -4,7 +4,9 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 
 ## Resume here
 
-**Active: [Wave 4 — correctness and profiling](wave4.md).** Both plugins chose both winners on standalone replay of the only ambiguous cutoff, exactly row 3,848, layer 39. Compare an alternate-pool intervention to the historical hash and control the 13- and four-token route differences across placements. Two [200K profiles](wave4.md#measured-phase-breakdown--22-december-2026) found no kernel/H2D overlap. H2D occupied 49% of sampled prefill time, with a further 25–27% in `cudaMemcpyAsync` outside device work.
+**Next: [Wave 5 — reclaim VRAM](#waves-4-to-8).** Measure peak live scratch and reserved bytes separately for startup, prefill and decode on the 221,184-position Q8_0 profile. Start with the same 0 + 2,048 MiB placement, 512-token batches and 768 MiB reserve. Compare measured peaks to the planner's 938 MiB compute projection before trimming or lending space to experts.
+
+**[Wave 4 results](wave4.md).** Two actual top-512 ties explain distinct forms of variability: one alternate pool reproduced the archived row-3,848 hash, another at row 5,714 [reproduced the sampled branch](wave4.md#a-second-tie-changes-the-sampled-path) 56 draws later. Offload minimum four restored 128-row agreement across placements but changed the baseline. Keep defaults. Two [200K profiles](wave4.md#conditional-ceilings-and-priority) found no kernel/H2D overlap. H2D occupied 49% of sampled prefill time, with a further 25–27% in `cudaMemcpyAsync` outside device work. Bulk expert transfers totaled **3.21 TB** per 200K prompt.
 
 **Host changed · 21 December 2026.** [32 GB DDR4-3200, mixed kits, provisionally stable](host32.md). Check `magnitude-serve.service` as well as worker CPU use: it overlapped early measurements. Do not overlap benchmarks with memory stress tests. The earlier numerical discrepancies occurred on the original Corsair-only host.
 

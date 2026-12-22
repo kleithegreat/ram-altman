@@ -159,6 +159,8 @@ The dense process's `/proc` read counter rose from 3,328,172,032 to 241,026,039,
 
 ### Long-context repeatability
 
+**Follow-up:** [Wave 4](wave4.md) captured the real score vectors, reproduced the historical row-3,848 hash by changing one tied pool and isolated a second tie that changes the sampled trajectory.
+
 **[Four instrumented server runs](../results/wave3-long-logits.jsonl).** On the quoted 200,376-token prompt, all four runs produced the same **6,000 sampled IDs**, 18,629 reasoning characters and 409,709,035,520 upload bytes. Runs 1–2 were dense then sparse; runs 3–4 reversed the order with `--fit-target 1024` instead of 1,280 MiB because less VRAM was free. The actual context, expert budget and 7,605 MiB projection stayed fixed. These are numerical checks, not throughput measurements.
 
 | Comparison | Identical FP32 rows out of 6,000 |
