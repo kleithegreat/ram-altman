@@ -4,6 +4,8 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 
 ## Resume here
 
+**Active: [Wave 4 — correctness and profiling](#waves-4-to-8).** Establish where the 200K time goes and whether actual pool selection explains the isolated logit mismatch. Keep the serving defaults unchanged until the evidence supports a change.
+
 **Host changed · 21 December 2026.** [32 GB DDR4-3200, mixed kits, provisionally stable](host32.md). Check `magnitude-serve.service` as well as worker CPU use: it overlapped early measurements. Do not overlap benchmarks with memory stress tests. The earlier numerical discrepancies occurred on the original Corsair-only host.
 
 **[Post-shutdown 200K baseline](host32.md#post-shutdown-200k-controls).** Sparse 0 + 2,048 MiB, 221,184 Q8_0 positions: matched cold → warm answers **62.16 → 62.20 committed tok/s**, HTTP **577.48 → 549.11 s**, request reads **15.116 → 0.013 GB**. The dense-last repeat read 3.45 GB; no 237.70 GB recurrence. The separate first 1,024 draw diagnostic measured 16.04 / 21.89 / 25.10 ms p50/p95/p99 gaps. [Short F16](host32.md#short-placement-and-transfer-protocol): 0 + 3,400 MiB beat 6 + 1,504 MiB 93.55 vs 75.47 tok/s; no convincing prewarming or async gain. Keep demand paging, direct uploads and the constrained-host fallback. Both [FP32 controls](host32.md#numerical-and-short-controls) matched the original hashes.
@@ -30,11 +32,15 @@ build/server-fused2/bin/ram-server --plan --decode
 
 Check for `decode placement` and `static=0` in the plan and actual logs. If the planner reports [memory fallback](serving.md#single-agent-decode), check `grep MemAvailable /proc/meminfo` (minimum 12,800 MiB), cgroup limits and free VRAM. Benchmark scripts start their own servers; stop any manually launched server first.
 
-### Next experiment
+### Waves 4 to 8
 
-1. **Localize [200K variability](decode.md#long-context-repeatability).** Capture actual pool scores and selected sets on matched histories around zero-based logit row 3,848. Four instrumented runs matched 6,000 sampled IDs, but one dense run differed at that row. Synthetic ties changed membership on both plugins; neither observed text path was unique to one backend. Check the prefill route of the three-static arm before drawing conclusions from its short answer.
-2. **Reclaim long-context memory.** Investigate compute-scratch trimming and lending unused KV space to evictable experts. Measure the gain at fixed context and total VRAM. Neither sparse kernel changes the reserved capacity.
-3. **Adaptive speculation.** Revisit updated Dec-7 ISTA MTP or upstream `858a5fe` DFlash2 with adaptive depth, verified rollback and equal VRAM against the improved plain decoder.
+The matched warm 200K answer spent 350 of 549 seconds in prefill (64%). Its server read only 13 MB from storage but reported 886.63 GB of expert uploads. This is a reason to measure GPU work and transfers separately, not proof of a PCIe bottleneck.
+
+4. **Correctness and profiling.** Localize [200K variability](decode.md#long-context-repeatability) on matched histories around zero-based logit row 3,848. Capture real pool scores, cutoff ties, selected membership and downstream logits. Separate route changes from nondeterminism. Profile prefill and decode with CUPTI on the quiet 32 GB host. Account for kernel, transfer, synchronization and host time without double counting. Estimate ceilings from the measured critical path; confirm gains without instrumentation.
+5. **Reclaim VRAM.** Measure peak scratch by phase, trim unused workspace, then test incremental KV allocation. Lend unused capacity to evictable experts only with guaranteed reclamation before growth. Compare retention and eviction policies using real routing traces at equal context, total VRAM and desktop reserve. Preserve the constrained-memory fallback.
+6. **Accelerate prefill.** Profile sparse attention and indexing separately from expert scheduling. Sweep larger and adaptive microbatches and CPU/GPU splits. Overlap transfers only with genuinely independent work. Recheck precision, reasoning, recall and total answer time across batch boundaries.
+7. **Adaptive speculation.** Compare updated Dec-7 ISTA MTP and upstream `858a5fe` DFlash2 with adaptive depth and plain fallback. Verify sampling, rollback, EOG, cancellation and tool boundaries at equal total VRAM. Count only committed target tokens.
+8. **Persistent serving.** Test prefix reuse after edits, interruptions and reconnects, validated session restoration and branching, including save/load costs. Reduce cached follow-up latency and establish a 300K real code/tool transcript with room to complete an answer.
 
 **Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging, readahead and async MoE](../src/staging.cpp) → [SM86 fusion v2 kernels](../kernels/fused2-kernels.cuh). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`.
 
@@ -53,15 +59,17 @@ Keep **ISTA IQ3_XXS, Q8_0 PLE and plain high-effort decoding** as the primary se
 
 ### Engineering targets
 
-These are goals on this desktop, not forecasts. The [baseline observations](serving.md#hardware-results) are individual runs on different workloads.
+These are goals on this desktop, not forecasts. Use the [post-shutdown baseline](host32.md#post-shutdown-200k-controls) and a matched 12,387-token answer for total time. Short and long rates count committed tokens. Rebaseline the historical cached-turn latency on 32 GB.
 
-| Metric | Starting observation | Goal |
-|---|---|---|
-| Warm short-context decode | [70.4 → 82.8 committed tok/s](decode.md) with `--decode` across SQL, prose and code | 100–120 tok/s |
-| Decode near 200K | 14.7 tok/s over only 47 gaps after repetitive filler | 40+ tok/s on realistic history |
-| Warm follow-up | [486–729 ms client first output](agent.md#placement-comparison) for 37 evaluated positions after 4,400 reused | <200 ms client first output on short cached turns, report p95 |
-| Process start through `/props` | [5.88–6.63 s](agent.md) across four fresh launches | <2 s without shifting the delay into first response |
-| Useful context | 300,076 uncached prompt tokens, three words recalled on repetitive filler | 300K+ on real code and tools with room to answer |
+| Metric | Baseline | Next | Stretch |
+|---|---:|---:|---:|
+| Warm short decode, 3,400 MiB | 93.55 tok/s | 110 | 130+ |
+| Warm 200K decode, 2,048 MiB | 62.20 tok/s | 75 | 100+ |
+| Warm 200K prefill | 349.91 s | 240 s | 150 s |
+| Warm 200K HTTP through stop | 549.11 s | 405 s | 275 s |
+| [Cached first output](agent.md#placement-comparison), 37 evaluated after 4,400 reused | 486–729 ms on 16 GB | <200 ms | <100 ms |
+
+Also target <2 s from launch through `/props` without shifting delay into the first response, and 300K+ useful context on real code and tools (the historical 300,076-token test used repetitive filler).
 
 Report first visible content separately from reasoning, p95/p99 stream gaps (p95 goal <25 ms), prompt and generation duration, complete-answer time and failures. Repeat configurations in reversed order with matched requests, cache policy and output budgets. Compare common generated prefixes and label divergent paths. Admit a new default only after repeatable gains across tasks with adequate desktop headroom and unchanged correctness.
 
