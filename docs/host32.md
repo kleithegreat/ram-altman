@@ -67,7 +67,7 @@ At request end, at least 99.55% of routed expert bytes were resident. Even a nea
 
 **Matched answers: 1 vs 4.** Both produced `9bd0696d…`, including the [known factual error](decode.md#completed-200k-answers), and identical upload totals. Ready time fell 4.73 → 1.76 s. Prelaunch expert / PLE occupancy went from 0 / 0 to 11,546 / 4,591 MiB. Through first output, reads fell from 14.54 GB and 14,037 major faults to zero; afterwards, from 577 MB and 470 faults to 13 MB and zero faults. HTTP saved 28.37 s, almost all during prefill. Decode was essentially flat. The warm repeat still ran 6–8% below the two matched 16 GB sparse controls; do not attribute that difference to memory frequency alone.
 
-**Placement and repeatability.** Run 2 shared the first 18,105 reasoning characters with run 1, consistent with the pre-upgrade branching point. In run 3 only 23 matched. Its shorter HTTP time reflects much less generation; this does not establish faster inference or equivalent quality. Keep dynamic-only for this workload. Run 5 immediately followed run 4 and started with 11,546 MiB of experts and 4,521 MiB of PLE cached. It read 3.16 GB through first output and 0.29 GB after (37 / 18 faults), ending with only 93 MiB PLE cached. **The 237.70 GB event did not recur** in any of the twelve full 32 GB requests. This does not identify the earlier cause.
+**Placement and repeatability.** Run 2 shared the first 18,105 reasoning characters with run 1, consistent with the pre-upgrade branching point. In run 3 only 23 matched. Its shorter HTTP time reflects much less generation; this does not establish faster inference or equivalent quality. Keep dynamic-only for this workload. Run 5 immediately followed run 4 and started with 11,546 MiB of experts and 4,521 MiB of PLE cached. It read 3.16 GB through first output and 0.29 GB after (37 / 18 faults), ending with only 93 MiB PLE cached. **The 237.70 GB event did not recur** in any of the twelve full 32 GB IQ3_XXS requests. This does not identify the earlier cause.
 
 **Actual token latency.** The [separate sampler-clock diagnostic](../results/host32-clock.jsonl) used the same 200,376-token input, sparse 0 + 2,048 MiB and 1,024 capped draws, warm files, zero request reads or major faults. The 1,023 draw gaps had **p50/p95/p99 16.04 / 21.89 / 25.10 ms**. Their span (16,794.0994 ms) matched server decode time (16,794.099 ms). Only 1,003 output deltas arrived; their gaps were 16.08 / 23.07 / 32.55 ms. This is an early decode diagnostic, not a completed answer.
 
@@ -196,3 +196,22 @@ python3 -B bench/evict.py "$q4" "$PLE"
 MODEL="$q4" python3 -B bench/quant_session.py build/quant/q4 --layout build/layout-q4.json --cache-mib 2820
 python3 -B bench/check_intervals.py build/quant/{iq,q4}/code.json
 ```
+
+### Cold 200K quant comparison
+
+[Q4_K_S](../results/host32-q4-200k.jsonl) vs [IQ3_XXS run 1](../results/host32-post-stop.jsonl), both after Magnitude stopped. Same sparse plugin, template, Q8_0 PLE and KV/index, 221,184 positions, 512/512 batch, 768 MiB reserve, seed 43, request `06604876…` and 200,376 uncached prompt tokens. Both weight files had zero residency at launch. Reproduce with the 200K protocol above, substituting `MODEL="$q4"`, `--host-layout build/layout-q4.json` and `--moe-cache-mib 1455` after file-scoped eviction. Use a new output directory.
+
+| Metric | IQ3_XXS | Q4_K_S |
+|---|---:|---:|
+| Dynamic cache / projected GPU MiB | 2,048 / 7,742 | 1,455 / 7,741 |
+| Server ready s / startup reads GB | 4.73 / 3.84 | 4.45 / 4.56 |
+| Prefill s / HTTP through stop s | 378.15 / 577.48 | 518.11 / 709.90 |
+| Generated / committed tok/s | 12,387 / 62.16 | 6,019 / 31.39 |
+| All three codes visible s | 492.29 | 576.01 |
+| Client gap p50 / p95 / p99 ms | 15.61 / 21.90 / 29.31 | 30.00 / 51.26 / 72.75 |
+| Through first output GB / major faults | 14.54 / 14,037 | 19.96 / 20,590 |
+| Remaining GB / major faults | 0.58 / 470 | 15.92 / 58,106 |
+| End expert residency / PLE MiB | 99.96% / 4,358 | 91.17% / 145 |
+| End process swap MiB | 0 | 912 |
+
+Both stopped naturally and returned all three labels in order. Q4 covered the requested topics but named `mmmq.patch` instead of the snapshot's `kernels/mmvq.patch`. The different reasoning and summaries prevent a matched-output speedup claim. Q4 took 132.42 s longer despite generating fewer than half the tokens. It read 35.88 GB during the request and uploaded 1,130.91 GB to the GPU, versus 15.12 GB and 886.63 GB for IQ. These are different counters. The warm Q4 retry failed the preflight VRAM budget (1,195 MiB available for experts); there is no warm Q4 measurement. Keep IQ3_XXS for the current 200K workload.
