@@ -161,6 +161,23 @@
         gcc -std=c11 -DNDEBUG -O2 -fPIC -shared -isystem ${llama.src}/ggml/src scratch.c \
           -Wl,--version-script=exports.map,-z,defs -lggml-base -o $out/lib/scratch.so
       '';
+      cache-replay = pkgs.runCommandCC "ram-cache-replay" { buildInputs = [ llama ]; } ''
+        mkdir -p $out/bin
+        sed -n '/^struct moe_cache_lru {/,/^};/p' ${llama.src}/src/llama-moe-cache.cpp > policy.inc
+        substituteInPlace policy.inc \
+          --replace-fail 'int class_of(int32_t key) const {' 'float half_life = 128;
+            int class_of(int32_t key) const { if (!half_life) return 0;' \
+          --replace-fail 'last_use[key])/crf_half_life' 'last_use[key])/std::max(1.f, half_life)'
+        g++ -std=c++20 -Wall -Wextra -O3 -I. ${./bench/cache_replay.cpp} -lggml-base -o $out/bin/cache-replay
+      '';
+      kv-growth = pkgs.runCommandCC "ram-kv-growth" { buildInputs = [ llama ]; } ''
+        mkdir -p $out/lib
+        g++ -std=c++20 -Wall -Wextra -O2 -fPIC -shared -isystem ${llama.src}/src \
+          -isystem ${llama.src}/ggml/src -isystem ${cuda.cuda_cudart}/include -isystem ${cuda.cuda_crt}/include \
+          ${./bench/kv_growth.cpp} -lllama -lggml-base -L${cuda.cuda_cudart}/lib -lcudart \
+          -L${cuda.cuda_cudart}/lib/stubs -lcuda -Wl,-z,defs -o $out/lib/growth.so
+        patchelf --replace-needed libcuda.so.1 /run/opengl-driver/lib/libcuda.so.1 $out/lib/growth.so
+      '';
       probe = pkgs.runCommandCC "ram-http-probe" { buildInputs = [ llama ]; } ''
         mkdir -p $out/lib
         g++ -std=c++20 -Wall -Wextra -O2 -fPIC -shared -isystem ${llama.src}/src \
@@ -186,7 +203,7 @@
       '';
     in {
       packages.${system} = rec {
-        inherit hardware backend cpu probe trace scratch;
+        inherit hardware backend cpu probe trace scratch kv-growth cache-replay;
         backend-iq3 = mkBackend (tunedBackend "iq3");
         backend-hc = mkBackend (tunedBackend "hc");
         backend-routed = mkBackend (tunedBackend "routed");
@@ -210,7 +227,7 @@
         profile = mkRunner true;
       };
       checks.${system} = {
-        inherit runner cpu scratch;
+        inherit runner cpu scratch cache-replay;
         tools = pkgs.runCommand "ram-tests" {
           nativeBuildInputs = [ pkgs.python3 ];
         } ''

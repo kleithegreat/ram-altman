@@ -61,10 +61,18 @@ def route_counts(layout, end):
     return [dict(width=w, routes=r, batches=n) for (w, r), n in groups.items()]
 
 
-def compare(a, b, placement=False, *, substitute=None):
+def compare(a, b, placement=False, *, substitute=None, allow_cap=False):
     left, right = audit_session(a), audit_session(b)
     matching = ("backend_sha256", "projected_mib") if placement else ("cache_mib", "static")
-    for key in ("request_sha256", "prompt_n", "build", "revision", "template_sha256", "settings",
+    if allow_cap:
+        requests = [json.loads((path / "request.json").read_bytes())["request"] for path in (a, b)]
+        for req in requests:
+            req.pop("max_tokens")
+        if requests[0] != requests[1]:
+            raise ValueError("different request beyond max_tokens")
+    elif left["request_sha256"] != right["request_sha256"]:
+        raise ValueError("different request_sha256")
+    for key in ("prompt_sha256", "prompt_n", "build", "revision", "template_sha256", "settings",
                 "ctx", "k", "v", "batch", "ubatch", *matching):
         if left[key] != right[key]:
             raise ValueError(f"different {key}")
@@ -124,6 +132,9 @@ def compare(a, b, placement=False, *, substitute=None):
     arms = [dict(session=r["session"], backend_sha256=r["backend_sha256"],
                  predicted_n=r["predicted_n"], compared_logits_sha256=h.hexdigest())
             for r, h in zip((left, right), hashes)]
+    if allow_cap:
+        for arm, row in zip(arms, (left, right)):
+            arm.update(max_tokens=row["max_tokens"], request_sha256=row["request_sha256"])
     if placement:
         for arm, row, batches, path in zip(arms, (left, right), (layout, other_layout), (a, b)):
             log = (path / "server.log").read_text()
@@ -132,7 +143,7 @@ def compare(a, b, placement=False, *, substitute=None):
                        cache_max_batch=int(limits[0]), offload_min_batch=int(limits[1]), routes=route_counts(batches, end))
         if any(arms[0][k] != arms[1][k] for k in ("cache_max_batch", "offload_min_batch")):
             raise ValueError("different placement thresholds")
-    return dict(request_sha256=left["request_sha256"], prompt_sha256=left["prompt_sha256"],
+    return dict(request_sha256=None if allow_cap else left["request_sha256"], prompt_sha256=left["prompt_sha256"],
                 prompt_n=len(prompt), vocab=vocab, common_sampled_ids=common, compared_rows=count,
                 different_rows=different, different_ranges_half_open=intervals, first_difference=first, arms=arms, **extra)
 
@@ -143,5 +154,6 @@ if __name__ == "__main__":
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--placement", action="store_true",
                         help="compare different routes at equal projected MiB with the same plugin")
+    parser.add_argument("--allow-cap", action="store_true", help="allow only max_tokens to differ in the requests")
     args = parser.parse_args()
-    print(json.dumps(compare(args.baseline, args.candidate, args.placement), separators=(",", ":")))
+    print(json.dumps(compare(args.baseline, args.candidate, args.placement, allow_cap=args.allow_cap), separators=(",", ":")))

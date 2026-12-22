@@ -56,7 +56,19 @@
 +
  static bool ggml_gallocr_reserve_n_impl(
          ggml_gallocr_t galloc, struct ggml_cgraph * graph, const int * node_buffer_ids, const int * leaf_buffer_ids, bool no_alloc) {
-@@ -946,2 +986,7 @@
+@@ -918,1 +958,11 @@
++            extern bool ram_trim_active(void) __attribute__((weak));
++            if (!no_alloc && ram_trim_active && ram_trim_active() &&
++                !strcmp(ggml_backend_buft_name(galloc->bufts[i]), "CUDA0") &&
++                cur_chunk_size > 64*1024*1024 && new_chunk_size <= 64*1024*1024) {
++                GGML_ASSERT(c == 0 && galloc->buf_tallocs[i]->n_chunks == 1);
++                new_chunk_size = 64*1024*1024;
++                galloc->buf_tallocs[i]->chunks[c]->max_size = new_chunk_size;
++                fprintf(stderr, "probe: scratch-trim %zu %zu\n", cur_chunk_size, new_chunk_size);
++                realloc = true;
++            }
+             new_size += new_chunk_size;
+@@ -946,2 +996,7 @@
 +    if (!no_alloc) {
 +        save_ids(&galloc->plan_nodes, node_buffer_ids, graph->n_nodes);
 +        save_ids(&galloc->plan_leafs, leaf_buffer_ids, graph->n_leafs);

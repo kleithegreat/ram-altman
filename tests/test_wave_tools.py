@@ -42,6 +42,24 @@ probe: batch 4 route 7"""
                     log.replace("probe: scratch bind 90 10 9 12 7 e | f", "")):
             with self.assertRaises(ValueError):
                 scratch_report.summarize(bad, 3, 3)
+        trimmed = log.replace("bind 90 10", "bind 16 10")
+        with self.assertRaisesRegex(ValueError, "shrank"):
+            scratch_report.summarize(trimmed, 3, 3)
+        trimmed = trimmed.replace("probe: scratch bind 16", "probe: scratch-trim 90 16\nprobe: scratch bind 16")
+        self.assertEqual(scratch_report.summarize(trimmed, 3, 3)["trim"]["pos"], 3)
+
+    def test_kv_page_coverage_and_release(self):
+        log = """probe: kv reserve 1 24576 2 60 10
+probe: kv reserve 0 24576 2 180 20
+probe: kv grow 0 8192 60 20
+probe: kv grow 8192 16384 120 40
+probe: kv free 20 120
+probe: kv free 10 40"""
+        self.assertEqual(len(scratch_report.kv_growth(log, 24576, 8192, 2)["growth"]), 2)
+        for bad in [log.replace("120 40", "119 40"), log.replace("free 20 120", "free 20 100"),
+                    log.replace("grow 8192", "grow 8193"), log.replace("16384", "24576")]:
+            with self.assertRaises(ValueError):
+                scratch_report.kv_growth(bad, 24576, 8192, 2)
 
     def test_profile_partition_counts_overlaps_once(self):
         trace = dict(window_ns=100, busy_ns=70, kernel_h2d_ns=20, kernel=dict(ns=50), h2d=dict(ns=35),
@@ -322,6 +340,18 @@ probe: batch 4 route 7"""
             self.assertEqual(result["compared_rows"], 3)
             self.assertEqual(result["different_rows"], 2)
             self.assertEqual(result["first_difference"], dict(row=1, unequal_values=1, max_abs=1))
+            raw = (b / "request.json").read_bytes()
+            other = json.loads(raw)
+            other["request"]["max_tokens"] = 256
+            (b / "request.json").write_text(json.dumps(other))
+            with self.assertRaisesRegex(ValueError, "request_sha256"):
+                long_logits.compare(a, b)
+            self.assertEqual(long_logits.compare(a, b, allow_cap=True)["compared_rows"], 3)
+            other["request"]["temperature"] = .25
+            (b / "request.json").write_text(json.dumps(other))
+            with self.assertRaisesRegex(ValueError, "beyond max_tokens"):
+                long_logits.compare(a, b, allow_cap=True)
+            (b / "request.json").write_bytes(raw)
             (b / "backend.sha256").write_text("a"*64)
             for path, kind in [(a, "L"), (b, "G")]:
                 route = "".join(f"{kind}{i}" for i in range(40))
