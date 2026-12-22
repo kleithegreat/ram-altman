@@ -478,6 +478,41 @@ probe: spans 106 1 0 0 0 0 0 0 0 0 0 500"""
             with self.assertRaisesRegex(ValueError, "byte count"):
                 long_logits.compare(a, b)
 
+    def test_prefill_report_requires_matching_pinned_control(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "prefill"
+            meta = self._write_fixture_session(path, prompt_n=68, predicted_n=2)
+            meta["props"] = dict(model_path="/"+"a"*40+"/model", chat_template="template",
+                                 default_generation_settings=dict(params={"speculative.types": "none"}))
+            meta["ready_s"] = 1
+            (path / "meta.json").write_text(json.dumps(meta))
+            raw = json.loads((path / "request.json").read_text())
+            raw["host"] = dict(first_output=raw["before"], snapshot_ms=1, residency={})
+            (path / "request.json").write_text(json.dumps(raw))
+            (path / "backend.sha256").write_text("a"*64)
+            (path / "logits.bin").write_bytes(struct.pack("6f", *range(6)))
+            route = "".join(f"G{i}" for i in range(40))
+            bind = "probe: scratch bind 100 90 80 90 70 v | v\n"
+            log = path / "server.log"
+            with log.open("a") as f:
+                f.write("ram: batch=64 ubatch=64\nram: cache_max_batch=32 offload_min_batch=32\n"
+                        "compute=1 reserve=768\nprobe: scratch fit 0 100 80 0 70 v | v\n"
+                        "probe: scratch reserve 100 100 80 0 70 v | v\nprobe: batch 0 G0 1\n")
+                f.write(bind + f"probe: batch 0 {route}" + " 1"*64 + "\nprobe: bulk 0 64 1 3072\n"
+                        "probe: spans 0 64 1 3072 3 0 0 103 0 0 0 0\n")
+                f.write(bind + f"probe: batch 64 {route} 1 2 1 2\nprobe: spans 64 4 0 0 0 0 0 0 0 0 0 17\n"
+                        "probe: logits 3\nprobe: sample 1 0\n")
+                f.write(bind + f"probe: batch 68 {route} 1\nprobe: spans 68 1 0 0 0 0 0 0 0 0 0 42\n"
+                        "probe: logits 3\nprobe: sample 2 0\nram: demand=1 layers=2 uploads=59 bytes hints=0\n")
+            base = prefill_report.report(path)
+            self.assertEqual(base["scratch"]["prefill"]["bindings"], 2)
+            self.assertEqual(base["traffic"]["prefill"]["lookup_bytes"], 17)
+            log.write_text(log.read_text().replace("probe: batch 64", "probe: pinned 0 64 1 1 3072\nprobe: batch 64"))
+            arm = prefill_report.report(path, pinned=True)
+            prefill_report.check_pair(base, arm)
+            with self.assertRaisesRegex(ValueError, "logits_sha256"):
+                prefill_report.check_pair(base, dict(arm, logits_sha256="b"*64))
+
     def test_audit_valid_and_invalid_sessions(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
