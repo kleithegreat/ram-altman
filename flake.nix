@@ -1,7 +1,13 @@
 {
   description = "Local Qwen4 serving and inference benchmarks for Rocket Lake and GA102";
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-  outputs = { nixpkgs, ... }:
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    llama-upstream = {
+      url = "github:ggml-org/llama.cpp/e251ff1fd3fb062bd2c7dda9d0c228039f1b06b8";
+      flake = false;
+    };
+  };
+  outputs = { nixpkgs, llama-upstream, ... }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; config.allowUnfree = true; };
@@ -205,6 +211,56 @@
         install -m755 ${./tools/serve} $out/bin/ram-server
         wrapProgram $out/bin/ram-server --set-default GGML_BACKEND_PATH ${plugin}/lib/ggml-cuda.so
       '';
+      # Separate upstream llama.cpp build (SM86 CUDA) for NemoChonk; leaves Qwen4 v1.1.1 untouched.
+      llamaUpstream = pkgs.stdenv.mkDerivation {
+        pname = "llama-cpp-upstream-sm86";
+        version = "e251ff1f";
+        src = llama-upstream;
+        nativeBuildInputs = [ pkgs.cmake pkgs.ninja cuda.cuda_nvcc pkgs.patchelf ];
+        NVCC_PREPEND_FLAGS = cudaFlags;
+        cmakeFlags = [
+          "-DBUILD_SHARED_LIBS=ON"
+          "-DGGML_CPU=ON"
+          "-DGGML_NATIVE=OFF"
+          "-DGGML_CCACHE=OFF"
+          "-DGGML_CUDA=ON"
+          "-DGGML_CUDA_GRAPHS=ON"
+          "-DGGML_CUDA_NCCL=OFF"
+          "-DCMAKE_CUDA_ARCHITECTURES=86-real"
+          "-DCMAKE_CUDA_RUNTIME_LIBRARY=Shared"
+          "-DCUDAToolkit_ROOT=${cuda.cuda_nvcc}"
+          "-DCMAKE_LIBRARY_PATH=${cuda.cuda_cudart}/lib;${cuda.libcublas.lib}/lib;${cuda.cuda_cudart}/lib/stubs"
+          "-DLLAMA_BUILD_TESTS=OFF"
+          "-DLLAMA_BUILD_EXAMPLES=OFF"
+          "-DLLAMA_BUILD_SERVER=ON"
+          "-DLLAMA_BUILD_TOOLS=ON"
+          "-DLLAMA_OPENSSL=OFF"
+          "-DLLAMA_CURL=OFF"
+        ];
+        buildPhase = "cmake --build . --parallel 6 --target llama-server llama-cli";
+        installPhase = ''
+          mkdir -p $out/bin $out/lib
+          cp -a bin/llama-server bin/llama-cli $out/bin/
+          cp -a bin/*.so* $out/lib/
+          for f in $out/bin/* $out/lib/*.so*; do
+            [ -f "$f" ] && [ ! -L "$f" ] || continue
+            rpath=$(patchelf --print-rpath "$f" 2>/dev/null | tr : '\n' | grep -v '/stubs$' | paste -sd: || true)
+            patchelf --set-rpath "$out/lib:/run/opengl-driver/lib:$rpath" "$f" 2>/dev/null || true
+          done
+          install -Dm644 $src/LICENSE $out/share/licenses/llama.cpp/LICENSE
+        '';
+      };
+      serverNemochonk = pkgs.runCommand "ram-nemochonk" {
+        nativeBuildInputs = [ pkgs.makeWrapper ];
+        meta.mainProgram = "ram-nemochonk";
+      } ''
+        mkdir -p $out/bin
+        ln -s ${llamaUpstream}/bin/llama-server $out/bin/llama-server
+        ln -s ${llamaUpstream}/bin/llama-cli $out/bin/llama-cli
+        wrapProgram $out/bin/llama-server --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib
+        wrapProgram $out/bin/llama-cli --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib
+        install -m755 ${./tools/serve-nemochonk} $out/bin/ram-nemochonk
+      '';
     in {
       packages.${system} = rec {
         inherit hardware backend cpu probe trace scratch kv-growth cache-replay;
@@ -219,6 +275,8 @@
         server = mkServer backend;
         server-fused2 = mkServer backend-fused2;
         server-sparse = mkServer backend-sparse;
+        llama-upstream = llamaUpstream;
+        server-nemochonk = serverNemochonk;
         default = runner;
         profile = mkRunner true;
       };

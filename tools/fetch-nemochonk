@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Pinned Unsloth NemoChonk-Nano-95B-A7B-Preview-GGUF revision and LFS SHA-256 digests.
+REV=230bd63684ec5070de38c6feecec8ce2767de429
+REPO=unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF
+QUANT=${1:-}
+DEST=${2:-${XDG_CACHE_HOME:-$HOME/.cache}/ram-altman/nemochonk}
+
+case "$QUANT" in
+    UD-IQ2_XXS)
+        FILE=NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf
+        SIZE=26760020512
+        SHA=72a642e0b534291b6af359d08813d31d674d33cd0c5312ee035c0dc081b55839
+        ;;
+    UD-Q2_K_XL)
+        FILE=NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf
+        SIZE=38325811744
+        SHA=fd09188dc98e3e33729367362be9d7287440c0c5a727de7b8f621d54efbad329
+        ;;
+    *)
+        echo "usage: $0 <UD-IQ2_XXS|UD-Q2_K_XL> [dest_dir]" >&2
+        exit 1
+        ;;
+esac
+
+mkdir -p "$DEST"
+TARGET="$DEST/$FILE"
+PART="$TARGET.part"
+URL="https://huggingface.co/$REPO/resolve/$REV/$FILE"
+
+if [[ -f "$TARGET" ]]; then
+    actual_size=$(stat -c%s "$TARGET")
+    if [[ "$actual_size" == "$SIZE" ]]; then
+        echo "$SHA  $TARGET" | sha256sum -c - >&2
+        echo "$TARGET"
+        exit 0
+    fi
+fi
+
+echo "fetching $FILE ($SIZE bytes) from $REV -> $PART" >&2
+curl -fL -C - --retry 5 --retry-delay 3 -o "$PART" "$URL"
+actual_size=$(stat -c%s "$PART")
+if [[ "$actual_size" != "$SIZE" ]]; then
+    echo "size mismatch: expected $SIZE got $actual_size" >&2
+    exit 1
+fi
+echo "verifying sha256 for $FILE..." >&2
+echo "$SHA  $PART" | sha256sum -c - >&2
+mv "$PART" "$TARGET"
+echo "$TARGET"

@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+QUANT=UD-Q2_K_XL
+DIRECT_IO=0
+EXTRA_FLAGS=()
+while (( $# )); do
+    case "$1" in
+        --quant)
+            QUANT="$2"
+            shift
+            ;;
+        --direct-io)
+            DIRECT_IO=1
+            ;;
+        --plan)
+            EXTRA_FLAGS+=(--fit on --verbosity 1)
+            ;;
+        -h|--help)
+            echo "ram-nemochonk [--quant UD-IQ2_XXS|UD-Q2_K_XL] [--direct-io] [--plan] [llama-server options]"
+            echo "Default model cache: \${XDG_CACHE_HOME:-\$HOME/.cache}/ram-altman/nemochonk/"
+            echo "Defaults: 127.0.0.1:18080, 65536 Q8_0 KV, b/ub 256, temp 1.0, top_p 1.0, min_p 0.005"
+            echo "Default env: LLAMA_MOE_CACHE_IN_GRAPH=0"
+            exec "$(dirname "$0")/llama-server" --help
+            ;;
+        *)
+            break
+            ;;
+    esac
+    shift
+done
+
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/ram-altman/nemochonk"
+if [[ -z "${MODEL:-}" ]]; then
+    MODEL="$CACHE_DIR/NemoChonk-Nano-95B-A7B-Preview-$QUANT.gguf"
+fi
+if [[ ! -r "$MODEL" ]]; then
+    echo "Model not found: $MODEL (run tools/fetch-nemochonk $QUANT or set MODEL)" >&2
+    exit 1
+fi
+
+export LLAMA_MOE_CACHE_IN_GRAPH="${LLAMA_MOE_CACHE_IN_GRAPH:-0}"
+if [[ "$DIRECT_IO" == 1 ]]; then
+    export LLAMA_MOE_CACHE_DIRECT_IO=1
+fi
+
+exec "$(dirname "$0")/llama-server" -m "$MODEL" \
+    --alias nemochonk --host 127.0.0.1 --port 18080 --parallel 1 \
+    -c 65536 -ctk q8_0 -ctv q8_0 -b 256 -ub 256 \
+    --load-mode mmap --no-repack -ngl 99 -fa on -t 6 \
+    --cache-ram 0 --no-cache-idle-slots --no-context-shift \
+    --temp 1.0 --top-p 1.0 --min-p 0.005 \
+    "${EXTRA_FLAGS[@]}" "$@"
