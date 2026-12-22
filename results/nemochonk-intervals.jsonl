@@ -1,0 +1,6 @@
+{"function":"merge_overlapping","source_sha256":"92506f3dcf7520e7414a37a95e51b41cf33affa61cd46b6f607d9491946e9259","passed":3616,"total":3616,"arm":"dyn-dio-cold"}
+{"function":"merge_overlapping","source_sha256":"df2b7ede63a5f92301eecbf625b921ddf9b2b5b310faeb123143413daebcdf74","passed":3616,"total":3616,"arm":"dyn-dio-warm"}
+{"function":"merge_overlapping","source_sha256":"7dc04c9b88f21661b9a3cba5769648735e75a4d3a460603a17951855eb4ca7a5","passed":3616,"total":3616,"arm":"dyn-mmap-cold"}
+{"function":"merge_overlapping","source_sha256":"45077900ad1726cdf4c19725eebb8782b1402ccce65768ed56deb032b623f9c8","passed":3616,"total":3616,"arm":"dyn-mmap-warm"}
+{"function":"merge_overlapping","source_sha256":"fd2ee8089d1bcdb524bf803e6984865ddf02511a5c9dc1ff14b1c324d475a113","passed":3616,"total":3616,"arm":"static-mmap-cold"}
+{"function":"merge_overlapping","source_sha256":"197518cd6a4ea1dadc0be87ba12649db273f49a268516071e7606e0b43208914","passed":3616,"total":3616,"arm":"static-mmap-warm"}
