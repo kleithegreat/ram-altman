@@ -4,7 +4,7 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 
 ## Resume here
 
-**Active: [Wave 4 — correctness and profiling](#waves-4-to-8).** Establish where the 200K time goes and whether actual pool selection explains the isolated logit mismatch. Keep the serving defaults unchanged until the evidence supports a change.
+**Active: [Wave 4 — correctness and profiling](wave4.md).** Both 200K probes reproduced the normal 6,000-row hash. The only ambiguous top-512 cutoff in the 30 captured selections was exactly row 3,848, layer 39. Test the alternate tied pool against the historical hash, separate placement changes from repeatability, and [profile the 200K critical path](#waves-4-to-8).
 
 **Host changed · 21 December 2026.** [32 GB DDR4-3200, mixed kits, provisionally stable](host32.md). Check `magnitude-serve.service` as well as worker CPU use: it overlapped early measurements. Do not overlap benchmarks with memory stress tests. The earlier numerical discrepancies occurred on the original Corsair-only host.
 
@@ -44,7 +44,7 @@ The matched warm 200K answer spent 350 of 549 seconds in prefill (64%). Its serv
 
 **Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging, readahead and async MoE](../src/staging.cpp) → [SM86 fusion v2 kernels](../kernels/fused2-kernels.cuh). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`.
 
-**Last checks:** `nix flake check`, 56 Python tests, [repaired synthetic checker](decode.md#synthetic-parity) matching 8,660,800 bytes across three builds, paired logits, full CUPTI profiles, short sessions and six live API checks. The Q8_0 trace confirmed both sparse kernels and 128 matching logit rows. Flake checks alone do not run CUDA.
+**Last checks:** `nix flake check`, 59 Python tests, [repaired synthetic checker](decode.md#synthetic-parity) matching 8,660,800 bytes across three builds, paired logits, full CUPTI profiles, short sessions and six live API checks. The Q8_0 trace confirmed both sparse kernels and 128 matching logit rows. Flake checks alone do not run CUDA.
 
 ## Optimization order
 

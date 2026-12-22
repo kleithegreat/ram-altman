@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import struct
 
 if __package__:
@@ -51,7 +52,12 @@ def read_pools(path, prompt_n, center):
             raw = data[offset:end]
             ids = IDS.unpack_from(data, end)
             offset = end + IDS.size
-            cut = boundary(array("f", raw), ids)
+            scores = array("f", raw)
+            cut = boundary(scores, ids)
+            if cut["tied"] > cut["kept"]:
+                tied_ids = [i for i, s in enumerate(scores) if s == cut["cutoff"]]
+                cut.update(tied_ids=tied_ids, selected_ties=sorted(set(ids).intersection(tied_ids)),
+                           scores_sha256=hashlib.sha256(raw).hexdigest())
             rows[row, layer] = (hashlib.sha256(raw).digest(), ids, cut)
     if offset != len(data):
         raise ValueError("extra pool records")
@@ -71,8 +77,18 @@ def compare(left, right, center, references=()):
     captures = [read_pools(p / "pools.bin", result["prompt_n"], center) for p in (left, right)]
     window = []
     logits = []
-    for arm, path in zip(result["arms"], (left, right)):
+    for arm, path, capture in zip(result["arms"], (left, right), captures):
         arm["pools_sha256"] = hashlib.sha256((path / "pools.bin").read_bytes()).hexdigest()
+        picks = re.findall(r"^probe: pool_pick (.+)$", (path / "server.log").read_text(), re.M)
+        if picks:
+            pick, = picks
+            row, layer, before, after = map(int, pick.split())
+            if (row, layer) != (center, 39):
+                raise ValueError("unexpected pool intervention")
+            cut = capture[row, layer][2]
+            if (cut["tied"], cut["kept"]) != (2, 1) or before not in cut["tied_ids"] or cut["selected_ties"] != [after]:
+                raise ValueError("pool intervention disagrees with cutoff")
+            arm["intervention"] = dict(row=row, layer=layer, original=before, requested=after)
         width = 4*result["vocab"]
         with (path / "logits.bin").open("rb") as f:
             f.seek((center-1)*width)
@@ -96,6 +112,8 @@ def compare(left, right, center, references=()):
         window.append(dict(row=key[0], layer=key[1], scores_equal=sha == other_sha,
                            order_equal=ids == other_ids, replacements=change, **cut,
                            **({"other": other_cut} if sha != other_sha else {})))
+        if change and sha == other_sha:
+            window[-1].update(removed=sorted(set(ids)-set(other_ids)), added=sorted(set(other_ids)-set(ids)))
     result.update(ctx=a["ctx"], cache_mib=a["cache_mib"], projected_mib=a["projected_mib"], pools=window)
     return result
 

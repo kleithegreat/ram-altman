@@ -36,6 +36,21 @@ The [auditor](../bench/pool_report.py) checks ten layers per row, complete recor
 
 Short control: `--target-tokens 9100 --chars-per-token 3.8 --seed 42 --tokens 128`, no quoting, 16,384 positions, 0 + 3,900 MiB, `RAM_POOL_ROW=64` and `--row 64`. The sparse capture returned 30 valid 2,560-score records, each with a single pool at the cutoff. All 128 logit rows together hashed to `47b6026f…`, the [original reference](decode.md#long-context-ab-protocol).
 
+**[200K result](../results/wave4-pools.jsonl).** The first launch could budget only 1,908 MiB for experts, so use 1,536 MiB for both plugins (7,098 MiB projected), retaining the 768 MiB desktop reserve. Dense then sparse reproduced all 6,000 FP32 rows (`c235fa65…`). Passing `--history build/w3-{diverge,recheck}/{dense,sparse}` verified the same request, rendered IDs, scheduled routes and sampled IDs (`98e70e50…`) as all four [original 2,048 MiB runs](decode.md#long-context-repeatability). The original anomalous FP32 binary is gone; the aggregate hash and row-difference summary survive.
+
+All 30 pairs had bit-identical **51,072-score vectors** and equal selected sets. The unordered ID arrays differed in all 30. Exactly one cutoff was ambiguous: **row 3,848, position 204,223, layer 39**. After 511 strictly higher scores, pools 15,351 and 31,823 both scored 10.268805503845215. Both runs chose 31,823. This is the final full-attention layer. The pinned graph uses the selected IDs to construct the mask (`src/models/qwen4exp.cpp:882–899`); the one-row CUDA path requests unsorted, non-guaranteed determinism (`ggml/src/ggml-cuda/top-k.cu:51–73`).
+
+To replay **only** the captured score vector on either GPU plugin, use the [checker](../bench/topk_ties.cpp) with a second argument. Omit it for the original synthetic tests:
+
+```bash
+nix develop -c g++ -std=c++20 -O2 bench/topk_ties.cpp -lggml -lggml-base -o build/w4-topk
+build/w4-topk "$GGML_BACKEND_PATH" build/w4/dense/pools.bin
+```
+
+**[Actual-score GPU replay](../results/wave4-replay.jsonl).** With the identical dense capture as input, the dense plugin picked 15,351 / 31,823 **79 / 177** times, sparse **85 / 171**. All 512 launches returned 511 strictly higher winners and one of the two tied pools. Both plugins can change membership for this real vector. These standalone counts do not estimate live server frequencies.
+
+To test the downstream effect separately, add `RAM_POOL_PICK=15351` to the pool run. This diagnostic-only intervention requires exactly two equal scores for one remaining place at the target row's layer 39. It logs the original choice, writes one ID before the mask, reads back the effective selection and saves it to `pools.bin`. Use `31823` as the write-back control. Check `intervention`, all scores, changed membership, sample histories and the **whole** logit hash. Never count these as spontaneous changes.
+
 ### Placement
 
 For the placement comparison use only `LD_PRELOAD=…/probe.so` and `RAM_PROBE_LOGITS=…/logits.bin`. `python3 -B bench/long_logits.py --placement LEFT RIGHT` requires the same plugin, projected MiB, request, prompt IDs and batch boundaries, and reports each arm's actual route patterns on the common history. Without this flag, different routes are an error. `L` is an expert-cache projection, `C` a CPU projection and `G` another GPU projection. These are scheduled nodes, not cache hits. In particular, [layer 39 of a bulk batch without outputs](decode.md#prefill-width-sweep) has no FFN output rows.
@@ -44,10 +59,14 @@ For the placement comparison use only `LD_PRELOAD=…/probe.so` and `RAM_PROBE_L
 
 ```bash
 LD_PRELOAD="$PWD/build/w4-trace/lib/trace.so" RAM_CUPTI_API=1 RAM_CUPTI_EARLY=1 \
-    RAM_CUPTI_PREFILL=4096,49152,98304,147456,196000 run build/w4/profile 128 221184 40 1536
+    RAM_CUPTI_PREFILL=4096,49152,98304,147456,196000 run build/w4/profile 128 221184 40 2048
 python3 -B bench/phase_report.py build/w4/profile --positions 4096 49152 98304 147456 196000
 ```
 
 Each position selects the next two contiguous 512-token batches. [The trace](../bench/http_trace.hpp) drains prior work before starting CUPTI, records host return from the second `llama_process`, and includes the final drain in elapsed time. The 64-step decode window starts after sample 64 and ends after sample 128. All windows use CUPTI timestamps; process CPU time sums threads and can exceed elapsed time.
 
 [Partition wall time](../bench/phase_report.py) into kernel union, H2D outside kernels, other recorded device work outside both, CUDA runtime calls outside recorded device work, and the remaining uncovered time. The last category can include CPU work, scheduling, tracing and unobserved activity. It is not a measurement of CPU compute. Individual API durations overlap device activity and sometimes each other. Router waits and kernel-name totals are **overlays**, not additional costs. Reject clipped device spans, incomplete kernel totals or inconsistent waits. Prefill samples at selected depths are not an integral over the full prompt.
+
+`kernel_groups` sums the named flash attention and combine launches, lightning indexer or direct pooled score launches, and radix/CUB selection plus top-k mask launches. It excludes surrounding gathers, projection, quantization and normalization. Use each sum as an upper bound on time removable by eliminating just those kernels, holding everything else fixed.
+
+**Counter scopes matter.** At 512 tokens the pinned `src/llama-moe-cache.cpp` lookup path is bypassed (`max_batch=32`; see [the patch](../src/moe.patch)). The server's `uploads` counter covers fills through that path, not bulk weight movement. In the first profile the entire 128-draw request reported 15.27 GB of fills, yet CUPTI observed **81.47 GB of H2D** in just five prefill windows. H2D includes all transfers in that direction. The earlier 886.63 GB figure for the completed warm answer is not total PCIe traffic or a measure of prefill bandwidth.

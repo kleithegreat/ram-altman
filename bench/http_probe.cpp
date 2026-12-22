@@ -3,7 +3,9 @@
 #include "ggml-backend.h"
 #include "ggml-impl.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,7 +35,9 @@ template<class F> F next(const char * name) {
 const bool capture = std::getenv("RAM_PROBE_LOGITS");
 const bool sample_clock = std::getenv("RAM_PROBE_SAMPLE_CLOCK");
 const char * pool_path = std::getenv("RAM_PROBE_POOLS");
+const char * tie_pick = std::getenv("RAM_POOL_PICK");
 const int pool_row = [] {
+    if (tie_pick && !pool_path) std::abort();
     if (!pool_path) return 0;
     const char * s = std::getenv("RAM_POOL_ROW");
     const int row = s ? std::stoi(s) : 3848;
@@ -42,6 +46,29 @@ const int pool_row = [] {
 }();
 int draws = 0;
 thread_local int pool_pos = -1;
+
+// Diagnostic counterfactual only: choose one of two exact ties for the final place at layer 39.
+void pick_tie(ggml_tensor * top, const std::vector<float> & scores, int32_t (&ids)[512]) {
+    int pick;
+    char extra;
+    if (std::sscanf(tie_pick, "%d%c", &pick, &extra) != 1 || pick < 0 || size_t(pick) >= scores.size()) std::abort();
+    const float cut = scores[pick];
+    if (!std::isfinite(cut) || std::count(scores.begin(), scores.end(), cut) != 2 ||
+        std::count_if(scores.begin(), scores.end(), [=](float x) { return x > cut; }) != 511) std::abort();
+    int slot = -1;
+    for (int i = 0; i < 512; ++i) {
+        if (ids[i] < 0 || size_t(ids[i]) >= scores.size() || !(scores[ids[i]] >= cut)) std::abort();
+        if (scores[ids[i]] == cut) {
+            if (slot >= 0) std::abort();
+            slot = i;
+        }
+    }
+    if (slot < 0) std::abort();
+    std::fprintf(stderr, "probe: pool_pick %d 39 %d %d\n", draws, ids[slot], pick);
+    ggml_backend_tensor_set(top, &pick, slot*sizeof(int32_t), sizeof(int32_t));
+    ggml_backend_tensor_get(top, ids, 0, sizeof(ids));
+    if (ids[slot] != pick) std::abort();
+}
 
 // Stop before the mask can recycle either allocation; never reuse the full graph's UID.
 ggml_status inspect_pools(ggml_backend_t backend, ggml_cgraph * graph, decltype(&ggml_backend_graph_compute_async) submit) {
@@ -69,6 +96,7 @@ ggml_status inspect_pools(ggml_backend_t backend, ggml_cgraph * graph, decltype(
         ggml_backend_tensor_get_async(backend, score, scores.data(), 0, ggml_nbytes(score));
         ggml_backend_tensor_get_async(backend, top, ids, 0, sizeof(ids));
         ggml_backend_synchronize(backend);
+        if (tie_pick && draws == pool_row && layer == 39) pick_tie(top, scores, ids);
         static FILE * file = std::fopen(pool_path, "wbx");
         const int32_t header[] = {draws, pool_pos, layer, int32_t(scores.size())};
         if (!file || std::fwrite(header, sizeof(header), 1, file) != 1 ||
