@@ -168,3 +168,32 @@ Decode saved about 1.22 seconds per request. Prefill variation was larger: the f
 The [16K capture](../results/wave5-victim.jsonl) with `RAM_VICTIM_MIB=128 RAM_VICTIM_RENEW=1` matched all 1,024 FP32 rows and sampled IDs across 720 + 303 steps. The second window restored 451,690,496 bytes in 1,260 hits. The two windows together cut decode H2D from 39.462 to 37.554 GB. To replay the resets use `cache-replay routes.bin 3900 128 1023 128 720 303`. The FIFO starts empty for each window; the main cache persists.
 
 For a complete answer, set `--tokens 20480`. Keep `--server-fit` on both sides at fixed placement. Use a plain eager control with **no preloads** (`bench/long_decode.py --audit SESSION`) versus the trim-only timing command above with `RAM_VICTIM_MIB=768 RAM_VICTIM_RENEW=1`. This compares the combined incremental KV, trim and renewable FIFO experiment with the plain server. Positions 204,800 and 212,992 are 4,424 and 12,616 decode inputs beyond the prompt. Check every `free kv` before mapping, each new opening after growth and the last release at teardown. Match the full reasoning and content hash before comparing HTTP times.
+
+## Complete 200K answers
+
+[Full requests](../results/wave5-full.jsonl) with the [post-shutdown protocol](host32.md#post-shutdown-200k-controls), request `06604876…`. Linux file cache retained, no server reuse, 7,742 MiB projected plus 768 MiB desktop reserve. A is plain, B is incremental KV, trim and the renewable FIFO. All six requests reached natural stop with 3/3 labeled codes, no truncation and zero process swap at the request snapshots. First output was reasoning; visible content began substantially later. Gaps are client stream deltas, not individual token timings.
+
+| Run | Arm | Answer hash | Draws | Prefill s | First output / visible s | Decode s | Committed tok/s | HTTP s | Gaps p50 / p95 / p99 ms | Reads GB |
+|---|---|---|---:|---:|---:|---:|---:|---:|---|---:|
+| 08 | A | `257bcb89` | 17,010 | 338.52 | 338.59 / 452.63 | 259.86 | 65.46 | 598.45 | 14.88 / 20.54 / 25.34 | 0.375 |
+| 09 | B | `9bd0696d` | 12,387 | 337.26 | 337.33 / 435.42 | 173.23 | 71.50 | 510.57 | 13.51 / 19.08 / 25.32 | 0.119 |
+| 10 | B | `9bd0696d` | 12,387 | 339.14 | 339.21 / 436.98 | 172.15 | 71.95 | 511.37 | 13.44 / 18.95 / 25.15 | 0 |
+| 11 | A | `6c027144` | 15,140 | 339.57 | 339.63 / 469.15 | 229.59 | 65.94 | 569.23 | 14.74 / 20.45 / 26.62 | 0.147 |
+| 12 | A | `9bd0696d` | 12,387 | 338.75 | 338.82 / 444.77 | 186.73 | 66.33 | 525.55 | 14.66 / 20.33 / 26.74 | 0 |
+| 13 | A | `9bd0696d` | 12,387 | 336.48 | 336.55 / 442.22 | 186.00 | 66.59 | 522.55 | 14.60 / 20.24 / 26.63 | 0 |
+
+Both B runs repeated the historical 12,387-draw answer including its [known factual error](decode.md#completed-200k-answers). **71.72 committed tok/s** pooled across 24,772 decode inputs. Identical logical fills (886,628,868,096 bytes including 2,159,575,040 before decode). Each returned the FIFO after 4,424 steps, grew KV from 2,700 to 2,800 MiB at 204,800, opened a fresh 768 MiB FIFO for 7,962 more steps, and reported 1,428 MiB free at request end. Across both windows per request: 644,898 restored slices, decode H2D **884.469 → 643.229 GB (−27.28%)** and 835.775 + 241.240 GB D2D saves + restores.
+
+Neither A in the initial A/B/B/A matched B. Both diverged from B after 18,105 common reasoning characters. Run 11 reproduced the older dense answer on the sparse plugin. This is consistent with [known branching](wave4.md#a-second-tie-changes-the-sampled-path); these sessions did not capture pools. Do not interpret the shorter generation or the initial A/B HTTP difference as a speedup.
+
+**Matched comparison.** Two additional plain controls (12–13) both matched 09–10 in request, generated reasoning and content, stop, token count and logical fills. The matched order is B/B/A/A, so timing drift is still possible. Compare these contemporaneous controls rather than the historical 62.20 tok/s.
+
+| Metric | Plain | Renewable FIFO |
+|---|---:|---:|
+| Committed tok/s, pooled | 66.46 | **71.72 (+7.92%)** |
+| Mean decode s | 186.36 | 172.69 |
+| Mean prefill s | 337.61 | 338.20 |
+| Mean first visible content s | 443.50 | 436.20 |
+| Mean HTTP through stop s | 524.05 | **510.97 (−13.08 s, −2.50%)** |
+
+**Decision.** Keep the renewable FIFO as a benchmark option. Its 27.28% reduction in host transfers translated into 7.92% more committed tokens per second, still short of 75. The fixed prompt boundary, fresh sequential slot, abort-on-map-failure and single-device assumptions make this unsuitable for the default persistent server. Before integration, derive phase transitions from the scheduler, budget page rounding, test cancellation and subsequent turns, and guarantee capacity or fall back before admitting a request. The immediate priority is prefill: it still accounts for 66% of the experimental HTTP time.

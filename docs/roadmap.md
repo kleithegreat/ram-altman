@@ -4,7 +4,9 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 
 ## Resume here
 
-**Active: [Wave 5 — reclaim VRAM](wave5.md#results).** A 200K diagnostic mapped KV incrementally and released 875 MiB of decode scratch. A [768 MiB FIFO](wave5.md#200k-live-loan) cut decode H2D 25.76% at the cost of 93.90 GB D2D. All 1,024 FP32 rows and 41,065 expert lookup records matched. [Capped A/B/B/A](wave5.md#200k-capped-timing) improved 63.99 → 69.29 committed tok/s. [Renewal after growth](wave5.md#renewal-after-growth) passed the 16K boundary test. Compare complete answers on the same trajectory.
+**Next: Wave 6 — prefill.** Prefill still took 338 of 511 seconds in [matched 200K answers](wave5.md#complete-200k-answers). Start with fixed placement and the [Wave 4 copy profile](wave4.md#phase-profiles): measure bulk expert bytes per prompt token and actual scratch demand across feasible microbatch widths. Hold model, Q8_0 context, desktop reserve and sampling fixed. Check batch boundaries, recall, reasoning and total time before considering a wider default.
+
+**[Wave 5 results](wave5.md#complete-200k-answers).** Releasing 875 MiB of scratch and lending 768 MiB to an evictable FIFO reduced decode H2D 27.28% with renewal after KV growth. On identical 12,387-token answers, plain → experiment **66.46 → 71.72 committed tok/s (+7.92%)**, mean HTTP **524.05 → 510.97 s**. The matched subset ran B/B/A/A. [Capped A/B/B/A](wave5.md#200k-capped-timing) gained 8.29%; separate diagnostics matched 1,024 FP32 rows at 200K and across a 16K growth boundary. Keep the fixed-boundary hooks benchmark-only; use the plain sparse server for production controls.
 
 **[Wave 4 results](wave4.md).** Two actual top-512 ties explain distinct forms of variability: one alternate pool reproduced the archived row-3,848 hash, another at row 5,714 [reproduced the sampled branch](wave4.md#a-second-tie-changes-the-sampled-path) 56 draws later. Offload minimum four restored 128-row agreement across placements but changed the baseline. Keep defaults. Two [200K profiles](wave4.md#conditional-ceilings-and-priority) found no kernel/H2D overlap. H2D occupied 49% of sampled prefill time, with a further 25–27% in `cudaMemcpyAsync` outside device work. Bulk expert transfers totaled **3.21 TB** per 200K prompt.
 
@@ -61,7 +63,7 @@ Keep **ISTA IQ3_XXS, Q8_0 PLE and plain high-effort decoding** as the primary se
 
 ### Engineering targets
 
-These are goals on this desktop, not forecasts. Use the [post-shutdown baseline](host32.md#post-shutdown-200k-controls) and a matched 12,387-token answer for total time. Short and long rates count committed tokens. Rebaseline the historical cached-turn latency on 32 GB.
+These are goals on this desktop, not forecasts. The table preserves the [post-shutdown baseline](host32.md#post-shutdown-200k-controls). Use the [latest matched plain controls](wave5.md#complete-200k-answers) and a matched 12,387-token answer for new comparisons. Short and long rates count committed tokens. Rebaseline the historical cached-turn latency on 32 GB.
 
 | Metric | Baseline | Next | Stretch |
 |---|---:|---:|---:|
