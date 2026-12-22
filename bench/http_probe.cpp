@@ -119,7 +119,8 @@ ggml_status inspect_pools(ggml_backend_t backend, ggml_cgraph * graph, decltype(
 struct counters {
     long read_ns, sync_ns, upload_ns, map_ns, other_sync_ns;
     size_t reads, bytes;
-    size_t bulk_calls, bulk_bytes;
+    size_t bulk_calls, bulk_bytes, slices, padding, pad_only, d2d_calls, d2d_bytes, d2d_slices;
+    long bulk_ns;
     bool syncing;
 };
 thread_local counters stats{};
@@ -157,6 +158,11 @@ int32_t llama_process(llama_context * ctx, llama_process_type type, llama_batch_
     if (bulk && batch->tokens.size() > 32)
         std::fprintf(stderr, "probe: bulk %d %zu %zu %zu\n", batch->tokens.front().pos[0], batch->tokens.size(),
                      stats.bulk_calls, stats.bulk_bytes);
+    if (bulk && capture && !batch->tokens.empty())
+        std::fprintf(stderr, "probe: spans %d %zu %zu %zu %zu %zu %zu %ld %zu %zu %zu %zu\n",
+                     batch->tokens.front().pos[0], batch->tokens.size(), stats.bulk_calls, stats.bulk_bytes,
+                     stats.slices, stats.padding, stats.pad_only, stats.bulk_ns, stats.d2d_calls, stats.d2d_bytes,
+                     stats.d2d_slices, stats.bytes);
     return rc;
 }
 
@@ -206,12 +212,39 @@ void ggml_backend_synchronize(ggml_backend_t b) {
 #endif
 }
 
+static bool expert_weight(const ggml_tensor * t) {
+    return t && std::strstr(t->name, ".ffn_") && std::strstr(t->name, "_exps.weight") &&
+           !std::strstr(t->name, "moe_cache.");
+}
+
+void ggml_backend_tensor_copy_async(ggml_backend_t src, ggml_backend_t dst, const ggml_tensor * from, ggml_tensor * to) {
+    static auto fn = next<decltype(&ggml_backend_tensor_copy_async)>("ggml_backend_tensor_copy_async");
+    if (active && bulk && capture && src == dst && expert_weight(to->view_src) &&
+        from->view_src && std::strstr(from->view_src->name, "moe_cache.")) {
+        ++stats.d2d_calls;
+        stats.d2d_bytes += ggml_nbytes(to);
+        stats.d2d_slices += to->ne[2];
+    }
+    fn(src, dst, from, to);
+}
+
 void ggml_backend_tensor_set_async(ggml_backend_t b, ggml_tensor * t, const void * data, size_t off, size_t n) {
     static auto fn = next<decltype(&ggml_backend_tensor_set_async)>("ggml_backend_tensor_set_async");
-    if (active && bulk && std::strstr(t->name, ".ffn_") && std::strstr(t->name, "_exps.weight") &&
+    if (active && bulk && expert_weight(t) &&
         ggml_backend_dev_type(ggml_backend_get_device(b)) == GGML_BACKEND_DEVICE_TYPE_GPU) {
         ++stats.bulk_calls;
         stats.bulk_bytes += n;
+        if (capture) {
+            const size_t stride = t->nb[2];
+            if (stride <= 512 || off % stride || (n % stride && n % stride != 512)) std::abort();
+            stats.slices += n / stride;
+            stats.padding += n % stride;
+            stats.pad_only += n == 512;
+            auto start = clock_type::now();
+            fn(b, t, data, off, n);
+            stats.bulk_ns += elapsed(start);
+            return;
+        }
     }
     if (!active || !std::strstr(t->name, "moe_cache.")) return fn(b, t, data, off, n);
     auto start = clock_type::now();

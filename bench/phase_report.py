@@ -57,10 +57,21 @@ def compact(trace):
     return trace
 
 
+def check_windows(prefill, targets, width, prompt_n):
+    prev = 0
+    for t, pos in zip(prefill, targets, strict=True):
+        first = t["first_pos"]
+        check(prev <= first and pos <= first < pos+width and t["tokens"] == 2*width
+              and first+2*width <= prompt_n and 0 < t["submitted_ns"] <= t["window_ns"],
+              "misaligned prefill window")
+        prev = first+2*width
+        t["drain_ns"] = t["window_ns"] - t["submitted_ns"]
+
+
 def report(path, targets):
     row = audit_session(path)
     check(not row["cache_n"] and not row["truncated"] and row["settings"]["speculative"] == "none"
-          and row["batch"] == row["ubatch"] == 512, "expected fresh plain decode with 512-token batches")
+          and row["batch"] == row["ubatch"] > 32, "expected fresh plain decode with equal bulk widths")
     log = (path / "server.log").read_text()
     check("probe: logits" not in log, "logit capture during profiling")
     samples = [list(map(int, s.split())) for s in re.findall(r"^probe: sample (.+)$", log, re.M)]
@@ -69,14 +80,7 @@ def report(path, targets):
     records = re.findall(r"^probe: (prefill|cupti) (.+)$", log, re.M)
     check([kind for kind, _ in records] == ["prefill"]*len(targets) + ["cupti"], "missing or extra windows")
     *prefill, decode = [compact(json.loads(data)) for _, data in records]
-    prev = 0
-    for t, pos in zip(prefill, targets):
-        first = t["first_pos"]
-        check(prev <= first and pos <= first < pos+512 and t["tokens"] == 1024
-              and first+1024 <= row["prompt_n"] and 0 < t["submitted_ns"] <= t["window_ns"],
-              "misaligned prefill window")
-        prev = first+1024
-        t["drain_ns"] = t["window_ns"] - t["submitted_ns"]
+    check_windows(prefill, targets, row["ubatch"], row["prompt_n"])
     end = decode["end_sample"]
     check(end in (128, 1024) and end <= len(samples), "invalid decode window")
     steps = samples[end-64:end]
@@ -92,7 +96,7 @@ def report(path, targets):
     result = {key: row[key] for key in (
         "session", "backend_sha256", "revision", "build", "settings", "template_sha256", "prompt_sha256",
         "request_sha256", "prompt_n", "predicted_n", "ctx", "k", "v", "static", "cache_mib", "projected_mib",
-        "read_bytes", "major_faults", "text_sha256", "cache_n", "uploads_bytes", "host")}
+        "read_bytes", "major_faults", "text_sha256", "cache_n", "uploads_bytes", "host", "batch", "ubatch")}
     result.update(tokens_sha256=hashlib.sha256(json.dumps([s[0] for s in samples]).encode()).hexdigest(),
                   prefill=prefill, decode=decode)
     return result

@@ -134,6 +134,16 @@ probe: sample 97 0 0 0 0 71"""
             with self.assertRaises(ValueError):
                 phase_report.partition({**trace, key: val})
 
+    def test_profile_windows_use_actual_width(self):
+        window = dict(first_pos=1037, tokens=1536, window_ns=100, submitted_ns=97)
+        phase_report.check_windows([window], [1024], 768, 3000)
+        self.assertEqual(window["drain_ns"], 3)
+        for width, end in [(512, 3000), (768, 2572)]:
+            with self.assertRaisesRegex(ValueError, "misaligned"):
+                phase_report.check_windows([window], [1024], width, end)
+        with self.assertRaisesRegex(ValueError, "misaligned"):
+            phase_report.check_windows([window, dict(window, first_pos=1805)], [1024, 1800], 768, 4000)
+
     def test_cutoff_membership_is_not_order(self):
         scores = [4., 1., 1., 2., -float("inf")]
         for ids in [(0, 3, 1), (2, 3, 0)]:

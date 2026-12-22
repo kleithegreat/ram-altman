@@ -51,10 +51,11 @@ static nlohmann::json end_window() {
     return result;
 }
 
-// Two contiguous 512-token batches per target, including the final drain but not the leading one.
+// Two contiguous full microbatches per target, including the final drain but not the leading one.
 static void prefill_batch(llama_context * ctx, int pos, int n, bool before) {
     static int first = -1, count = 0;
-    if (window == targets.size() || (first < 0 && (pos < targets[window] || n != 512))) return;
+    const int width = llama_n_ubatch(ctx);
+    if (window == targets.size() || (first < 0 && (pos < targets[window] || n != width))) return;
     if (before) {
         if (first < 0) {
             first = pos;
@@ -62,7 +63,7 @@ static void prefill_batch(llama_context * ctx, int pos, int n, bool before) {
             profile::init();
             begin_window();
         }
-        if (n != 512 || pos != first + count*n) throw std::runtime_error("non-contiguous prefill");
+        if (n != width || pos != first + count*n) throw std::runtime_error("non-contiguous prefill");
     } else if (++count == 2) {
         const auto submitted = profile::timestamp();
         llama_synchronize(ctx);
