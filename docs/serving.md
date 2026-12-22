@@ -71,6 +71,8 @@ At startup the planner uses `common_fit_measure` with weight allocation disabled
 
 `--fit-target` is the minimum projected spare VRAM in MiB: 896 by default, 1,280 with `--long`. The automatic cache leaves an additional 32 MiB for variation between the two measurements. Increase the reserve if the desktop or CUDA graphs grow after startup. During an early long-profile test with only 896 MiB reserved, reported free VRAM fell from 841 to 361 MiB after the 8,749-token request. Free VRAM includes changes from other applications. The startup reserve is not a hard memory limit.
 
+Experimental `--server-fit` sizes the planner for the server's one-output limit. Use it before upstream options with one plain text slot. This can [recover projected capacity](wave5.md#output-aware-fit) on short contexts with large batches. It gave no additional budget on the 221,184-position control.
+
 Linux uses spare RAM for mapped weight pages. A process RSS reading doesn't show all reusable file pages; watch `MemAvailable`, swap activity, actual reads and latency. Pinning the whole model or PLE would displace useful pages. `RAM_READAHEAD=auto` samples process reads every 16 single-position layer-zero cache callbacks, using the [runner's hysteresis](tuning.md#adaptive-readahead). This is process-wide: prefill and intervening requests can affect the next decision. Use `off` or `on` for controls. The shutdown line reports aggregate expert traffic and hint calls, including warm-up.
 
 ## Single-agent decode

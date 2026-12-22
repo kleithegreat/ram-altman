@@ -63,6 +63,8 @@ static bool decode_headroom() {
 static common_memory_breakdown_row measure(common_params & p) {
     auto mp = common_model_params_to_llama(p);
     auto cp = common_context_params_to_llama(p);
+    // Match server_output_limits for one plain slot; see docs/wave5.md.
+    if (std::getenv("RAM_SERVER_FIT")) cp.n_outputs_max = cp.n_outputs_max_per_seq = 1;
     uint32_t trained, actual;
     auto rows = common_fit_measure(p.model.get_paths(), &mp, &cp, &trained, &actual, GGML_LOG_LEVEL_ERROR);
     if (actual != uint32_t(p.n_ctx) || actual > trained)
@@ -236,6 +238,12 @@ int main(int argc, char ** argv) try {
         throw std::runtime_error("total context must be within the trained limit and a multiple of 256 per slot");
     if (p.speculative.has_dft() || p.speculative.types != std::vector{COMMON_SPECULATIVE_TYPE_NONE})
         throw std::runtime_error("server memory planning requires plain decoding");
+    if (const char * mode = std::getenv("RAM_SERVER_FIT")) {
+        if (std::string_view(mode) != "1" || p.n_parallel != 1 || p.embedding || !p.mmproj.path.empty() ||
+            (p.pooling_type != LLAMA_POOLING_TYPE_UNSPECIFIED && p.pooling_type != LLAMA_POOLING_TYPE_NONE))
+            throw std::runtime_error("RAM_SERVER_FIT=1 requires one plain text generation slot");
+        std::fprintf(stderr, "ram: server-fit outputs=1 per_seq=1\n");
+    }
     p.fit_params = false;
     const char * mode = std::getenv("RAM_READAHEAD");
     const std::string_view policy = mode ? mode : "auto";
