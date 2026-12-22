@@ -351,7 +351,7 @@ Mean first 1,184 positions was **7.32 s (HC on) vs 7.74 s (HC off)** and total p
 
 On 21 December 2026 the RTX 3080 direct check matched **1,310,888 FP32 values** byte-for-byte (`5507d9ef…` routed, `5c94251f…` fused, output SHA-256 `c7f0d40d350e4335b637eaa405098aa6668865487f7193dec745412f0f93b6f1`). All seven dispatch signatures below appeared. This used synthetic tensors, including offset and padded views, visible intermediates, separate inputs, differing and skipped IDs, signed zeros and large random values. No model, prompt cache or sampler was involved.
 
-Use an idle GPU. The [graph checker](../../bench/fused.cpp) writes FP32 bytes to stdout. `RAM_FUSED_TRACE` reports host dispatch, not replay counts; use CUPTI for actual launches. Look for RMS skips 7/8, routed skips 5 (down only), 20 (reduced), 27/28 (combined) and standalone shared skip 7. Run the paired server checks separately, with the [same settings as routed](#mixed-placement-results).
+Use an idle GPU. The [graph checker](../../bench/archive/fused.cpp) writes FP32 bytes to stdout. `RAM_FUSED_TRACE` reports host dispatch, not replay counts; use CUPTI for actual launches. Look for RMS skips 7/8, routed skips 5 (down only), 20 (reduced), 27/28 (combined) and standalone shared skip 7. Run the paired server checks separately, with the [same settings as routed](#mixed-placement-results).
 
 ```bash
 set -euo pipefail
@@ -416,7 +416,7 @@ Mean coding first output / first content was 708 / 2,293 → 715 / 2,251 ms; mea
 
 ### Reproduce the routed comparison
 
-The [direct graph check](../../bench/routed.cpp) matched 10,223,616 FP32 values byte-for-byte across all six formats, including offset views, adjacent weights, visible gate results, different slot tensors and padded expert strides. The six [live checks](../serving.md#live-checks) passed with `server-routed --decode` on automatic fallback (10 + 1,258 MiB). To repeat with an idle GPU, from the repo root in Bash:
+The [direct graph check](../../bench/archive/routed.cpp) matched 10,223,616 FP32 values byte-for-byte across all six formats, including offset views, adjacent weights, visible gate results, different slot tensors and padded expert strides. The six [live checks](../serving.md#live-checks) passed with `server-routed --decode` on automatic fallback (10 + 1,258 MiB). To repeat with an idle GPU, from the repo root in Bash:
 
 ```bash
 set -euo pipefail
@@ -494,7 +494,7 @@ Coding decode improved in all four pairs. Mean first output / first content was 
 
 ### Reproduce the HC comparison
 
-The [direct graph test](../../bench/hc.cpp) matched 3,212,288 FP32 values byte-for-byte across the regular path, a nonzero view offset and externally visible intermediates. It includes zero, negative zero, random and large inputs. [Full vocabulary logits](../../results/hc-logits.jsonl) matched before sampling on all 512 rows. Both diagnostic workloads matched the uninstrumented ID prefixes. The six [live API checks](../serving.md#live-checks) passed on `server-hc --decode` with an automatic 4,764 MiB cache.
+The [direct graph test](../../bench/archive/hc.cpp) matched 3,212,288 FP32 values byte-for-byte across the regular path, a nonzero view offset and externally visible intermediates. It includes zero, negative zero, random and large inputs. [Full vocabulary logits](../../results/hc-logits.jsonl) matched before sampling on all 512 rows. Both diagnostic workloads matched the uninstrumented ID prefixes. The six [live API checks](../serving.md#live-checks) passed on `server-hc --decode` with an automatic 4,764 MiB cache.
 
 Run in Bash with the GPU idle. The [pair driver](../../bench/backend_pair.py) checks plugin hashes, budgets, instrumentation, identical fills and the underlying decode or agent reports. It prints JSONL on stdout. `--audit` rechecks existing runs without timing. Use separate output directories for reversed repository pairs.
 
@@ -585,7 +585,7 @@ Mean import prefill 59.49 → 59.16 s, coding wall 17.52 → 16.81 s, all seven 
 
 ### Reproduce the kernel checks
 
-Use Bash on the measurement host with the server stopped. The [synthetic projection test](../../bench/iq3_rows.cpp) covers random scale/sign/grid data, zero and nonzero activations, changing expert IDs, both shapes and one or eight activation channels. All 1,310,720 FP32 results matched byte-for-byte. Separately, skipped slots produced zeros and the other outputs matched. The [logit comparison](../../results/warp-logits.jsonl) matched all 512 full vocabulary rows before sampling across four 128-token requests per plugin. The logit and trace sessions also matched the corresponding ID prefixes of the uninstrumented runs.
+Use Bash on the measurement host with the server stopped. The [synthetic projection test](../../bench/archive/iq3_rows.cpp) covers random scale/sign/grid data, zero and nonzero activations, changing expert IDs, both shapes and one or eight activation channels. All 1,310,720 FP32 results matched byte-for-byte. Separately, skipped slots produced zeros and the other outputs matched. The [logit comparison](../../results/warp-logits.jsonl) matched all 512 full vocabulary rows before sampling across four 128-token requests per plugin. The logit and trace sessions also matched the corresponding ID prefixes of the uninstrumented runs.
 
 ```bash
 mkdir -p build
@@ -705,7 +705,7 @@ The original debug logs show 433 prompt tokens, starts `0, 160, 177, 429` and fi
 
 ### Prefill width sweep
 
-[`prefill_sweep.py`](../../bench/prefill_sweep.py) starts one fresh server per pinned placement and sends the original tool prompt first, then synthetic variants with a different user-message tail. It requests one sample per chat, seed 42, no prompt reuse; expert cache and OS pages persist. The [probe](../../bench/http_probe.cpp) records input IDs and positions from `llama_process`, the backend and weight source of each submitted MoE down projection, and the full 248,320 FP32 logits **before** `common_sampler_sample`. Use only on these local fixtures: raw logs include token IDs. The probe targets the pinned ABI and is separate from the serving binary.
+[`prefill_sweep.py`](../../bench/archive/prefill_sweep.py) starts one fresh server per pinned placement and sends the original tool prompt first, then synthetic variants with a different user-message tail. It requests one sample per chat, seed 42, no prompt reuse; expert cache and OS pages persist. The [probe](../../bench/http_probe.cpp) records input IDs and positions from `llama_process`, the backend and weight source of each submitted MoE down projection, and the full 248,320 FP32 logits **before** `common_sampler_sample`. Use only on these local fixtures: raw logs include token IDs. The probe targets the pinned ABI and is separate from the serving binary.
 
 ```bash
 nix build .#probe --builders '' -o build/probe

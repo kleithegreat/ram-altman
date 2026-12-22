@@ -78,7 +78,7 @@ Both slots still reserve their full memory, with separate subsequent state. This
 
 Same host, model, template, sampling and cache policy as below, two 65,536-position F16 slots, `--agent`, zero static expert layers and a 1,500 MiB expert cache. Four fresh processes, same two starting request hashes. Both primed runs shared prefix hash `25b2621e…`. All initial and follow-up identifiers were correct and stopped naturally. Reasoning lengths differed, so the subsequent coding prompts were not identical across conditions. Concurrent warm throughput ranged from 55.0 to 57.7 committed wall tok/s across these sessions. The gain is in initial loading. OS cache state varied, and two observations per arm do not predict a general speedup.
 
-With the same split in both arms, the [greedy comparison](../../bench/prime_ids.py) matched **128/128 IDs in each slot** (output hashes `a6d49e9d…` and `5d6c3bef…`). It evaluated 301 and 137 new positions after the 50,473-token prefix. This is evidence for these two continuations, not bitwise equivalence to unsplit prefill.
+With the same split in both arms, the [greedy comparison](../../bench/archive/prime_ids.py) matched **128/128 IDs in each slot** (output hashes `a6d49e9d…` and `5d6c3bef…`). It evaluated 301 and 137 new positions after the 50,473-token prefix. This is evidence for these two continuations, not bitwise equivalence to unsplit prefill.
 
 The placement pilot `slots-three-a` used three static layers and a 1,000 MiB expert cache. The planned zero-layer / 1,950 MiB comparison no longer fit the desktop reserve; the planner rejected it before inference. The four matched runs used the smaller fixed budget instead. No placement default changed.
 
@@ -112,7 +112,7 @@ All seven pairs stopped naturally, returned the correct identifier and passed al
 
 ### Reproduce staggered requests
 
-Run on an otherwise idle GPU, one command at a time with a fresh directory. The [probe](../../bench/stagger.py) starts a server and submits the [summarizer task](repair.md) to slot 0. On its first visible answer fragment, it sends a 50,497-position repository prompt to slot 1. The second agent has to recall its identifier. The reporter checks both requests, usage, server timings, slot releases, natural stops, stream traces and recall. Use `--score` in the Nix shell to grade the generated module in Bubblewrap after timing.
+Run on an otherwise idle GPU, one command at a time with a fresh directory. The [probe](../../bench/archive/stagger.py) starts a server and submits the [summarizer task](repair.md) to slot 0. On its first visible answer fragment, it sends a 50,497-position repository prompt to slot 1. The second agent has to recall its identifier. The reporter checks both requests, usage, server timings, slot releases, natural stops, stream traces and recall. Use `--score` in the Nix shell to grade the generated module in Bubblewrap after timing.
 
 ```bash
 nix build .#server -o build/server
@@ -171,4 +171,4 @@ The [benchmark](../../bench/parallel_bench.py) uses the pinned [32-file transcri
 
 `load_ms` sums priming (including template rendering, tokenization, the native call and length checks) and the wall time of the initial identifier requests. It excludes server startup and client bookkeeping between operations. `serial_wall_tps` and `parallel_wall_tps` pool the two timed rounds of each kind. `overlap_ms` is the interval from the latest first output to the earliest last output, floored at zero. `first_ms` includes reasoning; `content_ms` measures the first visible answer and can be null. `p95_gap_ms` measures gaps between output events, not individual token times. Storage reads are process deltas; add `prime.read_bytes` to `read_bytes.initial` when comparing initial I/O.
 
-The separate [greedy check](../../bench/prime_ids.py) uses the same prefix boundary in both arms. It first prefills each slot independently, then starts a fresh server and copies the prefix once. In each arm it sends the same two distinct coding requests as token IDs, child first, and requires exact reuse and exact equality of 128 greedy tokens per slot. This isolates the copy from changes in prefill batch boundaries and concurrent sampling.
+The separate [greedy check](../../bench/archive/prime_ids.py) uses the same prefix boundary in both arms. It first prefills each slot independently, then starts a fresh server and copies the prefix once. In each arm it sends the same two distinct coding requests as token IDs, child first, and requires exact reuse and exact equality of 128 greedy tokens per slot. This isolates the copy from changes in prefill batch boundaries and concurrent sampling.

@@ -208,10 +208,6 @@
     in {
       packages.${system} = rec {
         inherit hardware backend cpu probe trace scratch kv-growth cache-replay;
-        backend-iq3 = mkBackend (tunedBackend "iq3");
-        backend-hc = mkBackend (tunedBackend "hc");
-        backend-routed = mkBackend (tunedBackend "routed");
-        backend-fused = mkBackend (tunedBackend "fused");
         backend-fused2 = mkBackend (tunedBackend "fused2");
         backend-sparse = mkBackend ((tunedBackend "fused2").overrideAttrs (old: {
           name = "ggml-cuda-sm86-sparse-${llama.version}";
@@ -221,10 +217,6 @@
           '';
         }));
         server = mkServer backend;
-        server-iq3 = mkServer backend-iq3;
-        server-hc = mkServer backend-hc;
-        server-routed = mkServer backend-routed;
-        server-fused = mkServer backend-fused;
         server-fused2 = mkServer backend-fused2;
         server-sparse = mkServer backend-sparse;
         default = runner;
@@ -238,7 +230,7 @@
           cp -r ${./tools} tools
           cp -r ${./tests} tests
           mkdir bench
-          cp ${./bench}/{repo_session,turn_cases,repair_cases,check_turns,agent_report,hc_import_diag,long_decode,long_logits,pool_report,phase_report,residency,scratch_report,wave_summary}.py bench/
+          cp ${./bench}/{harness,repo_session,turn_cases,repair_cases,check_turns,agent_report,hc_import_diag,long_decode,long_logits,pool_report,phase_report,residency,scratch_report,wave_summary}.py bench/
           python3 -B -m unittest discover -s tests
           touch $out
         '';
