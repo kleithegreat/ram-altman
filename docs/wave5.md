@@ -117,3 +117,14 @@ Synchronize the device, invalidate all FIFO and owner records and free the alloc
 **[16K revocation](../results/wave5-victim.jsonl).** Repeat the decode growth control with `RAM_VICTIM_MIB=128`. The FIFO served 3,946 weight slices in the first 720 decode steps. It reduced H2D **29.800 → 28.344 GB** (4.89%), at the cost of 26.006 GB of D2D saves and 1.456 GB of restores. `victim free kv` preceded the `kv grow 8192` event. In a byte-identical 1,024-row repeat the remaining 303 steps transferred exactly the control's 9,662,119,936 bytes. No continuing credit after revocation.
 
 To check the paired result, use `python3 -B bench/scratch_report.py --victim-control NO_LOAN WITH_LOAN` on the captured sessions. This requires a full logit and ID match, identical scheduled routes and the same logical cache-fill bytes inside and outside the loan window. For independent MCT1 validation, run the `--replay` command without `--loan`. Count D2D hits as logical fills for that comparison.
+
+### Two ties after revocation
+
+Three different 1,024-draw trajectories occurred in the 7,472-token test. Each was reproduced **with and without** the loan, byte-for-byte across all 1,024 FP32 rows and with matching sampled IDs. Both first differences were after step 720. [Window captures](../results/wave5-pools.jsonl) and [full comparisons](../results/wave5-parity.jsonl) use zero-based rows:
+
+| Row / layer | Equal-score last place | First different draw | Full logits SHA-256 prefix, by choice |
+|---|---|---:|---|
+| 822 / 15 | 1,723 vs 699 | 882 | `1029c058` vs `26a9eca2` |
+| 834 / 23 | 466 vs 846 | 847 | `7d79b82f` vs `1029c058` |
+
+The second comparison is on the 1,723 path. In each case, starting with the first choice and requesting the second on a **no-loan** run reproduced the other capture. These are counterfactual reproductions, not direct observations of pool membership on the original uncaptured steps. Use the current `.#probe` with `RAM_PROBE_POOLS`, `RAM_POOL_ROW`, `RAM_POOL_LAYER` and `RAM_POOL_PICK` as in [Wave 4](wave4.md). An earlier diagnostic stopped before row 822 because an old probe ignored `RAM_POOL_LAYER` and expected a layer-39 tie; that incomplete run is excluded.
