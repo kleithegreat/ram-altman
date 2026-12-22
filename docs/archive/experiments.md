@@ -1,6 +1,6 @@
 # Startup, matched requests and speculative verification
 
-The 8K setups here are historical controls. Use the [persistent server](serving.md) for chat and follow the [optimization order](roadmap.md#optimization-order) for new experiments.
+The 8K setups here are historical controls. Use the [persistent server](../serving.md) for chat and follow the [optimization order](../roadmap.md#optimization-order) for new experiments.
 
 Run [the runner build steps](runner.md#build) first. Use a fresh output directory for each command. Unless noted, these experiments use the same hardware, driver and gpu-unlock configuration as [the original measurements](benchmarks.md), ISTA `97be0ad8` with lazy Q8_0 PLE, the embedded Qwen4 Jinja template, high reasoning, temperature 1, top-k 20, top-p .95, min-p 0, no penalties and seed 42. The runner uses 6 threads, 8,192 context, F16 KV, batch and ubatch 256 and 10 static GPU expert layers. Output budgets include reasoning. Raw prompts, responses, token IDs and logits stay under `build/`.
 
@@ -12,7 +12,7 @@ python3 bench/paired.py build/startup plain demand demand plain
 
 The pinned Linux loader normally requests `MAP_POPULATE` for the main shard, which is almost as large as physical memory. `--demand` passes zero prefetch bytes to the pinned `llama_mmap` constructor, skipping that flag and `WILLNEED`. File-backed tensor layout, PLE random advice and normal kernel readahead remain in effect. The flake compiles the constructor from the same source as the library, with a checked substitution, and exports it from the executable. A demand run fails if the hook wasn't called. Recheck ABI and loader behavior on any update.
 
-[Fresh processes](../results/startup.jsonl), 2,700 MiB expert cache, 42 prompt and 512 generated tokens, no drafting:
+[Fresh processes](../../results/startup.jsonl), 2,700 MiB expert cache, 42 prompt and 512 generated tokens, no drafting:
 
 | Order | Load s | Init reads GB | Prefill s | Decode tok/s | p99 gap ms | Process wall s |
 |---|---:|---:|---:|---:|---:|---:|
@@ -41,7 +41,7 @@ python3 bench/magnitude.py build/mag-plain --prompts bench/proof.txt bench/proof
 
 The harness launches Magnitude 0.3.37 in a disposable HOME on the same filesystem as the models. It uses temporary hard links for the local blobs, separate cache/index copies and a 14 GiB configured host limit from the installed profile. It requires port 10100 to be free. This Nix package uses the Docker distribution, which binds all interfaces even with network access off in the temporary config. Each run supplies a new random bearer key and stops its service group on exit. The user's normal profile and service aren't used for inference. The load command is asynchronous. The first client interval includes some model preparation; it is not a measurement of total service startup.
 
-[Plain Magnitude](../results/mag-plain.jsonl), fixed 8,192 context requested and drafter disabled. Both requests reported `cache_n=0`, 42 prompt tokens, 512 completions and no drafts. Server decode was 42.86 then 54.24 tok/s. First output took 122.15 s then 0.475 s from the client, versus 2.665 s then 0.359 s server TTFT. Generation was entirely reasoning. The runner plain rows above use the same request settings, but fresh processes rather than a resident service. Placement, KV implementation, cache state, sampler RNG and numerical paths are engine-specific. Compare server decode separately from total time.
+[Plain Magnitude](../../results/mag-plain.jsonl), fixed 8,192 context requested and drafter disabled. Both requests reported `cache_n=0`, 42 prompt tokens, 512 completions and no drafts. Server decode was 42.86 then 54.24 tok/s. First output took 122.15 s then 0.475 s from the client, versus 2.665 s then 0.359 s server TTFT. Generation was entirely reasoning. The runner plain rows above use the same request settings, but fresh processes rather than a resident service. Placement, KV implementation, cache state, sampler RNG and numerical paths are engine-specific. Compare server decode separately from total time.
 
 ## 3. Native MTP and DFlash2
 
@@ -67,7 +67,7 @@ python3 tools/compare.py build/forced-spec/0.bin build/forced-spec/1.bin
 python3 tools/compare.py build/forced-spec/0.bin build/forced-spec/2.bin
 ```
 
-On 32 prefixes (248,320 logits each), [MTP](../results/forced-mtp.jsonl) took eight rollbacks and [DFlash2](../results/forced-dflash2.jsonl) three. Both matched plain top-1 at 32/32. Mean KL was 0.00177 and 0.00171 nats respectively, with peak total variation 0.0509 and 0.0567. These are measurable differences; batched evaluation and recurrent replay change numerical paths. Neither path is a bitwise replacement. More diverse, completed-answer evaluations are needed before enabling either by default.
+On 32 prefixes (248,320 logits each), [MTP](../../results/forced-mtp.jsonl) took eight rollbacks and [DFlash2](../../results/forced-dflash2.jsonl) three. Both matched plain top-1 at 32/32. Mean KL was 0.00177 and 0.00171 nats respectively, with peak total variation 0.0509 and 0.0567. These are measurable differences; batched evaluation and recurrent replay change numerical paths. Neither path is a bitwise replacement. More diverse, completed-answer evaluations are needed before enabling either by default.
 
 **Rollback control.** To separate suffix leakage from numerical changes due to batch width, evaluate a real forced token followed by three copies of a dummy ID and always remove the three dummy rows. Changing the dummy ID from 17 to 12345 left all 32 retained logit rows byte-identical across 31 trims per run. Both SHA-256 digests were `41bfbb78d097d71ce368a098fd8ddc457c4abffcd7a797606b140a6cdf6eee75`. This tests the target's full rejection case, not all partial acceptance lengths or draft state.
 
@@ -84,7 +84,7 @@ python3 bench/paired.py build/spec-512 --demand --cache 1650 --dflash2 build/pre
   plain mtp:2 dflash2:3 dflash2:3 mtp:2 plain
 ```
 
-[Proof, 512 committed tokens](../results/spec-512.jsonl). All tokens were reasoning. Decode uses 511 intervals, not the count of proposals. The smaller cache leaves space for the external drafter. Reverse-order runs repeated the same output within each mode, but different modes produced different sampled sequences.
+[Proof, 512 committed tokens](../../results/spec-512.jsonl). All tokens were reasoning. Decode uses 511 intervals, not the count of proposals. The smaller cache leaves space for the external drafter. Reverse-order runs repeated the same output within each mode, but different modes produced different sampled sequences.
 
 | Plan | Decode tok/s | Process wall s | p95 gap ms | Draft matches / proposed | Upload MiB |
 |---|---:|---:|---:|---:|---:|
@@ -107,7 +107,7 @@ python3 bench/paired.py build/resident-code --demand --cache 1650 --prime bench/
 
 For each runner plan, warm up in-process on the proof prompt with the same 512-token budget, clear the target and draft sequence memories, recreate the speculative helper and reset the target sampler. The weights, expert cache and OS caches remain. `elapsed_s` covers the scored prefill and generation only. `wall_s` also includes initialization, warm-up and shutdown. Magnitude received two proof requests followed by code in one service, so its code run had one additional proof warm-up. All three Magnitude requests reported zero prompt-cache reuse. The resident runner trials were after a host restart; driver 620.85.02, gpu-unlock `targets=all`, 320 W and model files were the same, page cache and background activity uncontrolled.
 
-The [Magnitude auto profile](../results/mag-auto-profile.json) confirms 8,192 served context and the expected DFlash2 revision. [Server metrics](../results/mag-auto.jsonl) include the first proof request at 18.13 tok/s, with 132 s client wait for first output during loading. On the subsequent proof and code requests the log recorded 59 and 66 neural rounds, 256 and 252 plain rounds and 15 and 12 prompt-lookup rounds. This is an adaptive production comparison, not equal draft depths. The API's `draft_n` is a different counter from logged verified tokens. Use committed rates.
+The [Magnitude auto profile](../../results/mag-auto-profile.json) confirms 8,192 served context and the expected DFlash2 revision. [Server metrics](../../results/mag-auto.jsonl) include the first proof request at 18.13 tok/s, with 132 s client wait for first output during loading. On the subsequent proof and code requests the log recorded 59 and 66 neural rounds, 256 and 252 plain rounds and 15 and 12 prompt-lookup rounds. This is an adaptive production comparison, not equal draft depths. The API's `draft_n` is a different counter from logged verified tokens. Use committed rates.
 
 | Scored request | Engine | Committed tok/s | TTFT s | p95 token gap ms |
 |---|---|---:|---:|---:|
@@ -120,18 +120,18 @@ The [Magnitude auto profile](../results/mag-auto-profile.json) confirms 8,192 se
 | New code | Runner plain | 75.51 | 0.315 | 16.5 |
 | New code | Runner DFlash2 3 | 81.24 | 0.606 | 38.9 |
 
-Server TTFT excludes service loading and HTTP. Runner TTFT excludes initialization and priming. SSE delta gaps aren't token timings. Each row is **one** 512-token request. [Proof repeats](../results/resident-proof.jsonl) matched their own warm-up token IDs exactly; the fastest case read only 0.49 MB during decode. This is a favorable cache test. On [new code](../results/resident-code.jsonl) both engines counted 64 input tokens. DFlash2 matched 316/584 proposals, but the longer prefill left little overall advantage: **6.90 s vs 7.08 s** for the runner's measured request. All these generations ended before closing the thinking block. Keep plain as the reference and try DFlash2 for throughput; do not assume the proof speedup on fresh work.
+Server TTFT excludes service loading and HTTP. Runner TTFT excludes initialization and priming. SSE delta gaps aren't token timings. Each row is **one** 512-token request. [Proof repeats](../../results/resident-proof.jsonl) matched their own warm-up token IDs exactly; the fastest case read only 0.49 MB during decode. This is a favorable cache test. On [new code](../../results/resident-code.jsonl) both engines counted 64 input tokens. DFlash2 matched 316/584 proposals, but the longer prefill left little overall advantage: **6.90 s vs 7.08 s** for the runner's measured request. All these generations ended before closing the thinking block. Keep plain as the reference and try DFlash2 for throughput; do not assume the proof speedup on fresh work.
 
 ## 5. Longer answers with natural stopping
 
-Fresh processes, no warm-up, 6,144-token cap within 8,192 context, same demand-paged placement and 1,650 MiB cache as section 4. Both [DFlash2 runs](../results/completed.jsonl) reached model EOG, with one closing `</think>` and no EOG ID in the returned tokens. The answer column counts IDs after `</think>`. The process wall column includes load, prefill, decoding, writing the response and exit.
+Fresh processes, no warm-up, 6,144-token cap within 8,192 context, same demand-paged placement and 1,650 MiB cache as section 4. Both [DFlash2 runs](../../results/completed.jsonl) reached model EOG, with one closing `</think>` and no EOG ID in the returned tokens. The answer column counts IDs after `</think>`. The process wall column includes load, prefill, decoding, writing the response and exit.
 
 | Prompt | Generated | Answer | Draft matches / proposed | Decode tok/s | Wall s | Wall tok/s |
 |---|---:|---:|---:|---:|---:|---:|
 | Proof | 3,683 | 1,433 | 2,306 / 4,131 | 86.06 | 50.66 | 72.70 |
 | Code | 5,443 | 2,532 | 3,393 / 6,150 | 85.95 | 71.14 | 76.51 |
 
-[Plain controls](../results/long-plain.jsonl) followed in reverse prompt order. Same prompt hashes, budget, context, sampling and target placement. Each row is one run. File cache was uncontrolled; the plain code run read 0.36 GB during decode versus 3.11 GB with DFlash2.
+[Plain controls](../../results/long-plain.jsonl) followed in reverse prompt order. Same prompt hashes, budget, context, sampling and target placement. Each row is one run. File cache was uncontrolled; the plain code run read 0.36 GB during decode versus 3.11 GB with DFlash2.
 
 | Prompt | Plain generated | Answer | Stop | Plain decode tok/s | Wall s | DFlash2 decode change |
 |---|---:|---:|---|---:|---:|---:|
@@ -155,4 +155,4 @@ done
 
 `process_ubatch_le8` in the results counts GGML cache activity across all calls with at most eight rows in the process. The long prompts here are 42 and 64 tokens in a single prefill batch, so those counts cover decoding. With a shorter prompt or a small final prefill chunk, they can also include prompt work. The harness omits them on warm runs because GGML aggregates the priming request too.
 
-See the [roadmap](roadmap.md) for the next comparisons and decision criteria.
+See the [roadmap](../roadmap.md) for the next comparisons and decision criteria.

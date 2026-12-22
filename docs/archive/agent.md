@@ -2,7 +2,7 @@
 
 For the latest single-agent placement comparison, see [50K repository decode](decode.md#repository-and-tool-calls). Use `--agent` for large imports and compare `--agent --decode` when sustained generation dominates.
 
-Run from the repository root with the GPU free. Each invocation starts a fresh [native server](serving.md) on port 18081, keeps one slot across streaming Chat Completions requests and shuts down. Use a new output directory each time.
+Run from the repository root with the GPU free. Each invocation starts a fresh [native server](../serving.md) on port 18081, keeps one slot across streaming Chat Completions requests and shuts down. Use a new output directory each time.
 
 ```sh
 mkdir -p build
@@ -10,7 +10,7 @@ nix build .#server -o build/server
 python3 bench/serve_agent.py build/agent
 ```
 
-By default the [benchmark](../bench/serve_agent.py) asks IQ3_XXS to inspect `tools/chat_bench.py`. It accepts only one `read_file` call for that exact path and returns the file with the matching call ID. No model-generated code runs. The next requests preserve the assistant's reasoning and tool history.
+By default the [benchmark](../../bench/serve_agent.py) asks IQ3_XXS to inspect `tools/chat_bench.py`. It accepts only one `read_file` call for that exact path and returns the file with the matching call ID. No model-generated code runs. The next requests preserve the assistant's reasoning and tool history.
 
 | Turn | What changes | Required result |
 |---|---|---|
@@ -25,7 +25,7 @@ Each answer must stop naturally. This is a file lookup and prefix-reuse test, no
 `meta.json` includes `/props`, launch arguments, startup through the properties response and the first process snapshot. Per-turn JSON contains the request, response, SSE trace and counters. Keep these under ignored `build/`. `turns.jsonl` records timing, token counts, hashes and memory without the text. Check the exit status: a failed validation may still leave a partial report.
 
 * `cache_n` is the reused prefix; `prompt_n` counts newly evaluated positions, including replay. `predicted_n` includes thinking. [Client clocks](chat.md#reading-a-report) distinguish first streamed output from first visible content. The tool-only response has no visible answer. Gaps are between SSE events, not individual token timings.
-* [Process counters](../bench/serve_memory.py) cover each POST through `[DONE]`. `read_bytes` includes readahead and `major_faults` counts major page faults. Record initial counters separately: moving work into startup can reduce request reads. RSS and swap are process snapshots; available RAM and free VRAM are host and device snapshots. These are not peaks. No eviction or priming of the Linux page cache.
+* [Process counters](../../bench/serve_memory.py) cover each POST through `[DONE]`. `read_bytes` includes readahead and `major_faults` counts major page faults. Record initial counters separately: moving work into startup can reduce request reads. RSS and swap are process snapshots; available RAM and free VRAM are host and device snapshots. These are not peaks. No eviction or priming of the Linux page cache.
 
 ## Repository history
 
@@ -34,7 +34,7 @@ python3 bench/serve_agent.py --repo build/repo-4a --n-cpu-moe 34 --moe-cache-mib
 python3 bench/agent_report.py --detailed build/repo-4a
 ```
 
-The [fixture](../bench/repo_session.py) uses `git show` at `e792e7afcebee4a20c6cd62ef9adcb22706ad144`. This commit must exist locally. It replays 31 scripted `read_file` calls with real source, build and test files, then appends a 32nd file. The tool calls and IDs are fixed for repeatability; the model generates each answer live. The harness preserves assistant reasoning in history and checks natural stops and exact JSON values. This measures retrieval and prefix reuse, not tool selection or the ability to implement a patch.
+The [fixture](../../bench/repo_session.py) uses `git show` at `e792e7afcebee4a20c6cd62ef9adcb22706ad144`. This commit must exist locally. It replays 31 scripted `read_file` calls with real source, build and test files, then appends a 32nd file. The tool calls and IDs are fixed for repeatability; the model generates each answer live. The harness preserves assistant reasoning in history and checks natural stops and exact JSON values. This measures retrieval and prefix reuse, not tool selection or the ability to implement a patch.
 
 | Turn | Change | Check |
 |---|---|---|
@@ -53,7 +53,7 @@ To measure how many positions a checkpoint replayed, start a matching `nix run .
 
 **Use `--agent` for large imports and recent tool edits.** Keep the standard profile for short chat turns. On this host the agent profile processed the initial 49,957 positions **2.16× as fast**. The 33-position follow-up took longer.
 
-[18 sessions, 108 answers](../results/repo-agent.jsonl), 19 December 2026, i5-11400 / RTX 3080 10 GB / 16 GB RAM. ISTA IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2`, Q8_0 PLE, embedded Jinja `32f281fe…`, server `b12977-1579b02`, 65,536 F16, one slot. Plain decoding, high effort, seed 42, temperature 1, top-k 20, top-p .95, min-p 0, 1,024 generated token cap per request. Direct uploads, demand paging, adaptive readahead unless specified. Serialized fresh processes with uncontrolled Linux page cache and desktop activity. Every answer passed the exact value check and stopped without truncation.
+[18 sessions, 108 answers](../../results/repo-agent.jsonl), 19 December 2026, i5-11400 / RTX 3080 10 GB / 16 GB RAM. ISTA IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2`, Q8_0 PLE, embedded Jinja `32f281fe…`, server `b12977-1579b02`, 65,536 F16, one slot. Plain decoding, high effort, seed 42, temperature 1, top-k 20, top-p .95, min-p 0, 1,024 generated token cap per request. Direct uploads, demand paging, adaptive readahead unless specified. Serialized fresh processes with uncontrolled Linux page cache and desktop activity. Every answer passed the exact value check and stopped without truncation.
 
 ### Automatic placement
 
@@ -124,7 +124,7 @@ Two diagnostic runs used `--agent --n-cpu-moe 34 --moe-cache-mib 1664 -lv 5` wit
 
 ### Hardware results
 
-[16 routing sessions](../results/agent-routing.jsonl) and [17 coding sessions](../results/agent-code.jsonl), 19 December 2026. Same i5-11400, RTX 3080 10 GB, 16 GB RAM, IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2`, Q8_0 PLE `537fac73…`, embedded Jinja `32f281fe…`, `b12977-1579b02`. One fresh process per session, one persistent slot, `--agent` (65,536 F16, batch/ubatch 1,024, eight checkpoints, minimum step zero), high effort, plain decoding, temperature 1, top-k 20, top-p .95, min-p 0. Demand paging, adaptive readahead, direct uploads, uncontrolled Linux page cache. All 199 timed requests stopped naturally without truncation. Exact answers passed on the retrieval turns. Code quality is scored separately below.
+[16 routing sessions](../../results/agent-routing.jsonl) and [17 coding sessions](../../results/agent-code.jsonl), 19 December 2026. Same i5-11400, RTX 3080 10 GB, 16 GB RAM, IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2`, Q8_0 PLE `537fac73…`, embedded Jinja `32f281fe…`, `b12977-1579b02`. One fresh process per session, one persistent slot, `--agent` (65,536 F16, batch/ubatch 1,024, eight checkpoints, minimum step zero), high effort, plain decoding, temperature 1, top-k 20, top-p .95, min-p 0. Demand paging, adaptive readahead, direct uploads, uncontrolled Linux page cache. All 199 timed requests stopped naturally without truncation. Exact answers passed on the retrieval turns. Code quality is scored separately below.
 
 The first eight routing sessions used seed 42, six static layers and 1,664 MiB of expert cache. Each offload threshold ran lookup cutoffs 32/8/8/32 in order. The first four predate logging the offload threshold (`null` = upstream 32 here). The six request and response-text hashes matched across all eight sessions. Means for the follow-up:
 
@@ -151,7 +151,7 @@ The last eight routing sessions (`brief-*`) repeated those orders with a fixed [
 
 Across 17 coding turns, three distinct solutions generated 1,031–1,480 tokens each including reasoning. Pool committed decode as `1000 * sum(predicted_n - 1) / sum(predicted_ms)` over coding turns only. First **visible content** took 1.87–2.68 s; client p95 output-event gaps were 27–29 ms. These gaps are not token counts.
 
-The [checker](../bench/check_turns.py) strips one enclosing Python fence if present and scores the extracted function against [seven cases](../bench/turn_cases.py). The first six cover empty and warmup-only inputs, singletons, pooled rates, null versus zero, and interleaved groups. All three solutions passed those. After inspecting seed 42 we added a valid empty-string session key; **seeds 42 and 44 rejected it**. Seed 43 passed all seven. Seeds 42 and 43 used Markdown fences against instructions. No seed met both the raw format and all seven functional checks. Repeated runs of one solution are not independent quality samples.
+The [checker](../../bench/check_turns.py) strips one enclosing Python fence if present and scores the extracted function against [seven cases](../../bench/turn_cases.py). The first six cover empty and warmup-only inputs, singletons, pooled rates, null versus zero, and interleaved groups. All three solutions passed those. After inspecting seed 42 we added a valid empty-string session key; **seeds 42 and 44 rejected it**. Seed 43 passed all seven. Seeds 42 and 43 used Markdown fences against instructions. No seed met both the raw format and all seven functional checks. Repeated runs of one solution are not independent quality samples.
 
 The [live repair benchmark](repair.md) continues this history with one optional revision, tests the result on unseen inputs, and compares a generic review with explicit failures and exact substring edits.
 
@@ -182,7 +182,7 @@ diff -u results/agent-code.jsonl build/coding.jsonl
 
 **Keep the default planner.** The finer `--lean-host` search reduced sampled RSS in this test, but the timing advantage disappeared with matched histories. This is an opt-in placement at startup, not a cache that resizes during inference.
 
-[Eight hardware sessions](../results/agent.jsonl), 19 December 2026, i5-11400, RTX 3080 10 GB, 16 GB RAM. ISTA IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2`, Q8_0 PLE, embedded Jinja `32f281fe…`, native server `b12977-1579b02`, 65,536 F16, batch and microbatch 256, four checkpoints. Plain high effort, temperature 1, top-k 20, top-p .95, min-p 0, seed 42, 1,024 output cap per turn. Demand paging, direct uploads, adaptive readahead. Fresh processes, same desktop, uncontrolled OS cache. Projected GPU allocations were 7,296 MiB for six static layers with 1,664 MiB dynamic cache and 7,289 MiB for eight with 1,060 MiB.
+[Eight hardware sessions](../../results/agent.jsonl), 19 December 2026, i5-11400, RTX 3080 10 GB, 16 GB RAM. ISTA IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2`, Q8_0 PLE, embedded Jinja `32f281fe…`, native server `b12977-1579b02`, 65,536 F16, batch and microbatch 256, four checkpoints. Plain high effort, temperature 1, top-k 20, top-p .95, min-p 0, seed 42, 1,024 output cap per turn. Demand paging, direct uploads, adaptive readahead. Fresh processes, same desktop, uncontrolled OS cache. Projected GPU allocations were 7,296 MiB for six static layers with 1,664 MiB dynamic cache and 7,289 MiB for eight with 1,060 MiB.
 
 Means of two sessions per row. Ready measures launch through `/props`; requests sum POST through `[DONE]`, excluding startup and between-turn instrumentation. Reads include startup through the last reply. RSS is the largest post-turn sample per session, averaged across the pair.
 
@@ -224,7 +224,7 @@ for i in 0 1 2 3; do
 done
 ```
 
-The [reporter](../bench/agent_report.py) checks the raw requests, answers, usage, timing logs and process counters. Arrays follow `turns` order. On the original measurement host, rebuild the compact records and compare them to Git:
+The [reporter](../../bench/agent_report.py) checks the raw requests, answers, usage, timing logs and process counters. Arrays follow `turns` order. On the original measurement host, rebuild the compact records and compare them to Git:
 
 ```sh
 python3 bench/agent_report.py build/agent-abba-[0-3] build/agent-fixed-[0-3] > build/agent-report.jsonl

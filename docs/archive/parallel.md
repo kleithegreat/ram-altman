@@ -14,9 +14,9 @@ nix run .#server -- --agent --parallel 2 -c 131072       # 65,536 each
 
 The default is one slot. `--parallel 4` splits the default 65,536 into four 16,384-position slots. Use launcher flags such as `--agent` **first**. `--plan` prints the per-slot context; `/props` reports `total_slots` and `default_generation_settings.n_ctx` per slot. The total `-c` must be a multiple of 256 times the slot count. Each slot needs room for the entire prompt, reasoning and answer. KV streams are separate; there is no borrowing capacity from an idle peer. Weights and the expert cache are shared. Recurrent state and checkpoints grow with the slot count.
 
-Use the [usual API](serving.md#clients). For local Chat Completions, set the llama.cpp extension `id_slot` to a different zero-based index per active history to favor reuse, or let the server choose. Send complete histories including reasoning and tool results. A slot number is a scheduling hint, not authentication or durable storage. Extra requests may queue. Keep a single slot for lowest individual generation latency.
+Use the [usual API](../serving.md#clients). For local Chat Completions, set the llama.cpp extension `id_slot` to a different zero-based index per active history to favor reuse, or let the server choose. Send complete histories including reasoning and tool results. A slot number is a scheduling hint, not authentication or durable storage. Extra requests may queue. Keep a single slot for lowest individual generation latency.
 
-With an otherwise idle server, run `python3 bench/serve_parallel.py`. It needs `/slots` enabled (default). The [probe](../bench/serve_parallel.py) checks distinct identifiers across concurrent conversations and reuse of at least the previous prompt. It disconnects a stream while two slots are generating, requires the cancelled slot to go idle while its peer remains active, reuses it and checks the peer's natural stop. Passed on both `--agent --parallel 2 -c 131072` and `--parallel 4`. The standard [six HTTP checks](serving.md#live-checks) also passed on the two-slot and default profiles.
+With an otherwise idle server, run `python3 bench/serve_parallel.py`. It needs `/slots` enabled (default). The [probe](../../bench/serve_parallel.py) checks distinct identifiers across concurrent conversations and reuse of at least the previous prompt. It disconnects a stream while two slots are generating, requires the cancelled slot to go idle while its peer remains active, reuses it and checks the peer's natural stop. Passed on both `--agent --parallel 2 -c 131072` and `--parallel 4`. The standard [six HTTP checks](../serving.md#live-checks) also passed on the two-slot and default profiles.
 
 ## Independent long histories
 
@@ -36,11 +36,11 @@ nix run .#server -- --plan "${opts[@]}"
 nix run .#server -- "${opts[@]}"
 ```
 
-This changes the attention and index cache, keeping IQ3_XXS weights and Q8_0 PLE. Q4_0 can change model outputs. It is experimental for coding and reasoning. At this size Q8_0 failed the budget. Even Q4_0 did not fit two 307,200-position slots with the long-profile reserve. The [300K single-slot result](serving.md#chat-and-long-context) doesn't carry over to multiple agents.
+This changes the attention and index cache, keeping IQ3_XXS weights and Q8_0 PLE. Q4_0 can change model outputs. It is experimental for coding and reasoning. At this size Q8_0 failed the budget. Even Q4_0 did not fit two 307,200-position slots with the long-profile reserve. The [300K single-slot result](../serving.md#chat-and-long-context) doesn't carry over to multiple agents.
 
 **Capacity check, 19 December 2026.** Same host, revision, Jinja, high reasoning, sampling and plain decoding as the initial measurements below. Fresh server, separate streams, no priming, 128-token batches, four checkpoints, demand paging, automatic readahead. The planner saw 8,674 MiB free, projected 3,731 MiB of context state and left 1,458 MiB spare with the minimum 512 MiB expert cache. Check the plan against current desktop usage.
 
-Two concurrent Chat Completions requests used the [three-word probe](../bench/serve_context.py) pattern with 230,000 repeated words each and a 1,024-token generation cap. Slot 0 had PERSIMMON/LANTERN/MARBLE among green/blue/red fillers; slot 1 had ORCHID/COMPASS/WALNUT among white/black/yellow. After both completed, replay each history including assistant reasoning and ask for its words in reverse order. All four answers were correct and stopped naturally without truncation.
+Two concurrent Chat Completions requests used the [three-word probe](../../bench/serve_context.py) pattern with 230,000 repeated words each and a 1,024-token generation cap. Slot 0 had PERSIMMON/LANTERN/MARBLE among green/blue/red fillers; slot 1 had ORCHID/COMPASS/WALNUT among white/black/yellow. After both completed, replay each history including assistant reasoning and ask for its words in reverse order. All four answers were correct and stopped naturally without truncation.
 
 | Slot | Uncached prompt | Initial generation | Initial wall s | Follow-up cached + new | Follow-up generation | Follow-up wall s |
 |---|---:|---:|---:|---:|---:|---:|
@@ -51,7 +51,7 @@ The initial pair took 726.95 s; the cached pair took 3.94 s. The two initial pre
 
 ## Load a common repository once
 
-For a coordinated pair of agents starting with a long **identical prefix**, use the experimental [prefix helper](../tools/prime_slots.py). Start a fresh server, before either worker sends a request:
+For a coordinated pair of agents starting with a long **identical prefix**, use the experimental [prefix helper](../../tools/prime_slots.py). Start a fresh server, before either worker sends a request:
 
 ```sh
 RAM_PRIME_SLOTS=1 nix run .#server -- --agent --parallel 2 -c 131072
@@ -61,13 +61,13 @@ python3 tools/prime_slots.py build/main.json build/worker.json
 
 Now send the **full original requests** to `/v1/chat/completions`, setting `id_slot` to 0 and 1 respectively. Keep tools, template settings, thinking history and messages intact. Put common material first and per-agent instructions after it. If the agents start with different system prompts they may have almost no common tokens. Skip priming for those jobs and for already warm histories.
 
-The helper renders each body on the running server and compares token IDs, leaving at least one new position for each request. It requires at least 1,024 shared tokens, two empty slots and exclusive access during setup. It submits the prefix to native `/completion` with `n_cmpl=2`, `n_predict=1` and `cache_prompt=true`. The pinned server evaluates the prompt once and copies the whole sequence to the second stream. The two greedy samples are discarded; neither enters the history or throughput count. Upstream normally clears the child on release. With `RAM_PRIME_SLOTS=1` the [release hook](../src/slot.patch) keeps the child of a cacheable one-token native completion. The helper checks both retained lengths via `/slots`. Confirm `usage.prompt_tokens_details.cached_tokens` on each actual chat request.
+The helper renders each body on the running server and compares token IDs, leaving at least one new position for each request. It requires at least 1,024 shared tokens, two empty slots and exclusive access during setup. It submits the prefix to native `/completion` with `n_cmpl=2`, `n_predict=1` and `cache_prompt=true`. The pinned server evaluates the prompt once and copies the whole sequence to the second stream. The two greedy samples are discarded; neither enters the history or throughput count. Upstream normally clears the child on release. With `RAM_PRIME_SLOTS=1` the [release hook](../../src/slot.patch) keeps the child of a cacheable one-token native completion. The helper checks both retained lengths via `/slots`. Confirm `usage.prompt_tokens_details.cached_tokens` on each actual chat request.
 
 Both slots still reserve their full memory, with separate subsequent state. This is a coordinated prefill operation, not automatic sharing between unrelated clients. The new batch boundary can change logits and sampled answers. Check task quality independently.
 
 ### Matched two-slot results
 
-**Loading both histories and getting both identifiers fell from 136.42 to 69.86 seconds on average (49% less time).** In the [measured sessions](../results/parallel.jsonl) each request contained 50,497 positions. Priming evaluated 50,473 once, then each chat request evaluated just 24. The first two discarded samples were excluded from generation rates. Count the shared prefill once: upstream reports the parent's prompt timing for both native completions.
+**Loading both histories and getting both identifiers fell from 136.42 to 69.86 seconds on average (49% less time).** In the [measured sessions](../../results/parallel.jsonl) each request contained 50,497 positions. Priming evaluated 50,473 once, then each chat request evaluated just 24. The first two discarded samples were excluded from generation rates. Count the shared prefill once: upstream reports the parent's prompt timing for both native completions.
 
 | Run order | Initial state | Prime s | Both identifier requests s | Total s | Initial process reads GB |
 |---|---|---:|---:|---:|---:|
@@ -78,7 +78,7 @@ Both slots still reserve their full memory, with separate subsequent state. This
 
 Same host, model, template, sampling and cache policy as below, two 65,536-position F16 slots, `--agent`, zero static expert layers and a 1,500 MiB expert cache. Four fresh processes, same two starting request hashes. Both primed runs shared prefix hash `25b2621e…`. All initial and follow-up identifiers were correct and stopped naturally. Reasoning lengths differed, so the subsequent coding prompts were not identical across conditions. Concurrent warm throughput ranged from 55.0 to 57.7 committed wall tok/s across these sessions. The gain is in initial loading. OS cache state varied, and two observations per arm do not predict a general speedup.
 
-With the same split in both arms, the [greedy comparison](../bench/prime_ids.py) matched **128/128 IDs in each slot** (output hashes `a6d49e9d…` and `5d6c3bef…`). It evaluated 301 and 137 new positions after the 50,473-token prefix. This is evidence for these two continuations, not bitwise equivalence to unsplit prefill.
+With the same split in both arms, the [greedy comparison](../../bench/prime_ids.py) matched **128/128 IDs in each slot** (output hashes `a6d49e9d…` and `5d6c3bef…`). It evaluated 301 and 137 new positions after the 50,473-token prefix. This is evidence for these two continuations, not bitwise equivalence to unsplit prefill.
 
 The placement pilot `slots-three-a` used three static layers and a 1,000 MiB expert cache. The planned zero-layer / 1,950 MiB comparison no longer fit the desktop reserve; the planner rejected it before inference. The four matched runs used the smaller fixed budget instead. No placement default changed.
 
@@ -90,7 +90,7 @@ When one agent is already streaming, a second agent loading a repository can cau
 RAM_DEFER_BULK=1 nix run .#server -- --agent --parallel 2 -c 131072
 ```
 
-The [scheduler hook](../src/slot.patch) counts **remaining** prompt positions after prefix and checkpoint reuse. With more than 1,024 positions left, a new completion waits for the other slot to finish decoding or disconnect. It still occupies its slot. A short append to a large history can start immediately. A prefill that has already processed tokens keeps running. The threshold is experimental and does not bound latency: long reasoning can make an importer wait a long time. This setting requires `--parallel 2` and continuous batching. Upstream `--no-cont-batching` instead holds back all new prompts during decode, including short ones.
+The [scheduler hook](../../src/slot.patch) counts **remaining** prompt positions after prefix and checkpoint reuse. With more than 1,024 positions left, a new completion waits for the other slot to finish decoding or disconnect. It still occupies its slot. A short append to a large history can start immediately. A prefill that has already processed tokens keeps running. The threshold is experimental and does not bound latency: long reasoning can make an importer wait a long time. This setting requires `--parallel 2` and continuous batching. Upstream `--no-cont-batching` instead holds back all new prompts during decode, including short ones.
 
 On a running two-slot server with `RAM_DEFER_BULK=1`, `python3 bench/serve_parallel.py --defer-bulk` also checks the boundary. With 2,048 positions cached, the probe saw 1,025 new positions wait while the peer generated at least 16 more tokens. It cancelled the waiting request, confirmed slot reuse, then completed appends of 1,024 and eight positions before the peer finished. This passed with prefix priming enabled too.
 
@@ -104,7 +104,7 @@ On a running two-slot server with `RAM_DEFER_BULK=1`, `python3 bench/serve_paral
 | `--no-cont-batching` | 2 | 130.4 | 56.6 | 117.9 | 191.7 | 42 |
 | `RAM_DEFER_BULK=1` | 2 | 130.6 | 56.3 | 117.2 | 191.5 | 44 |
 
-[Seven fresh processes in run order](../results/stagger.jsonl), same hardware, IQ3_XXS revision, Q8_0 PLE, Jinja, sampling and cache policy as the initial measurements below. Two 65,536-position F16 slots, `--agent`, zero static expert layers, 1,400 MiB expert cache, no prompt reuse. Times are client wall means, excluding process startup. Each request is timed from its own submission. The joint clock starts with the coding request. Gaps are between SSE events containing visible text, not token times. The selective wait is included in server prompt timing, whereas `--no-cont-batching` waits before that timer starts.
+[Seven fresh processes in run order](../../results/stagger.jsonl), same hardware, IQ3_XXS revision, Q8_0 PLE, Jinja, sampling and cache policy as the initial measurements below. Two 65,536-position F16 slots, `--agent`, zero static expert layers, 1,400 MiB expert cache, no prompt reuse. Times are client wall means, excluding process startup. Each request is timed from its own submission. The joint clock starts with the coding request. Gaps are between SSE events containing visible text, not token times. The selective wait is included in server prompt timing, whereas `--no-cont-batching` waits before that timer starts.
 
 The first four runs alternated continuous / queue / queue / continuous before adding the scheduler hook. `select-a` used the prototype, `select-b` the final hook with cache trimming on entry, and `live-c` the final build with deferral off. The latter reproduced both original continuous answer hashes and the 53 pauses. Desktop activity and OS cache varied; these runs measure one workload, not a general ordering of total throughput.
 
@@ -112,7 +112,7 @@ All seven pairs stopped naturally, returned the correct identifier and passed al
 
 ### Reproduce staggered requests
 
-Run on an otherwise idle GPU, one command at a time with a fresh directory. The [probe](../bench/stagger.py) starts a server and submits the [summarizer task](repair.md) to slot 0. On its first visible answer fragment, it sends a 50,497-position repository prompt to slot 1. The second agent has to recall its identifier. The reporter checks both requests, usage, server timings, slot releases, natural stops, stream traces and recall. Use `--score` in the Nix shell to grade the generated module in Bubblewrap after timing.
+Run on an otherwise idle GPU, one command at a time with a fresh directory. The [probe](../../bench/stagger.py) starts a server and submits the [summarizer task](repair.md) to slot 0. On its first visible answer fragment, it sends a 50,497-position repository prompt to slot 1. The second agent has to recall its identifier. The reporter checks both requests, usage, server timings, slot releases, natural stops, stream traces and recall. Use `--score` in the Nix shell to grade the generated module in Bubblewrap after timing.
 
 ```bash
 nix build .#server -o build/server
@@ -125,7 +125,7 @@ nix develop -c python3 bench/stagger.py --report --score build/select
 
 ## Initial measurements
 
-The first four [records](../results/parallel.jsonl) used a temporary build of `378506f` that allowed explicit slot counts, with separate KV streams, `id_slot` on each request, idle host caching and context shift disabled. The raw pilot logs lack per-round storage counters; the `full` launch arguments were reconstructed from the recorded command. The table compares serial and concurrent execution **on the same multi-slot process**, not against a separately optimized single-slot server.
+The first four [records](../../results/parallel.jsonl) used a temporary build of `378506f` that allowed explicit slot counts, with separate KV streams, `id_slot` on each request, idle host caching and context shift disabled. The raw pilot logs lack per-round storage counters; the `full` launch arguments were reconstructed from the recorded command. The table compares serial and concurrent execution **on the same multi-slot process**, not against a separately optimized single-slot server.
 
 | Reserved F16 slots | Actual histories | Serial wall tok/s | Concurrent wall tok/s | Concurrent decode tok/s per stream | Seconds for all streams, serial → concurrent |
 |---|---|---:|---:|---:|---:|
@@ -167,8 +167,8 @@ python3 bench/parallel_bench.py --report build/copied
 RAM_PRIME_SLOTS=1 python3 bench/prime_ids.py build/ids "${opts[@]}"
 ```
 
-The [benchmark](../bench/parallel_bench.py) uses the pinned [32-file transcript](agent.md#repository-history) with scripted retrieval replies, or files from `378506f`. The two initial requests ask for different project codes. The next requests include each actual assistant reply and reasoning. After the fixed-budget runs, a branch asks for the identifier again. The benchmark never executes the generated code. `--report` rebuilds the requests from Git, checks per-slot usage, release counts and timings against the log, and verifies that timed output intervals overlap only in the concurrent trials. Supply the same `--workload` for offline replay. Compare request and response hashes, prompt replay and read counters before comparing timings. `--report` needs the local ignored raw files.
+The [benchmark](../../bench/parallel_bench.py) uses the pinned [32-file transcript](agent.md#repository-history) with scripted retrieval replies, or files from `378506f`. The two initial requests ask for different project codes. The next requests include each actual assistant reply and reasoning. After the fixed-budget runs, a branch asks for the identifier again. The benchmark never executes the generated code. `--report` rebuilds the requests from Git, checks per-slot usage, release counts and timings against the log, and verifies that timed output intervals overlap only in the concurrent trials. Supply the same `--workload` for offline replay. Compare request and response hashes, prompt replay and read counters before comparing timings. `--report` needs the local ignored raw files.
 
 `load_ms` sums priming (including template rendering, tokenization, the native call and length checks) and the wall time of the initial identifier requests. It excludes server startup and client bookkeeping between operations. `serial_wall_tps` and `parallel_wall_tps` pool the two timed rounds of each kind. `overlap_ms` is the interval from the latest first output to the earliest last output, floored at zero. `first_ms` includes reasoning; `content_ms` measures the first visible answer and can be null. `p95_gap_ms` measures gaps between output events, not individual token times. Storage reads are process deltas; add `prime.read_bytes` to `read_bytes.initial` when comparing initial I/O.
 
-The separate [greedy check](../bench/prime_ids.py) uses the same prefix boundary in both arms. It first prefills each slot independently, then starts a fresh server and copies the prefix once. In each arm it sends the same two distinct coding requests as token IDs, child first, and requires exact reuse and exact equality of 128 greedy tokens per slot. This isolates the copy from changes in prefill batch boundaries and concurrent sampling.
+The separate [greedy check](../../bench/prime_ids.py) uses the same prefix boundary in both arms. It first prefills each slot independently, then starts a fresh server and copies the prefix once. In each arm it sends the same two distinct coding requests as token IDs, child first, and requires exact reuse and exact equality of 128 greedy tokens per slot. This isolates the copy from changes in prefill batch boundaries and concurrent sampling.

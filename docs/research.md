@@ -1,18 +1,18 @@
 # Why start with llama.cpp on the RTX 3080?
 
-*Source review, 17–18 December 2026. See [local measurements](benchmarks.md) and the [current serving priorities](roadmap.md#optimization-order).*
+*Source review, 17–18 December 2026. See [local measurements](archive/benchmarks.md) and the [current serving priorities](roadmap.md#optimization-order).*
 
 ## Decision
 
 - **Current build.** nixpkgs llama.cpp **v1.1.1** with bundled **GGML 1.2.0**, run as a native CPU backend plus a separately built **CUDA sm86 plugin** (CUDA 13.5 dev environment). It already runs the Qwen4 graph with lazy PLE and either static or cached experts. All correctness references come from this build.
 - **Candidate upgrade.** Upstream [`858a5fe`](https://github.com/ggml-org/llama.cpp/commit/858a5fe92ce14f6609dedddaec987290147a7cac) has native DFlash2 tap handling and NemoChonk support. It is not a drop-in replacement.
 - **First challenger.** Magnitude [`fec4024`](https://github.com/magnitudedev/magnitude/commit/fec4024a5d158c6f66be1c96cf9d698fe7568926).
-- **Memory constraint.** The expert working set exceeds VRAM. Expert hits can avoid both PCIe and disk traffic. Measure placement and page faults across [agent turns](agent.md) before replacing individual kernels.
+- **Memory constraint.** The expert working set exceeds VRAM. Expert hits can avoid both PCIe and disk traffic. Measure placement and page faults across [agent turns](archive/agent.md) before replacing individual kernels.
 
 | Item | Pin | Role |
 |---|---|---|
 | llama.cpp | nixpkgs v1.1.1 / GGML 1.2.0 | Current build and reference |
-| llama.cpp | `858a5fe` | Candidate for native DFlash2 taps and Nano; the pin uses a [backport](experiments.md#3-native-mtp-and-dflash2) |
+| llama.cpp | `858a5fe` | Candidate for native DFlash2 taps and Nano; the pin uses a [backport](archive/experiments.md#3-native-mtp-and-dflash2) |
 | ISTA GGUF | [`97be0ad8`](https://huggingface.co/api/models/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/tree/97be0ad8caca2bdc547333da095d8551bc8019c2?recursive=true): shard 1 15,537,914,144 B; Q8_0 PLE 21,760,487,616 B | User baseline |
 | ISTA card | [`38e9fe26`](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/README.md) | Five IQ tasks, four K tasks; MTP patch; optional Q3_K_XL |
 | BF16 PLE | 40,960,917,696 B | Quality reference |
@@ -73,7 +73,7 @@ ISTA states plainly that **Q8_0 PLE was not benchmarked**. The honest summary is
 
 ## gpu-unlock is installed and the cap appears lifted
 
-Local measurements (see [benchmarks](benchmarks.md)):
+Local measurements (see [benchmarks](archive/benchmarks.md)):
 
 - **118.56 TFLOP/s** with FP16 inputs and FP32 accumulation.
 - **118.60 TFLOP/s** with FP16 inputs and FP16 accumulation.
@@ -103,7 +103,7 @@ The 1.5 MiB microbenchmark does not reflect scattered ~1.1 MiB expert records or
 
 **Expert fan-out.** A draft of depth 3 can touch up to 32 distinct experts per layer, which strains a 10 GB cache.
 
-**DFlash2.** The [RadixArk drafter](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (Apache-2.0) has 5 layers and 395M parameters, and borrows the target's embedding and output head. llama.cpp fixed tap handling in [#33695](https://github.com/ggml-org/llama.cpp/pull/33695) and [#34791](https://github.com/ggml-org/llama.cpp/pull/34791). The pin lacks those fixes. The [experimental backport](experiments.md) requires a prepared GGUF carrying `dflash.target_feature_tap=attn_input`. ik_llama.cpp uses a different key, `dflash.target_tap`.
+**DFlash2.** The [RadixArk drafter](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (Apache-2.0) has 5 layers and 395M parameters, and borrows the target's embedding and output head. llama.cpp fixed tap handling in [#33695](https://github.com/ggml-org/llama.cpp/pull/33695) and [#34791](https://github.com/ggml-org/llama.cpp/pull/34791). The pin lacks those fixes. The [experimental backport](archive/experiments.md) requires a prepared GGUF carrying `dflash.target_feature_tap=attn_input`. ik_llama.cpp uses a different key, `dflash.target_tap`.
 
 **Published DFlash2 results:**
 
@@ -139,25 +139,43 @@ Speculation can therefore be break-even or worse. Each configuration must be com
 
 ## NemoChonk Nano
 
-[Nano](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/734979ee6f2e51b194a223139ce58b00f7a6dde2/params.json) has 95.2B total and 6.7B active parameters.
+[Nano](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/734979ee6f2e51b194a223139ce58b00f7a6dde2/params.json) has 95.2B total and 6.7B active parameters, no PLE table, and ~2.5× smaller KV/index cache than Qwen4 (~5.4 KB/pos at Q8_0 across 8 single-KV-head layers).
 
-- **Layers:** 72 sublayers, made up of 32 GDP recurrent layers (24/24 heads), 8 sparse MQA layers (16 Q heads, 1 KV head, dim 256, top-2,048 indexer), 28 routed MoE layers and 4 dense FFN layers.
-- **Experts:** 512 per MoE layer, with 10 selected plus one shared, a 768-wide latent, and MXFP4 storage at 17 B per 32 values.
-- **Sizes:** the routed pool is **44.625 GiB**, and each token selects **892.5 MiB**.
-- **Dense precision:** selected BF16 projections carry scale tensors used to construct MXFP8 at load; the GDP mixers and latent projections remain BF16. SM86 would need software conversion or a separate requantization experiment.
+- **Layers (upstream `src/models/nemochonk.cpp`):** 32 GDP recurrent layers (24/24 heads, `r=3` Householder steps per token, `v=64` padded to 128), 8 sparse MQA layers (16 Q heads, 1 KV head, dim 256, top-2,048 unpooled indexer), 28 routed MoE layers and 4 dense FFN layers, with 3-stream wide residuals.
+- **Experts:** 512 per MoE layer, top-10 selected plus one shared, 768-wide latent bottleneck, 4,096 intermediate, 2-tensor (`up`/`down`) ReLU² MoE. Native MXFP4 pool is **44.625 GiB** (892.5 MiB active/token).
+- **Pre-attention shortcut:** `nemochonk.cpp` computes `shortcut = read(hc_moe_read, ffn_pre_exp_norm)` **before** GDP/MQA attention, so a custom async scheduler could overlap routed expert H2D transfers with the full attention/GDP block rather than just a shared expert.
+- **Upstream `llama.cpp` status:** nixpkgs `v1.1.1` has zero NemoChonk support. Upstream HEAD (`e251ff1f`) includes `nemochonk.cpp`, 2-tensor `llama-moe-cache`, `LLAMA_MOE_CACHE_DIRECT_IO` and `use_kv_rows` sparse attention. Keep a separate dual-pinned `llama-upstream` build so Qwen4's `v1.1.1` + SM86 patches remain untouched.
 
-**Why it is hard on this machine:**
+### Unsloth Dynamic GGUF breakdown (`230bd636`)
 
-- Mistral's reference stack requires **compute capability ≥ 9.0** ([check](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/models/mistral/mistral_large5/nvidia/mxfp4_routed_experts.py#L454-L460)). The RTX 3080 is 8.6.
-- The 24/24-head GDP layers fail the GDN fast-path guard, so the unlock has even less to accelerate than on Qwen.
-- Upstream [#35028](https://github.com/ggml-org/llama.cpp/pull/35028) added Nano support but tested it only on Metal.
-- On 16 GB RAM, IQ1_S (22.27 GiB) would need paging, and IQ2_XXS exceeds the 26 GiB of combined VRAM and RAM.
+Parsed directly from the GGUF tensor headers at `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF` (revision `230bd63684ec5070de38c6feecec8ce2767de429`). Transfer ceilings are upper bounds assuming 0% cache hits at the [measured desktop rates](archive/benchmarks.md#gpu-and-nvme) (24.45 GB/s PCIe H2D; Crucial P3 Gen3×4 NVMe 3.49 GB/s QD8 / 2.06 GB/s QD1).
 
-**Fidelity-preserving path.** [NInfer-all `3ab4bf291d`](https://github.com/iamwavecut/ninfer-all/blob/3ab4bf291d/docs/mistral5.md) streams the original MXFP4 experts from SSD and needs about **8.39 GiB** of GPU memory before display and state. That should fit, but only just, and it has not been verified. Decode is bounded by SSD bandwidth: ≤ bandwidth ÷ (935.9 MB × miss fraction × read amplification). At 100% misses that is **7.48 tok/s at 7 GB/s** and **3.21 tok/s at 3 GB/s**.
+| Quant | File GB | Routed pool | Active / tok | Dense + out (emb on CPU) | Routed types | Unsloth Top-1 / KLD | 0%-hit PCIe | 0%-hit NVMe (QD8 / QD1) |
+|---|---:|---:|---:|---:|---|---|---:|---:|
+| `UD-IQ2_XXS` | 26.76 | 21.70 GiB | 434 MiB | 2.78 GiB (+0.42 emb) | 25 IQ2_XXS, 13 IQ1_S, 9 IQ2_XS, 9 IQ2_S | 81.84% / 0.2286 | 53.7 tok/s | 7.7 / 4.5 tok/s |
+| `UD-Q2_K_XL` | 38.33 | 31.95 GiB | 639 MiB | 3.21 GiB (+0.52 emb) | 27 IQ3_XXS, 16 IQ3_S, 8 IQ2_S, 3 IQ2_XS, 2 Q2_K | 91.27% / 0.0512 | 36.5 tok/s | 5.2 / 3.1 tok/s |
+| `UD-IQ3_XXS` | 41.40 | 34.69 GiB | 694 MiB | 3.34 GiB (+0.52 emb) | 24 IQ3_XXS, 10 MXFP4, 8 IQ3_S, 6 Q3_K, 6 Q2_K, 2 IQ2_S | 92.19% / 0.0418 | 33.6 tok/s | 4.8 / 2.8 tok/s |
+| `UD-Q3_K_XL` | 49.91 | 42.36 GiB | 847 MiB | 3.48 GiB (+0.62 emb) | 43 MXFP4, 9 IQ3_S, 4 IQ3_XXS | 96.28% / 0.0081 | 27.5 tok/s | 3.9 / 2.3 tok/s |
+| `UD-Q4_K_XL` | 53.38 | 44.62 GiB | 893 MiB | 4.28 GiB (+0.80 emb) | 56 MXFP4 | 98.28% / 0.0016 | 26.1 tok/s | 3.7 / 2.2 tok/s |
+| `UD-Q8_K_XL` | 58.02 | 44.62 GiB | 893 MiB | ~8.6+ GiB (BF16) | 56 MXFP4 | 100% / 0.0000 | 26.1 tok/s | 3.7 / 2.2 tok/s |
 
-**RAM upgrade (conditional).** With 32 GiB plus the GPU, ~27–29 GiB [community GGUFs](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-Preview-GGUF) fit by arithmetic. Validate reasoning quality and resident overhead before recommending any of these. Both installed NVMe links negotiate Gen 3 ×4, so the 7 GB/s example cannot come from either drive alone.
+On 32 GB RAM (~25–27 GiB usable page cache) + 10 GB VRAM (~4–5 GiB expert cache after dense + KV + reserve): **`UD-IQ2_XXS`** fits 100% RAM-resident; **`UD-Q2_K_XL`** sits ~1.5–3 GiB over total RAM+VRAM (primary target to test dynamic vs static suffix vs `DIRECT_IO`); **`UD-IQ3_XXS` / `Q3_K_XL` / `Q4_K_XL`** spill progressively further onto Gen3×4 NVMe; **`UD-Q8_K_XL`** exceeds 10 GB VRAM on dense weights alone.
 
-**License.** The [model license](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md) requires a separate commercial agreement for Model-as-a-Service operators and for companies with over US$1B in revenue. Internal-only evaluation is exempt.
+### Exact-zero weights (community audit vs local verification)
+
+Contrary to the headline numbers circulated for **NemoChonk-Flash-422B** (37.3% exact-zero dead neurons, ~33.2 GiB), **NemoChonk-Nano-95B** has far fewer exact-zero weights. A full 29-layer scan of the native MXFP4 checkpoint ([HF discussion #64](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/discussions/64)) reported:
+
+- **1,273,614 / 60,817,408 routed neurons (2.094%)** have all-zero `w2` (`ffn_down_exps`) columns (`+0.0` / `-0.0` split ~50/50), totaling **0.968 GiB** across all 29 MoE layers (so ~0.5–0.7 GiB in 2–3 bit GGUFs).
+- **0 dead `w1` rows** — every dead `w2` column still has a non-zero `w1` row feeding it.
+- **93.8% (1,194,262) sit in the first 8 target MoE layers** (macro layers `L05–L21`), peaking at `L05` (18.082% dead, ragged per-expert live counts 846–3,998 of 4,096).
+- Because dead counts are ragged per expert and total only ~2%, **lossless ragged compaction is low-leverage on Nano** (unlike Flash-422B). Removing substantially more weights (e.g., REAP-style 25% expert pruning) is *lossy*. Local GGUF verification is performed in Gate 1 with `bench/inspect_nemochonk.py`.
+
+**Hardware & license notes:**
+
+- Mistral's reference stack requires **compute capability ≥ 9.0** ([check](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/models/mistral/mistral_large5/nvidia/mxfp4_routed_experts.py#L454-L460)); the RTX 3080 is 8.6.
+- The 24/24-head GDP layers fail the GDN fast-path guard, so `gpu-unlock` has less to accelerate than on Qwen4.
+- [NInfer-all `3ab4bf291d`](https://github.com/iamwavecut/ninfer-all/blob/3ab4bf291d/docs/mistral5.md) streams original MXFP4 from SSD (~8.39 GiB VRAM before display/state), bounded by NVMe bandwidth.
+- The [model license](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md) requires a separate commercial agreement for MaaS operators and companies >US$1B revenue; internal-only evaluation is exempt.
 
 ## Measurement protocol
 
