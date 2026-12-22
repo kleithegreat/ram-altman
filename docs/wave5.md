@@ -64,7 +64,7 @@ These are [benchmark-only CUDA driver hooks](../bench/kv_growth.cpp) for the exa
 nix build .#kv-growth --builders '' -o build/w5-growth
 nix build .#cache-replay --builders '' -o build/w5-replay
 dest=build/w5/grow
-LD_PRELOAD="$PWD/build/w5-growth/lib/growth.so:$PWD/build/w5-scratch/lib/scratch.so:$PWD/build/w4-probe/lib/probe.so" \
+LD_PRELOAD="$PWD/build/w5-scratch/lib/scratch.so:$PWD/build/w5-growth/lib/growth.so:$PWD/build/w4-probe/lib/probe.so" \
 RAM_PROBE_LOGITS="$PWD/$dest/logits.bin" RAM_TRIM_AT=200376 LLAMA_MOE_CACHE_TRACE="$PWD/$dest/routes.bin" \
 python3 -Bu bench/long_decode.py --server build/w5-server/bin/ram-server \
     --out "$dest" --repo-dir "$snapshot" --host-layout build/layout.json \
@@ -86,3 +86,22 @@ The [offline replay](../bench/cache_replay.cpp) uses the pinned `moe_cache_lru` 
 Validate lookup count and upload bytes against server shutdown counters, and decode bytes separately against sampled steps excluding the first draw. A decode suffix must contain exactly 40 ordered eight-ID records per step. The original policy also matched the lookup and byte totals of all four older `build/decode-probe-*` traces. Coalesced call counts are simulated. Reject malformed or incomplete traces and loans larger than measured scratch release.
 
 For the **simulation only**, add whole free slots to each group's existing lists at the first decode step. Split the loan separately by host weight bytes and round down. Preserve resident entries, layer clocks and frequency history. At the end discard the added slots, invalidate their mappings and verify the base lists and remaining slot map. Count the discarded bytes. This tests logical eviction, not GPU reclamation. No extra capacity from unmapped KV is assumed. Keep the full context, desktop reserve and prefill capacity in the physical budget.
+
+## Results
+
+**[Measured on the 3080](../results/wave5-growth.jsonl).** The 16K control mapped 160 → 260 MiB of KV/index in two steps and cut graph scratch from 196.90 to 64 MiB. At 221,184 positions the virtual spans total 2,900 MiB. **25 growth steps** mapped 160 MiB initially, 860 MiB through 65,536 positions, 1,720 MiB through 131,072 and 2,700 MiB through 204,800. The last 200K batch needing growth started at 196,109. The 2,700 MiB covered both the remaining prompt and the capped generation. Both arenas were released. Eager Q8_0 payload is 13,600 bytes/position (20 × 544 + 10 × 272), or 2,868.75 MiB at full context before padding. Two-MiB page rounding per tensor costs about 31 MiB at full occupancy; the planner still sizes the eager layout.
+
+At position 200,376 the synchronized trim **released 874.99 MiB** (938.99 → 64). All 1,023 decode steps fit; nine bindings peaked at 29.81 MiB. Post-request free VRAM was 2,290 MiB, including desktop variation. This diagnostic read 3.14 GB. [Parity](../results/wave5-parity.jsonl): all 128 common FP32 rows matched the untrimmed control. All **1,024 sampled IDs**, text and 81,044,275,200 cache-fill bytes matched the [same-cap sampler-clock control](host32.md#post-shutdown-200k-controls); that control did not capture logits.
+
+**Decode growth control.** Use `--target-tokens 6900 --tokens 1024` on the 16K control, default seed 42, `--server-fit` on both arms. The 7,472-token prompt left room for 720 decode steps before crossing 8,192. With `RAM_TRIM_AT=7472` the scratch shrink preceded a further **160 → 260 MiB** mapping at position 8,192. All **1,024 FP32 rows** matched the eager arm (`1029c058…`), including after the boundary.
+
+**[Simulation, 200K trace](../results/wave5-cache.jsonl).** The shipping policy replay reproduced the live 78,884,700,160 decode bytes exactly. The other 2,159,575,040 fill bytes precede the first decode step. The following changes are relative to the 2,048 MiB cache. All loans start after prefill.
+
+| Scratch loan MiB | Added whole slots MiB | Decode GB, half-life 128 | Reduction | Decode GB, LRU |
+|---:|---:|---:|---:|---:|
+| 0 | 0 | 78.885 | — | 88.964 |
+| 256 | 249.02 | 69.764 | 11.56% | 77.991 |
+| 512 | 504.66 | 61.757 | 21.71% | 68.692 |
+| 768 | 766.86 | 54.830 | 30.49% | 60.601 |
+
+Every added slot held an expert on reclamation. Keep the 128-token decay: 64 won by just 0.031 GB at +256, lost the other three comparisons, and shorter decay lost throughout. LRU added 12.78% at the original budget. At 16K with the larger 3,900 MiB base, +128 cut just 3.13% in 127 steps. These are reductions in decode fills, **not** committed throughput gains or a way to reduce the 3.21 TB of bulk prefill copies.

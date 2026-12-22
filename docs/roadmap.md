@@ -4,7 +4,7 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 
 ## Resume here
 
-**Active: [Wave 5 — reclaim VRAM](wave5.md).** 221,184-position Q8_0 scratch: 938.99 MiB reserved, 860.58 MiB bound at peak prefill, 29.70 MiB in decode. [Output-aware fit](wave5.md#output-aware-fit) corrected a 323 MiB overestimate at 16K but recovered nothing at 200K. Test incremental KV mapping and a bounded decode scratch trim, then replay actual expert routes before lending any capacity.
+**Active: [Wave 5 — reclaim VRAM](wave5.md#results).** A 200K diagnostic mapped KV incrementally and released 875 MiB of decode scratch. All 1,024 sampled IDs matched. A separate 16K test crossed KV growth during decode with 1,024 byte-identical FP32 rows. Replay estimates 30.49% fewer decode fill bytes if 768 MiB can extend the expert banks. Next test a bounded GPU loan with guaranteed revocation before growth.
 
 **[Wave 4 results](wave4.md).** Two actual top-512 ties explain distinct forms of variability: one alternate pool reproduced the archived row-3,848 hash, another at row 5,714 [reproduced the sampled branch](wave4.md#a-second-tie-changes-the-sampled-path) 56 draws later. Offload minimum four restored 128-row agreement across placements but changed the baseline. Keep defaults. Two [200K profiles](wave4.md#conditional-ceilings-and-priority) found no kernel/H2D overlap. H2D occupied 49% of sampled prefill time, with a further 25–27% in `cudaMemcpyAsync` outside device work. Bulk expert transfers totaled **3.21 TB** per 200K prompt.
 
