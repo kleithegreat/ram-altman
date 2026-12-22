@@ -17,6 +17,9 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import chat_bench
+
 DEFAULT_TARGET_TOKENS = 32768
 DEFAULT_TOKENS = 256
 DEFAULT_SEED = 42
@@ -297,6 +300,20 @@ def committed_tps(timings: dict) -> float | None:
     return None
 
 
+def sample_clock(log: str, predicted_n: int) -> dict:
+    draws = re.findall(r"^probe: draw (\d+) (\d+)$", log, re.M)
+    if len(draws) != predicted_n or predicted_n < 2:
+        raise ValueError("incomplete sampler clock")
+    ids, stamps = zip(*((int(token), int(stamp)) for token, stamp in draws))
+    gaps = [(b - a) / 1e6 for a, b in zip(stamps, stamps[1:])]
+    if min(gaps) <= 0:
+        raise ValueError("nonmonotone sampler clock")
+    stats = chat_bench.stats(gaps)
+    return dict(tokens_sha256=digest(json.dumps(ids).encode()), gaps=len(gaps),
+                elapsed_ms=(stamps[-1] - stamps[0]) / 1e6,
+                **{f"{p}_ms": stats[p] for p in ("p50", "p95", "p99")})
+
+
 def _validate_delta(before: dict, after: dict) -> dict[str, int]:
     for key in ("pid", "start_ticks", "read_bytes", "major_faults"):
         for snap in (before, after):
@@ -451,8 +468,13 @@ def build_summary(session_name: str, meta: dict, raw: dict, log_text: str | None
             "startup_read_bytes": raw["before"]["read_bytes"],
             "startup_major_faults": raw["before"]["major_faults"],
         }
+    if meta.get("sample_clock"):
+        check(log_text and "probe: draw " in log_text, "missing sampler clock")
     if log_text is not None:
         summary.update(_validate_server_log(log_text, check))
+        if "probe: draw " in log_text:
+            check(summary["settings"]["speculative"] == "none", "sampler clock requires plain decoding")
+            summary["sample_clock"] = sample_clock(log_text, timings["predicted_n"])
     return summary
 
 
@@ -565,9 +587,7 @@ def _fetch_props(root: str) -> dict:
 
 def _execute_request(args, root: str, pid: int | None, props: dict, cmd: list[str] | None, ready_s: float | None, built: dict,
                      host=None) -> dict:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from bench.serve_memory import snapshot
-    from tools import chat_bench
 
     ctx = props.get("default_generation_settings", {}).get("n_ctx")
     if isinstance(ctx, int) and args.target_tokens + args.tokens > ctx:
@@ -610,6 +630,7 @@ def _execute_request(args, root: str, pid: int | None, props: dict, cmd: list[st
         "staging_mib": int(os.getenv("RAM_STAGING_MIB", 0)),
         "cache_max_batch": int(os.getenv("RAM_CACHE_MAX_BATCH", 32)),
         "async_moe": os.getenv("RAM_ASYNC_MOE", "0"),
+        "sample_clock": bool(os.getenv("RAM_PROBE_SAMPLE_CLOCK")),
         "initial": initial,
         "free_mib": _free_mib(),
     }
@@ -655,6 +676,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if args.audit is None:
         if args.host_layout and (args.root or not os.getenv("MODEL") or not os.getenv("PLE")):
             p.error("--host-layout requires a fresh server with MODEL and PLE set")
+        if os.getenv("RAM_PROBE_SAMPLE_CLOCK") and (args.root or os.getenv("RAM_PROBE_LOGITS") or args.tokens < 2):
+            p.error("sampler clock requires a fresh server, no logit capture and at least two tokens")
         if args.out is None:
             p.error("--out is required unless --audit is specified")
         if args.target_tokens < 1 or args.tokens < 1:
@@ -679,7 +702,6 @@ def main(argv: list[str] | None = None) -> int:
     else:
         host = None
         if args.host_layout:
-            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
             from bench.residency import residency
             layout = json.loads(args.host_layout.read_bytes())
             def measure():

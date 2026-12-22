@@ -29,6 +29,7 @@ template<class F> F next(const char * name) {
 }
 
 const bool capture = std::getenv("RAM_PROBE_LOGITS");
+const bool sample_clock = std::getenv("RAM_PROBE_SAMPLE_CLOCK");
 struct counters {
     long read_ns, sync_ns, upload_ns, map_ns, other_sync_ns;
     size_t reads, bytes;
@@ -41,6 +42,7 @@ thread_local std::string routes;
 
 int32_t llama_process(llama_context * ctx, llama_process_type type, llama_batch_ext * batch) {
     static auto fn = next<decltype(&llama_process)>("llama_process");
+    if (sample_clock) return fn(ctx, type, batch);
     stats = {};
 #ifdef RAM_CUPTI
     trace::pending = {};
@@ -117,6 +119,12 @@ void ggml_backend_tensor_set_async(ggml_backend_t b, ggml_tensor * t, const void
 
 llama_token common_sampler_sample(struct common_sampler * sampler, llama_context * ctx, int idx, bool grammar_first) {
     static auto fn = next<decltype(&common_sampler_sample)>("_Z21common_sampler_sampleP14common_samplerP13llama_contextib");
+    if (sample_clock) {
+        if (capture) std::abort();
+        const auto token = fn(sampler, ctx, idx, grammar_first);
+        std::fprintf(stderr, "probe: draw %d %ld\n", token, elapsed(clock_type::time_point{}));
+        return token;
+    }
     llama_synchronize(ctx);
     if (capture) {
         static FILE * file = std::fopen(std::getenv("RAM_PROBE_LOGITS"), "wbx");

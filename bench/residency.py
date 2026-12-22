@@ -1,8 +1,11 @@
 """Read-only Linux page-cache snapshots for qwen --inspect tensor ranges."""
+import argparse
 import ctypes
+import json
 import mmap
 import os
 from pathlib import Path
+import time
 
 
 def cached_bytes(vector, offset, size, page=mmap.PAGESIZE):
@@ -33,13 +36,17 @@ def cache_vector(path, layout):
         return vector.raw.translate(bytes(i & 1 for i in range(256)))
 
 
+def target_experts(layout):
+    tensors = layout["model"]["tensors"]
+    # Plain Qwen4 has 40 target blocks; block 40 is the unused draft head.
+    return [tensors[f"blk.{layer}.ffn_{op}_exps.weight"]
+            for layer in range(40) for op in ("gate", "up", "down")]
+
+
 def residency(layout, model, ple):
     main = cache_vector(Path(model), layout["model"])
     table = cache_vector(Path(ple), layout["ple"])
-    tensors = layout["model"]["tensors"]
-    # Plain Qwen4 has 40 target blocks; block 40 is the unused draft head.
-    experts = [tensors[f"blk.{layer}.ffn_{op}_exps.weight"]
-               for layer in range(40) for op in ("gate", "up", "down")]
+    experts = target_experts(layout)
     embedding = layout["ple"]["tensors"]["per_layer_token_embd.weight"]
     return {
         "expert_bytes": sum(t["bytes"] for t in experts),
@@ -48,3 +55,32 @@ def residency(layout, model, ple):
         "ple_cached": cached_bytes(table, embedding["offset"], embedding["bytes"]),
         "main_cached": cached_bytes(main, 0, layout["model"]["bytes"]),
     }
+
+
+def touch_experts(layout, model):
+    """Read one byte per target page, in file order. Do not pin or hold the mapping."""
+    with Path(model).open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mapping:
+        if len(mapping) != layout["model"]["bytes"] or Path(model).name != layout["model"]["file"]:
+            raise ValueError("model does not match layout")
+        for t in sorted(target_experts(layout), key=lambda t: t["offset"]):
+            start, size = t["offset"], t["bytes"]
+            if start < 0 or size <= 0 or start + size > len(mapping):
+                raise ValueError("invalid tensor range")
+            _ = mapping[start - start % mmap.PAGESIZE:start + size:mmap.PAGESIZE]
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("layout", type=Path)
+    parser.add_argument("model", type=Path)
+    parser.add_argument("ple", type=Path)
+    parser.add_argument("--touch-experts", action="store_true", help="prewarm only the target expert ranges before a trial")
+    args = parser.parse_args()
+    layout = json.loads(args.layout.read_bytes())
+    result = {"before": residency(layout, args.model, args.ple)}
+    if args.touch_experts:
+        start = time.perf_counter()
+        touch_experts(layout, args.model)
+        result["touch_s"] = time.perf_counter() - start
+        result["after"] = residency(layout, args.model, args.ple)
+    print(json.dumps(result, separators=(",", ":")))

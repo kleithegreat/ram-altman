@@ -4,7 +4,7 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 
 ## Resume here
 
-**Host changed · 21 December 2026.** [32 GB DDR4-3200, mixed kits, provisionally stable](host32.md). The [first unchanged 200K runs](host32.md#unchanged-200k-baseline) read 15.95 GB dense / 6.17 GB sparse with 3/3 recall. At 59.35 tok/s the sparse answer matched the old text but took longer. Desktop VRAM prevented the reverse pair at 2,048 MiB. Both [FP32 controls](host32.md#numerical-and-short-controls) matched the original hashes. Compare cold/warm residency and placements at fixed VRAM. Do not overlap benchmarks with memory stress tests. The earlier numerical discrepancies occurred on the original Corsair-only host. The Wave 3 measurements below are **16 GB DDR4-3600** controls.
+**Host changed · 21 December 2026.** [32 GB DDR4-3200, mixed kits, provisionally stable](host32.md). The [first unchanged 200K runs](host32.md#unchanged-200k-baseline) read 15.95 GB dense / 6.17 GB sparse with 3/3 recall. Both [FP32 controls](host32.md#numerical-and-short-controls) matched the original hashes. At [1,536 MiB](host32.md#cold-versus-warm-200k), warming cut sparse reads 66% but saved no HTTP time; warm dense → sparse delivered 30.96 → 50.70 committed tok/s on identical answers. Retry the VRAM-blocked 2,048 MiB reverse pair, measure target-draw gaps and compare residency, transfer and placement at fixed VRAM. Do not overlap benchmarks with memory stress tests. The earlier numerical discrepancies occurred on the original Corsair-only host. The Wave 3 measurements below are **16 GB DDR4-3600** controls.
 
 **21 December 2026 · [Wave 3 short decode](decode.md#wave-3-matcher-coverage) reached 105.01 committed tok/s.** `server-fused2 --decode` includes the updated SM86 matchers (`6e7ecbb`). At **0 + 4,400 MiB**, Wave 2 (`75033ca`, plugin `6afdf8df…`) → Wave 3 (`d3ac9b7b…`) improved warm short decode **100.61 → 105.01 tok/s (+4.37%)** across eight fresh sessions, warm HTTP time **24.12 → 23.28 s**, launches **1,286 → 1,142/step**, standalone `quantize_q8_1` **41 → 1/step** and kernel union **6.318 → 6.093 ms/step**. Keep the Wave 2 plugin in a separate output for A/B. [Earlier measurements](decode.md#dynamic-only-v2-results-21-december-2026) including 104.23 warm short and 82.75 on the 50K coding task were on Wave 2.
 
@@ -32,7 +32,7 @@ Check for `decode placement` and `static=0` in the plan and actual logs. If the 
 
 **Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging, readahead and async MoE](../src/staging.cpp) → [SM86 fusion v2 kernels](../kernels/fused2-kernels.cuh). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`.
 
-**Last checks:** `nix flake check`, 54 Python tests, [repaired synthetic checker](decode.md#synthetic-parity) matching 8,660,800 bytes across three builds, paired logits, full CUPTI profiles, short sessions and six live API checks. The Q8_0 trace confirmed both sparse kernels and 128 matching logit rows. Flake checks alone do not run CUDA.
+**Last checks:** `nix flake check`, 56 Python tests, [repaired synthetic checker](decode.md#synthetic-parity) matching 8,660,800 bytes across three builds, paired logits, full CUPTI profiles, short sessions and six live API checks. The Q8_0 trace confirmed both sparse kernels and 128 matching logit rows. Flake checks alone do not run CUDA.
 
 ## Optimization order
 

@@ -66,6 +66,8 @@ The [cold/warm pair](../results/host32-cold-warm.jsonl) uses the same sparse plu
 
 Warming reduced request reads **15.72 → 5.29 GB** and major faults **14,260 → 406**. Prefill saved 10.38 s but decode took 11.27 s longer. This pair shows a clear I/O reduction without a measured end-to-end gain. The already warm expert pages make another full host copy a low priority.
 
+**Warm dense control.** The first follow-up launch was refused with only 1,384 MiB available for experts. Once the original 1,536 MiB budget fit again, `04-warm-dense` reproduced the same answer and uploads. It took 395.68 s to prefill and 400.02 s to decode, with 31.74 / 40.31 / 57.15 ms client p50/p95/p99 gaps. The warm sparse run improved committed decode **30.96 → 50.70 tok/s** and reduced HTTP time **795.79 → 634.37 s** (20.28%). Dense read 4.59 GB through first output and 0.31 GB afterwards, with 2,337 and 3,251 major faults respectively. Target experts stayed near 11,544 MiB resident; PLE grew from 170 to 3,730 MiB. No global cache flush, host pinning or inference-policy change.
+
 ## Numerical and short controls
 
 - [Q8_0 diagnostic](../results/host32-q8-logits.jsonl): 9,979 prompt tokens, seed 42, 16,384 positions, 512/512 batch, 0 + 3,900 MiB, `probe.so` without CUPTI. Both plugins matched 128 sampled IDs and all 128 × 248,320 FP32 values. Digest `47b6026f…` matches [16 GB](../results/wave3-q8-diagnostic.jsonl).
@@ -99,6 +101,10 @@ python3 -B bench/long_decode.py --audit build/b32-full
 `--host-layout` uses Linux `mincore` on private mappings of read-only files before launch, before the request and after the request, outside HTTP timing. Count only tensor bytes covered by resident file pages, including partial boundary pages. The 120 routed tensors in blocks 0–39 total 11,548 MiB; block 40 is the draft head. PLE is a separate 21,760,487,424-byte embedding. `main_cached` includes experts; do not add them twice. Residency is a point-in-time page-cache observation, not process RSS, GPU hits or per-file disk traffic.
 
 The client samples `/proc` once at the first nonempty output event, including reasoning. `to_first_output` and `after_first_output` approximate prefill and generation I/O; they include HTTP effects and may straddle a decode step. Startup is separate. Process `read_bytes` includes readahead. Gap percentiles describe client output events, which can coalesce tokens. Committed throughput always uses server `(predicted_n - 1) / decode_seconds`.
+
+For separate **sampler latency** diagnostics, build `nix build .#probe --builders '' -o build/b32-probe` and set `LD_PRELOAD="$PWD/build/b32-probe/lib/probe.so" RAM_PROBE_SAMPLE_CLOCK=1` only on the benchmark command. Use fresh single-slot sessions, no speculation, no logits or CUPTI. The probe records a monotonic timestamp immediately after each target draw without forcing an extra `llama_synchronize`. The auditor requires one draw per committed token and positive gaps. Keep logs with token IDs private; report only digests and aggregates. Exclude clock runs from throughput comparisons.
+
+For separate **expert prewarming**, run `python3 -B bench/residency.py build/layout.json "$MODEL" "$PLE" --touch-experts` before launch. It visits the target expert pages in file order and releases the read-only mapping. It does not lock pages; Linux may read adjacent data or reclaim it. Omit the flag to measure without touching. Account for prewarm time separately.
 
 ## Higher-precision candidate
 

@@ -21,6 +21,19 @@ def _sample_files() -> list[tuple[str, str]]:
 
 
 class LongDecodeTests(unittest.TestCase):
+    def test_sampler_clock_includes_draws_without_stream_deltas(self):
+        log = "probe: draw 1 1000000\nprobe: draw 2 11000000\nprobe: draw 3 41000000\n"
+        row = long_decode.sample_clock(log, 3)
+        self.assertEqual(row["gaps"], 2)
+        self.assertEqual(row["elapsed_ms"], 40)
+        self.assertEqual(row["p50_ms"], 20)
+        self.assertEqual(row["p95_ms"], 29)
+        self.assertAlmostEqual(row["p99_ms"], 29.8)
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            long_decode.sample_clock(log, 4)
+        with self.assertRaisesRegex(ValueError, "nonmonotone"):
+            long_decode.sample_clock(log + log, 6)
+
     def test_tensor_residency_counts_only_intersecting_bytes(self):
         pages = bytes([1, 0, 1])
         self.assertEqual(residency.cached_bytes(pages, 2, 3, page=8), 3)
@@ -29,6 +42,24 @@ class LongDecodeTests(unittest.TestCase):
         self.assertEqual(residency.cached_bytes(pages, 0, 24, page=8), 16)
         with self.assertRaises(ValueError):
             residency.cached_bytes(pages, 16, 9, page=8)
+
+    def test_expert_ranges_exclude_draft_and_do_not_write_weights(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "model"
+            data = bytes(range(256)) * 4096
+            p.write_bytes(data)
+            tensors = {
+                f"blk.{layer}.ffn_{op}_exps.weight": dict(offset=(layer*3+i)*8192+12, bytes=8000)
+                for layer in range(41) for i, op in enumerate(("gate", "up", "down"))
+            }
+            layout = dict(model=dict(bytes=len(data), file=p.name, tensors=tensors))
+            self.assertEqual(len(residency.target_experts(layout)), 120)
+            tensors["blk.40.ffn_gate_exps.weight"]["offset"] = len(data)
+            residency.touch_experts(layout, p)
+            self.assertEqual(p.read_bytes(), data)
+            tensors["blk.39.ffn_gate_exps.weight"]["offset"] = len(data)
+            with self.assertRaisesRegex(ValueError, "invalid tensor range"):
+                residency.touch_experts(layout, p)
 
     def test_first_output_io_split_rejects_counter_reset(self):
         with tempfile.TemporaryDirectory() as tmp:
