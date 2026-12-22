@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bench import harness
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-PLAN_RE = re.compile(r"moe_cache|direct I/O|llama_kv_cache|buffer size|compute buffer|offloaded", re.I)
+PLAN_RE = re.compile(r"moe_cache|moe cache|direct I/O|llama_kv_cache|buffer size|compute buffer|offloaded", re.I)
 CACHE_HIT_RE = re.compile(r"moe cache.*?(\d+(?:\.\d+)?)\s*%.*?(\d+(?:\.\d+)?)\s*(MiB|GiB|MB|GB)", re.I)
 
 
@@ -50,7 +50,7 @@ def run_arm(
     cmd = [
         str(server_bin),
         "--quant", quant,
-        *(["--direct-io"] if direct_io else []),
+        "--direct-io" if direct_io else "--no-direct-io",
         "--port", str(port),
         "-c", str(ctx),
         "--moe-cache-mib", str(moe_cache_mib),
@@ -148,8 +148,14 @@ def run_arm(
 
     # Attach final log summary lines (moe cache hit rates / direct io mode).
     log_txt = log_path.read_text(errors="replace")
-    summary_lines = [l for l in log_txt.splitlines() if PLAN_RE.search(l)][-25:]
+    summary_lines = [l for l in log_txt.splitlines() if PLAN_RE.search(l)][-35:]
     (arm_dir / "summary_lines.txt").write_text("\n".join(summary_lines) + "\n")
+    dio_lines = [l for l in log_txt.splitlines() if "direct I/O" in l]
+    cache_lines = [l for l in log_txt.splitlines() if re.search(r"moe.?cache.*(hit|upload|miss|fill|buffer|slot)", l, re.I)]
+    for rec in records:
+        rec["direct_io_log"] = dio_lines[-1] if dio_lines else None
+        rec["moe_cache_log"] = cache_lines[-5:] if cache_lines else []
+    (arm_dir / "records.jsonl").write_text("\n".join(json.dumps(r, separators=(",", ":")) for r in records) + "\n")
     return records
 
 
