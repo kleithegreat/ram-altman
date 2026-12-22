@@ -9,7 +9,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from bench import long_decode, long_logits, residency, wave_summary
+from bench import long_decode, long_logits, pool_report, residency, wave_summary
 
 
 def _sample_files() -> list[tuple[str, str]]:
@@ -21,6 +21,30 @@ def _sample_files() -> list[tuple[str, str]]:
 
 
 class LongDecodeTests(unittest.TestCase):
+    def test_cutoff_membership_is_not_order(self):
+        scores = [4., 1., 1., 2., -float("inf")]
+        for ids in [(0, 3, 1), (2, 3, 0)]:
+            self.assertEqual(pool_report.boundary(scores, ids), dict(cutoff=1., tied=2, kept=1))
+        for ids in [(0, 1, 2), (0, 3, 3), (0, 3, -1), (3, 0, 4)]:
+            with self.assertRaises(ValueError):
+                pool_report.boundary(scores, ids)
+        with self.assertRaises(ValueError):
+            pool_report.boundary([1., 2., float("nan")], [1])
+
+    def test_pool_window_checks_positions_and_completeness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pools.bin"
+            record = struct.pack("<576f512i", *([1.]*576), *range(512))
+            data = b"".join(struct.pack("<4i", row, 2099+row, layer, 576) + record
+                            for row in range(1, 4) for layer in range(3, 40, 4))
+            path.write_bytes(data)
+            self.assertEqual(len(pool_report.read_pools(path, 2100, 2)), 30)
+            with self.assertRaisesRegex(ValueError, "position"):
+                pool_report.read_pools(path, 2101, 2)
+            path.write_bytes(data[:-1])
+            with self.assertRaisesRegex(ValueError, "truncated"):
+                pool_report.read_pools(path, 2100, 2)
+
     def test_sampler_clock_includes_draws_without_stream_deltas(self):
         log = "probe: draw 1 1000000\nprobe: draw 2 11000000\nprobe: draw 3 41000000\n"
         row = long_decode.sample_clock(log, 3)

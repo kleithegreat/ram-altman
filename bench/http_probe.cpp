@@ -1,6 +1,7 @@
 // Single-slot diagnostics for the pinned server, loaded only by the benchmark (docs/decode.md).
 #include "llama-batch.h"
 #include "ggml-backend.h"
+#include "ggml-impl.h"
 
 #include <chrono>
 #include <cstdio>
@@ -8,6 +9,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <string>
+#include <vector>
 
 #ifdef RAM_CUPTI
 #include "http_trace.hpp"
@@ -30,6 +32,52 @@ template<class F> F next(const char * name) {
 
 const bool capture = std::getenv("RAM_PROBE_LOGITS");
 const bool sample_clock = std::getenv("RAM_PROBE_SAMPLE_CLOCK");
+const char * pool_path = std::getenv("RAM_PROBE_POOLS");
+const int pool_row = [] {
+    if (!pool_path) return 0;
+    const char * s = std::getenv("RAM_POOL_ROW");
+    const int row = s ? std::stoi(s) : 3848;
+    if (!capture || sample_clock || row < 2 || std::getenv("RAM_ASYNC_MOE")) std::abort();
+    return row;
+}();
+int draws = 0;
+thread_local int pool_pos = -1;
+
+// Stop before the mask can recycle either allocation; never reuse the full graph's UID.
+ggml_status inspect_pools(ggml_backend_t backend, ggml_cgraph * graph, decltype(&ggml_backend_graph_compute_async) submit) {
+    int start = 0;
+    auto slice = [&](int end) {
+        auto view = *graph;
+        view.nodes += start;
+        view.n_nodes = end - start;
+        view.uid = 0;
+        start = end;
+        return submit(backend, &view);
+    };
+    for (int i = 0; i < graph->n_nodes; ++i) {
+        auto * top = graph->nodes[i];
+        int layer;
+        if (top->op != GGML_OP_TOP_K || std::sscanf(top->name, "indexer_top_k-%d", &layer) != 1) continue;
+        auto * score = top->src[0];
+        if (!ggml_is_contiguous(top) || !ggml_is_contiguous(score) || ggml_nelements(top) != 512 ||
+            top->type != GGML_TYPE_I32 || score->type != GGML_TYPE_F32 || score->ne[0] != ggml_nelements(score) ||
+            score->ne[0] <= 512 || score->ne[0] > 1048576) std::abort();
+        auto status = slice(i+1);
+        if (status != GGML_STATUS_SUCCESS) return status;
+        std::vector<float> scores(score->ne[0]);
+        int32_t ids[512];
+        ggml_backend_tensor_get_async(backend, score, scores.data(), 0, ggml_nbytes(score));
+        ggml_backend_tensor_get_async(backend, top, ids, 0, sizeof(ids));
+        ggml_backend_synchronize(backend);
+        static FILE * file = std::fopen(pool_path, "wbx");
+        const int32_t header[] = {draws, pool_pos, layer, int32_t(scores.size())};
+        if (!file || std::fwrite(header, sizeof(header), 1, file) != 1 ||
+            std::fwrite(scores.data(), ggml_nbytes(score), 1, file) != 1 ||
+            std::fwrite(ids, sizeof(ids), 1, file) != 1 || std::fflush(file)) std::abort();
+    }
+    if (!start) return submit(backend, graph);
+    return start == graph->n_nodes ? GGML_STATUS_SUCCESS : slice(graph->n_nodes);
+}
 struct counters {
     long read_ns, sync_ns, upload_ns, map_ns, other_sync_ns;
     size_t reads, bytes;
@@ -49,7 +97,10 @@ int32_t llama_process(llama_context * ctx, llama_process_type type, llama_batch_
 #endif
     routes.clear();
     active = true;
+    if (pool_path && draws >= pool_row-1 && draws <= pool_row+1 && batch->tokens.size() == 1)
+        pool_pos = batch->tokens.front().pos[0];
     int32_t rc = fn(ctx, type, batch);
+    pool_pos = -1;
     active = false;
     if (capture && !batch->tokens.empty()) {
         std::string line = "probe: batch " + std::to_string(batch->tokens.front().pos[0]) + " " + routes;
@@ -72,6 +123,7 @@ ggml_status ggml_backend_graph_compute_async(ggml_backend_t backend, ggml_cgraph
             routes += std::to_string(layer);
         }
     }
+    if (active && pool_pos >= 0) return inspect_pools(backend, graph, fn);
     return fn(backend, graph);
 }
 
@@ -135,6 +187,7 @@ llama_token common_sampler_sample(struct common_sampler * sampler, llama_context
     }
     auto start = clock_type::now();
     const auto token = fn(sampler, ctx, idx, grammar_first);
+    if (pool_path) ++draws;
     std::fprintf(stderr, "probe: sample %d %ld %zu %ld %ld %zu %ld %ld %ld\n", token, elapsed(start),
                  stats.reads, stats.read_ns, stats.sync_ns, stats.bytes, stats.upload_ns, stats.map_ns, stats.other_sync_ns);
 #ifdef RAM_CUPTI

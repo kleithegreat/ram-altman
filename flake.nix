@@ -154,12 +154,12 @@
       probe = pkgs.runCommandCC "ram-http-probe" { buildInputs = [ llama ]; } ''
         mkdir -p $out/lib
         g++ -std=c++20 -Wall -Wextra -O2 -fPIC -shared -isystem ${llama.src}/src \
-          ${./bench/http_probe.cpp} -lllama -lggml-base -o $out/lib/probe.so
+          -isystem ${llama.src}/ggml/src ${./bench/http_probe.cpp} -lllama -lggml-base -o $out/lib/probe.so
       '';
       trace = pkgs.runCommandCC "ram-http-trace" { buildInputs = [ llama ]; } ''
         mkdir -p $out/lib
         g++ -std=c++20 -Wall -Wextra -O2 -fPIC -shared -DRAM_CUPTI \
-          -isystem ${llama.src}/src -isystem ${llama.src}/vendor -I${./src} \
+          -isystem ${llama.src}/src -isystem ${llama.src}/ggml/src -isystem ${llama.src}/vendor -I${./src} \
           -isystem ${cuda.cuda_cupti.include}/include -isystem ${cuda.cuda_cudart}/include \
           -isystem ${cuda.cuda_crt}/include -L${cuda.cuda_cupti.lib}/lib \
           ${./bench}/http_probe.cpp -lllama -lggml-base -lcupti -o $out/lib/trace.so
@@ -207,7 +207,7 @@
           cp -r ${./tools} tools
           cp -r ${./tests} tests
           mkdir bench
-          cp ${./bench}/{repo_session,turn_cases,repair_cases,check_turns,agent_report,hc_import_diag,long_decode,long_logits,residency,wave_summary}.py bench/
+          cp ${./bench}/{repo_session,turn_cases,repair_cases,check_turns,agent_report,hc_import_diag,long_decode,long_logits,pool_report,residency,wave_summary}.py bench/
           python3 -B -m unittest discover -s tests
           touch $out
         '';
