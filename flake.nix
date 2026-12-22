@@ -151,6 +151,16 @@
         install -Dm644 ${llama.src}/LICENSE $out/share/licenses/ggml/LICENSE
       '';
       runner = mkRunner false;
+      scratch = pkgs.runCommandCC "ram-scratch-probe" { buildInputs = [ llama ]; } ''
+        mkdir -p $out/lib
+        patch -F0 -o scratch.c ${llama.src}/ggml/src/ggml-alloc.c < ${./bench/scratch.patch}
+        # Reuse the allocator's four private hash functions, which libggml-base hides.
+        sed -n '/^struct ggml_hash_set ggml_hash_set_new(/,/^struct hash_map {/p' ${llama.src}/ggml/src/ggml.c \
+          | sed '$d;s/GGML_MALLOC/malloc/g;s/GGML_CALLOC/calloc/g;s/GGML_FREE/free/g' >> scratch.c
+        echo '{ global: ggml_gallocr_*; local: *; };' > exports.map
+        gcc -std=c11 -DNDEBUG -O2 -fPIC -shared -isystem ${llama.src}/ggml/src scratch.c \
+          -Wl,--version-script=exports.map,-z,defs -lggml-base -o $out/lib/scratch.so
+      '';
       probe = pkgs.runCommandCC "ram-http-probe" { buildInputs = [ llama ]; } ''
         mkdir -p $out/lib
         g++ -std=c++20 -Wall -Wextra -O2 -fPIC -shared -isystem ${llama.src}/src \
@@ -176,7 +186,7 @@
       '';
     in {
       packages.${system} = rec {
-        inherit hardware backend cpu probe trace;
+        inherit hardware backend cpu probe trace scratch;
         backend-iq3 = mkBackend (tunedBackend "iq3");
         backend-hc = mkBackend (tunedBackend "hc");
         backend-routed = mkBackend (tunedBackend "routed");
@@ -200,14 +210,14 @@
         profile = mkRunner true;
       };
       checks.${system} = {
-        inherit runner cpu;
+        inherit runner cpu scratch;
         tools = pkgs.runCommand "ram-tests" {
           nativeBuildInputs = [ pkgs.python3 ];
         } ''
           cp -r ${./tools} tools
           cp -r ${./tests} tests
           mkdir bench
-          cp ${./bench}/{repo_session,turn_cases,repair_cases,check_turns,agent_report,hc_import_diag,long_decode,long_logits,pool_report,phase_report,residency,wave_summary}.py bench/
+          cp ${./bench}/{repo_session,turn_cases,repair_cases,check_turns,agent_report,hc_import_diag,long_decode,long_logits,pool_report,phase_report,residency,scratch_report,wave_summary}.py bench/
           python3 -B -m unittest discover -s tests
           touch $out
         '';

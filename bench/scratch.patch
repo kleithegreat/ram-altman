@@ -1,0 +1,90 @@
+--- ggml-alloc.c
++++ scratch.c
+@@ -131,1 +131,3 @@
++    size_t live, peak, assigned, largest;
++    char peak_name[GGML_MAX_NAME], largest_name[GGML_MAX_NAME];
+ };
+@@ -302,1 +304,10 @@
++    alloc->live += size;
++    if (alloc->live > alloc->peak) {
++        alloc->peak = alloc->live;
++        snprintf(alloc->peak_name, GGML_MAX_NAME, "%s", tensor->name);
++    }
++    if (size > alloc->largest) {
++        alloc->largest = size;
++        snprintf(alloc->largest_name, GGML_MAX_NAME, "%s", tensor->name);
++    }
+     chunk->max_size = MAX(chunk->max_size, addr.offset + size);
+@@ -313,1 +324,3 @@
++    GGML_ASSERT(alloc->live >= size);
++    alloc->live -= size;
+     struct tallocr_chunk * chunk = alloc->chunks[addr.chunk];
+@@ -355,1 +368,3 @@
++    alloc->live = alloc->peak = alloc->assigned = alloc->largest = 0;
++    alloc->peak_name[0] = alloc->largest_name[0] = 0;
+     alloc->n_chunks = 0;
+@@ -484,1 +499,2 @@
++    int * plan_nodes, * plan_leafs;
+     int n_buffers;
+@@ -576,2 +592,4 @@
+     free(galloc->leaf_allocs);
++    free(galloc->plan_nodes);
++    free(galloc->plan_leafs);
+     free(galloc);
+@@ -823,2 +841,24 @@
++static void report_scratch(ggml_gallocr_t actual, ggml_gallocr_t plan, const char * kind) {
++    for (int i = 0; i < actual->n_buffers; ++i) {
++        if (strcmp(ggml_backend_buft_name(actual->bufts[i]), "CUDA0") != 0) continue;
++        struct ggml_dyn_tallocr * a = plan->buf_tallocs[i];
++        GGML_ASSERT(a->n_chunks <= 1);
++        fprintf(stderr, "probe: scratch %s %zu %zu %zu %zu %zu %s | %s\n", kind,
++                ggml_gallocr_get_buffer_size(actual, i), ggml_dyn_tallocr_max_size(a, 0), a->peak,
++                actual->buf_tallocs[i]->assigned, a->largest, a->largest_name, a->peak_name);
++        break;
++    }
++}
++
++static void save_ids(int ** dest, const int * ids, int count) {
++    free(*dest);
++    *dest = NULL;
++    if (ids && count) {
++        *dest = malloc(count*sizeof(int));
++        GGML_ASSERT(*dest);
++        memcpy(*dest, ids, count*sizeof(int));
++    }
++}
++
+ static bool ggml_gallocr_reserve_n_impl(
+         ggml_gallocr_t galloc, struct ggml_cgraph * graph, const int * node_buffer_ids, const int * leaf_buffer_ids, bool no_alloc) {
+@@ -946,2 +986,7 @@
++    if (!no_alloc) {
++        save_ids(&galloc->plan_nodes, node_buffer_ids, graph->n_nodes);
++        save_ids(&galloc->plan_leafs, leaf_buffer_ids, graph->n_leafs);
++        report_scratch(galloc, galloc, "reserve");
++    }
+     return true;
+ }
+@@ -951,2 +996,3 @@
+     GGML_ASSERT(ggml_gallocr_reserve_n_impl(galloc, graph, node_buffer_ids, leaf_buffer_ids, /*no_alloc =*/ true));
++    report_scratch(galloc, galloc, "fit");
+     for (int i = 0; i < galloc->n_buffers; i++) {
+@@ -985,2 +1031,6 @@
++            struct ggml_dyn_tallocr * a = galloc->buf_tallocs[buffer_id];
++            size_t bytes = ggml_backend_buft_get_alloc_size(galloc->bufts[buffer_id], tensor);
++            size_t end = tensor_alloc->addr.offset + aligned_offset(NULL, bytes, a->alignment);
++            a->assigned = MAX(a->assigned, end);
+             ggml_vbuffer_tensor_alloc(galloc->buffers[buffer_id], tensor, tensor_alloc->addr);
+         } else {
+@@ -1067,3 +1117,7 @@
++    ggml_gallocr_t shadow = ggml_gallocr_new_n(galloc->bufts, galloc->n_buffers);
++    GGML_ASSERT(ggml_gallocr_reserve_n_impl(shadow, graph, galloc->plan_nodes, galloc->plan_leafs, true));
++
+     // reset buffers
+     for (int i = 0; i < galloc->n_buffers; i++) {
++        galloc->buf_tallocs[i]->assigned = 0;
+         if (galloc->buffers[i] != NULL) {
+@@ -1095,2 +1149,4 @@
++    report_scratch(galloc, shadow, "bind");
++    ggml_gallocr_free(shadow);
+     return true;
+ }

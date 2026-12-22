@@ -9,7 +9,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from bench import long_decode, long_logits, phase_report, pool_report, residency, wave_summary
+from bench import long_decode, long_logits, phase_report, pool_report, residency, scratch_report, wave_summary
 
 
 def _sample_files() -> list[tuple[str, str]]:
@@ -21,6 +21,28 @@ def _sample_files() -> list[tuple[str, str]]:
 
 
 class LongDecodeTests(unittest.TestCase):
+    def test_scratch_phases_follow_batch_completion_and_reuse(self):
+        log = """probe: scratch fit 0 120 105 0 80 logits | logits
+probe: scratch reserve 90 90 72 0 40 w | u
+probe: scratch bind 90 8 7 9 5 v | v
+probe: batch 0 route 3
+probe: scratch bind 90 50 44 65 33 a | b
+probe: batch 0 route 3 4
+probe: scratch bind 90 20 18 63 14 c | d
+probe: batch 2 route 5
+probe: scratch bind 90 10 9 12 7 e | f
+probe: batch 3 route 6
+probe: batch 4 route 7"""
+        report = scratch_report.summarize(log, 3, 3)
+        self.assertEqual(report["startup"]["reserved"], 90)
+        self.assertEqual(report["prefill"]["max_assigned"]["assigned"], 65)
+        self.assertEqual(report["decode"]["max_live"]["live"], 9)
+        self.assertEqual(report["decode"]["bindings"], 1)
+        for bad in (log.replace("9 12", "9 92"), log.replace("batch 4", "batch 5"),
+                    log.replace("probe: scratch bind 90 10 9 12 7 e | f", "")):
+            with self.assertRaises(ValueError):
+                scratch_report.summarize(bad, 3, 3)
+
     def test_profile_partition_counts_overlaps_once(self):
         trace = dict(window_ns=100, busy_ns=70, kernel_h2d_ns=20, kernel=dict(ns=50), h2d=dict(ns=35),
                      d2h=dict(ns=7), other_copy=dict(ns=0), memset=dict(ns=2), clipped_device=0,
