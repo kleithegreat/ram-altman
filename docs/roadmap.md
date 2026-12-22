@@ -1,8 +1,10 @@
 # Inference decisions and next experiments
 
-Prioritize [persistent local serving](serving.md) for chat and agents on the i5-11400 / RTX 3080 10 GB / 16 GB host. Optimize time to a correct, complete answer across real turns. Measure committed target tokens, including thinking, alongside end-to-end time, time to first token and p95/p99 gaps. A shorter sampled trajectory is not an engine speedup. Keep a plain reference and reject changes that silently trade away reasoning, routing, precision or the requested sampling distribution.
+Prioritize [persistent local serving](serving.md) for chat and agents on the i5-11400 / RTX 3080 10 GB / [32 GB host](host32.md). Optimize time to a correct, complete answer across real turns. Measure committed target tokens, including thinking, alongside end-to-end time, time to first token and p95/p99 gaps. A shorter sampled trajectory is not an engine speedup. Keep a plain reference and reject changes that silently trade away reasoning, routing, precision or the requested sampling distribution.
 
 ## Resume here
+
+**Host changed · 21 December 2026.** [32 GB DDR4-3200, mixed kits, provisionally stable](host32.md). Rebaseline the unchanged binaries on the 200K answer first, then short decode and correctness, before tuning placement or transfers. Compare cold and warm file-cache residency, phase I/O, faults and p50/p95/p99 gaps. Do not overlap benchmarks with memory stress tests. The earlier numerical discrepancies occurred on the original Corsair-only host. The Wave 3 measurements below are **16 GB DDR4-3600** controls.
 
 **21 December 2026 · [Wave 3 short decode](decode.md#wave-3-matcher-coverage) reached 105.01 committed tok/s.** `server-fused2 --decode` includes the updated SM86 matchers (`6e7ecbb`). At **0 + 4,400 MiB**, Wave 2 (`75033ca`, plugin `6afdf8df…`) → Wave 3 (`d3ac9b7b…`) improved warm short decode **100.61 → 105.01 tok/s (+4.37%)** across eight fresh sessions, warm HTTP time **24.12 → 23.28 s**, launches **1,286 → 1,142/step**, standalone `quantize_q8_1` **41 → 1/step** and kernel union **6.318 → 6.093 ms/step**. Keep the Wave 2 plugin in a separate output for A/B. [Earlier measurements](decode.md#dynamic-only-v2-results-21-december-2026) including 104.23 warm short and 82.75 on the 50K coding task were on Wave 2.
 
