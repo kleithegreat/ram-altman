@@ -32,7 +32,7 @@ Check for `decode placement` and `static=0` in the plan and actual logs. If the 
 
 **Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging, readahead and async MoE](../src/staging.cpp) → [SM86 fusion v2 kernels](../kernels/fused2-kernels.cuh). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`.
 
-**Last checks:** `nix flake check`, 51 Python tests, [repaired synthetic checker](decode.md#synthetic-parity) matching 8,660,800 bytes across three builds, paired logits, full CUPTI profiles, short sessions and six live API checks. The Q8_0 trace confirmed both sparse kernels and 128 matching logit rows. Flake checks alone do not run CUDA.
+**Last checks:** `nix flake check`, 54 Python tests, [repaired synthetic checker](decode.md#synthetic-parity) matching 8,660,800 bytes across three builds, paired logits, full CUPTI profiles, short sessions and six live API checks. The Q8_0 trace confirmed both sparse kernels and 128 matching logit rows. Flake checks alone do not run CUDA.
 
 ## Optimization order
 

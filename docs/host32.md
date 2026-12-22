@@ -47,6 +47,25 @@ Both new responses stopped naturally with 3/3 exact labeled codes and no truncat
 
 At exit, 99.95% and 99.55% of routed expert bytes were resident. Even a nearly resident expert pool does not imply that the entire working set is hot. The end snapshots cannot attribute the remaining I/O to PLE or distinguish newly faulted pages from pages evicted during the request.
 
+## Cold versus warm 200K
+
+The [cold/warm pair](../results/host32-cold-warm.jsonl) uses the same sparse plugin and request as above but **1,536 MiB** of dynamic expert cache (7,235 MiB projected) to fit the active desktop. Both fresh servers generated the same 12,387-token answer (`9bd0696d…`), recalled all three labeled codes and uploaded 1,192,731,320,320 bytes. Neither process reported swap at request end. With both model files unmapped, `python3 bench/evict.py "$MODEL" "$PLE"` requested eviction of clean file pages once before the first launch. The prelaunch probe confirmed zero residency. No forced eviction before the second launch.
+
+| Metric | Cold file cache | Warm file cache |
+|---|---:|---:|
+| Target expert / PLE cached before launch, MiB | 0 / 0 | 11,543.54 / 525.01 |
+| Server ready s / startup reads GB | 4.87 / 3.84 | 1.73 / 0.014 |
+| Server prefill s | 400.39 | 390.01 |
+| Server decode s / committed tok/s | 233.02 / 53.15 | 244.28 / 50.70 |
+| First visible content / third labeled code s | 531.90 / 533.05 | 524.73 / 526.10 |
+| HTTP through stop s | 633.49 | 634.37 |
+| Client output gaps p50 / p95 / p99 ms | 18.25 / 26.21 / 35.05 | 19.14 / 28.28 / 37.49 |
+| Through first output GB / major faults | 14.92 / 13,717 | 4.71 / 313 |
+| After first output GB / major faults | 0.79 / 543 | 0.58 / 93 |
+| Target expert / PLE cached at end, MiB | 11,543.54 / 525.01 | 11,544.16 / 173.77 |
+
+Warming reduced request reads **15.72 → 5.29 GB** and major faults **14,260 → 406**. Prefill saved 10.38 s but decode took 11.27 s longer. This pair shows a clear I/O reduction without a measured end-to-end gain. The already warm expert pages make another full host copy a low priority.
+
 ## Numerical and short controls
 
 - [Q8_0 diagnostic](../results/host32-q8-logits.jsonl): 9,979 prompt tokens, seed 42, 16,384 positions, 512/512 batch, 0 + 3,900 MiB, `probe.so` without CUPTI. Both plugins matched 128 sampled IDs and all 128 × 248,320 FP32 values. Digest `47b6026f…` matches [16 GB](../results/wave3-q8-diagnostic.jsonl).
@@ -80,3 +99,9 @@ python3 -B bench/long_decode.py --audit build/b32-full
 `--host-layout` uses Linux `mincore` on private mappings of read-only files before launch, before the request and after the request, outside HTTP timing. Count only tensor bytes covered by resident file pages, including partial boundary pages. The 120 routed tensors in blocks 0–39 total 11,548 MiB; block 40 is the draft head. PLE is a separate 21,760,487,424-byte embedding. `main_cached` includes experts; do not add them twice. Residency is a point-in-time page-cache observation, not process RSS, GPU hits or per-file disk traffic.
 
 The client samples `/proc` once at the first nonempty output event, including reasoning. `to_first_output` and `after_first_output` approximate prefill and generation I/O; they include HTTP effects and may straddle a decode step. Startup is separate. Process `read_bytes` includes readahead. Gap percentiles describe client output events, which can coalesce tokens. Committed throughput always uses server `(predicted_n - 1) / decode_seconds`.
+
+## Higher-precision candidate
+
+The [pinned ISTA release](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/tree/38e9fe264223145a2c0b52e77d569da0a1161e9f) offers **Q4_K_S** (4.50 bpw), not Q4_K_M. Its first shard is 20,924,383,520 bytes (`1176f80c…`), or 19.49 GiB; reuse the existing lazy Q8_0 PLE. Together the files are 39.75 GiB. They need not both be resident.
+
+**Estimate, not a performance measurement:** the [tensor allocation](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/tensor-allocation/Qwen4-35B-A3B-GSQ-RCO-Q4_K_S.rco-allocation.txt) for blocks 0–39 has 91 IQ4_XS, 19 Q4_K, 8 Q3_K and 2 Q2_K expert tensors. With 2048 × 512 × 256 values per tensor and 136/144/110/84 bytes per 256-value block, the pool is **16,160 MiB** versus 11,548 MiB (+40%). This looks plausible on the new host, but none of these types matches the [six-type routed fast path](../kernels/routed-types.cuh). Test actual cache coverage, fallback speed and time to graded answers before claiming a quality benefit. Use explicit `MODEL` and `PLE` with manual budgets; `--decode` currently requires IQ3_XXS. The publisher's [model card](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/README.md) reports no clear advantage over Q3_K on its suite.
