@@ -4,7 +4,7 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 
 ## Resume here
 
-**Active: [Wave 4 — correctness and profiling](wave4.md).** Both 200K probes reproduced the normal 6,000-row hash. The only ambiguous top-512 cutoff in the 30 captured selections was exactly row 3,848, layer 39. Test the alternate tied pool against the historical hash, separate placement changes from repeatability, and [profile the 200K critical path](#waves-4-to-8).
+**Active: [Wave 4 — correctness and profiling](wave4.md).** Both plugins chose both winners on standalone replay of the only ambiguous cutoff, exactly row 3,848, layer 39. Compare an alternate-pool intervention to the historical hash and control the 13- and four-token route differences across placements. Two [200K profiles](wave4.md#measured-phase-breakdown--22-december-2026) found no kernel/H2D overlap. H2D occupied 49% of sampled prefill time, with a further 25–27% in `cudaMemcpyAsync` outside device work.
 
 **Host changed · 21 December 2026.** [32 GB DDR4-3200, mixed kits, provisionally stable](host32.md). Check `magnitude-serve.service` as well as worker CPU use: it overlapped early measurements. Do not overlap benchmarks with memory stress tests. The earlier numerical discrepancies occurred on the original Corsair-only host.
 
@@ -34,7 +34,7 @@ Check for `decode placement` and `static=0` in the plan and actual logs. If the 
 
 ### Waves 4 to 8
 
-The matched warm 200K answer spent 350 of 549 seconds in prefill (64%). Its server read only 13 MB from storage but reported 886.63 GB of expert uploads. This is a reason to measure GPU work and transfers separately, not proof of a PCIe bottleneck.
+The matched warm 200K answer spent 350 of 549 seconds in prefill (64%). Its server read only 13 MB from storage and reported 886.63 GB of expert cache fills. That counter [excludes bulk uploads](wave4.md#phase-profiles).
 
 4. **Correctness and profiling.** Localize [200K variability](decode.md#long-context-repeatability) on matched histories around zero-based logit row 3,848. Capture real pool scores, cutoff ties, selected membership and downstream logits. Separate route changes from nondeterminism. Profile prefill and decode with CUPTI on the quiet 32 GB host. Account for kernel, transfer, synchronization and host time without double counting. Estimate ceilings from the measured critical path; confirm gains without instrumentation.
 5. **Reclaim VRAM.** Measure peak scratch by phase, trim unused workspace, then test incremental KV allocation. Lend unused capacity to evictable experts only with guaranteed reclamation before growth. Compare retention and eviction policies using real routing traces at equal context, total VRAM and desktop reserve. Preserve the constrained-memory fallback.

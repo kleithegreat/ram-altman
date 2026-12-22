@@ -55,6 +55,10 @@ To test the downstream effect separately, add `RAM_POOL_PICK=15351` to the pool 
 
 For the placement comparison use only `LD_PRELOAD=…/probe.so` and `RAM_PROBE_LOGITS=…/logits.bin`. `python3 -B bench/long_logits.py --placement LEFT RIGHT` requires the same plugin, projected MiB, request, prompt IDs and batch boundaries, and reports each arm's actual route patterns on the common history. Without this flag, different routes are an error. `L` is an expert-cache projection, `C` a CPU projection and `G` another GPU projection. These are scheduled nodes, not cache hits. In particular, [layer 39 of a bulk batch without outputs](decode.md#prefill-width-sweep) has no FFN output rows.
 
+**[Same sparse plugin, 7,742 MiB projected](../results/wave4-placement.jsonl)**: `run LEFT 128 221184 40 2048` then `run RIGHT 128 221184 37 1095`, offload minimum and lookup maximum both 32. All 248,320 first logits differed (max absolute change 6.11886); all six matched-history rows differed. The first five sampled IDs matched. The two 128-draw reasoning prefixes (402 / 454 characters) each exactly matched the start of the corresponding [completed dynamic / mixed answer](host32.md#post-shutdown-200k-controls), sharing only 23 characters across placements.
+
+The route differences start **before** generation. The first 13 positions scheduled 15 vs 13 CPU projections, including a change at layer 37. The last four prompt positions used cache lookups on all 40 layers in the dynamic arm; the smaller mixed cache scheduled layers **1, 2, 12, 26 and 35** on CPU. The one-token steps used GPU projections in both arms. A 512-token bulk batch alone would miss this. The differing schedule prevents treating the two placements as a repeatability pair.
+
 ### Phase profiles
 
 ```bash
@@ -70,3 +74,32 @@ Each position selects the next two contiguous 512-token batches. [The trace](../
 `kernel_groups` sums the named flash attention and combine launches, lightning indexer or direct pooled score launches, and radix/CUB selection plus top-k mask launches. It excludes surrounding gathers, projection, quantization and normalization. Use each sum as an upper bound on time removable by eliminating just those kernels, holding everything else fixed.
 
 **Counter scopes matter.** At 512 tokens the pinned `src/llama-moe-cache.cpp` lookup path is bypassed (`max_batch=32`; see [the patch](../src/moe.patch)). The server's `uploads` counter covers fills through that path, not bulk weight movement. In the first profile the entire 128-draw request reported 15.27 GB of fills, yet CUPTI observed **81.47 GB of H2D** in just five prefill windows. H2D includes all transfers in that direction. The earlier 886.63 GB figure for the completed warm answer is not total PCIe traffic or a measure of prefill bandwidth.
+
+The scheduler copies host weights last, before dispatching a split (`ggml-backend.cpp:2304–2329`). For a leading `MUL_MAT_ID`, `llama_context::sched_copy_experts` reads the IDs, synchronizes, collects the union of used experts, copies resident spans on-device and uploads missing ranges plus up to 512 bytes of padding per run (`llama-context.cpp:3184–3272`). Large batches **read** the cache without filling it (`llama-moe-cache.cpp:830–863`). An optimization confined to `ram_stage` misses these uploads.
+
+### Measured phase breakdown · 22 December 2026
+
+**[Two serial sparse profiles](../results/wave4-trace.jsonl)**, fresh servers, Linux cache retained, 0 + 2,048 MiB, 7,742 MiB projected. Both matched the first 128 sampled IDs of the numerical control (`97ac4c49…`). Request reads were **4.517 / 4.294 GB**, major faults **1,633 / 0**. Neither is the fully warm 13 MB timing baseline. Both had identical H2D byte counts at every sampled depth. No clipped device spans or kernel/H2D overlap. The final prefill drains took 7–10 µs per window.
+
+| Instrumented window, ms | Wall | Kernel | H2D | Other device | Runtime outside device | Uncovered |
+|---|---:|---:|---:|---:|---:|---:|
+| Prefill 1, mean per 1,024 tokens | 1,981.16 | 374.18 | 971.57 | 17.63 | 536.93 | 80.85 |
+| Prefill 2, mean per 1,024 tokens | 1,947.06 | 373.73 | 961.92 | 17.62 | 491.55 | 102.24 |
+| Decode 1, per step | 21.302 | 7.461 | 5.625 | 0.109 | 6.706 | 1.400 |
+| Decode 2, per step | 21.184 | 7.485 | 5.806 | 0.108 | 6.453 | 1.333 |
+
+- **Prefill:** H2D occupied 49.0–49.4% of the window. `cudaMemcpyAsync` calls outside any recorded device work occupied another 24.7–26.5%. This includes host-side work and waiting, not just PCIe service. Mean process CPU time was 2.07 / 2.02 CPU-seconds per window. Stream synchronization occupied 337 / 338 ms, but only 6.8 / 6.3 ms fell outside recorded GPU work. In profile 1 from position 4,109 to 196,109, attention grew from 11.3 to 29.7 ms, scoring from 1.4 to 62.5 ms and selection/mask from 1.8 to 29.4 ms. The three groups together averaged about 3.6% of sampled wall time.
+- **Decode:** 111.31 MB H2D per step, including 110.15 MB of probe-counted expert fills. `cudaMemcpyAsync` outside recorded GPU work took 4.95 / 4.87 ms and graph launch outside it 1.11 / 1.11 ms. The 40 pre-router waits per step took 6.84 / 6.75 ms, of which 6.37 / 6.39 ms coincided with same-stream kernels. Only 0.45 / 0.34 ms was uncovered on that stream. Subtracting all synchronization time from wall time would double count most of those kernels. Attention, scoring and selection together cost about 1.49 ms per step.
+
+### Conditional ceilings and priority
+
+These are **estimates for the measured windows**, holding all other intervals fixed. Removing fraction `f` gives at most `1/(1−f)` speedup in that model. They are not predictions of uninstrumented throughput.
+
+| Hypothetical change | Prefill | Decode |
+|---|---:|---:|
+| Eliminate just the named attention, scoring and selection kernels | 1.04× | 1.08× |
+| Halve H2D time alone | 1.32–1.33× | 1.15–1.16× |
+| Eliminate all H2D time alone | 1.96–1.98× | 1.36–1.38× |
+| Eliminate all GPU kernel time alone | 1.23–1.24× | 1.54–1.55× |
+
+The warm goals require 1.46× prefill and 1.21× decode. At the sampled proportions even halving transfer time alone falls short of both. Prioritize reclaimable expert capacity and **fewer bytes and copy calls per evaluated token**; for prefill, test larger microbatches against scratch growth, actual unique expert spans and precision. For decode, test capacity against fill bytes and router dependencies. Recheck with uninstrumented matched answers before claiming any gain. The profiles supply no evidence for changing sampling, skipping reasoning or making sparse attention the default.

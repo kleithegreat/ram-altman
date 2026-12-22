@@ -40,9 +40,19 @@ def compact(trace):
     check(sum(k["calls"] for k in kernels) == trace["kernel"]["count"]
           and sum(k["ns"] for k in kernels) == trace["kernel_sum_ns"] >= trace["kernel"]["ns"],
           "incomplete kernel groups")
+    families = {"attention": ("flash_attn_ext_", "flash_attn_combine_results"),
+                "pool_scores": ("lightning_indexer_", "ram_pooled_scores"),
+                "pool_selection": ("top_k_radix_", "::topk::DeviceTopK", "top_k_mask_kernel")}
+    groups = {key: dict(ns=0, calls=0) for key in families}
     for k in kernels:
         check(all(sum(s[key] for s in k["launches"]) == k[key] for key in ("calls", "ns")),
               "inconsistent kernel shape totals")
+        for group, names in families.items():
+            if any(name in k["name"] for name in names):
+                for key in ("ns", "calls"):
+                    groups[group][key] += k[key]
+                break
+    trace["kernel_groups"] = groups
     trace["largest_kernels"] = [{key: k[key] for key in ("name", "calls", "ns")} for k in kernels[:10]]
     return trace
 
@@ -82,7 +92,7 @@ def report(path, targets):
     result = {key: row[key] for key in (
         "session", "backend_sha256", "revision", "build", "settings", "template_sha256", "prompt_sha256",
         "request_sha256", "prompt_n", "predicted_n", "ctx", "k", "v", "static", "cache_mib", "projected_mib",
-        "read_bytes", "major_faults", "text_sha256")}
+        "read_bytes", "major_faults", "text_sha256", "cache_n", "uploads_bytes", "host")}
     result.update(tokens_sha256=hashlib.sha256(json.dumps([s[0] for s in samples]).encode()).hexdigest(),
                   prefill=prefill, decode=decode)
     return result

@@ -105,9 +105,13 @@ def compare(a, b, placement=False):
                  predicted_n=r["predicted_n"], compared_logits_sha256=h.hexdigest())
             for r, h in zip((left, right), hashes)]
     if placement:
-        for arm, row, batches in zip(arms, (left, right), (layout, other_layout)):
+        for arm, row, batches, path in zip(arms, (left, right), (layout, other_layout), (a, b)):
+            log = (path / "server.log").read_text()
+            limits, = re.findall(r"^ram: cache_max_batch=(\d+) offload_min_batch=(\d+)$", log, re.M)
             arm.update(static=row["static"], cache_mib=row["cache_mib"], projected_mib=row["projected_mib"],
-                       routes=route_counts(batches, end))
+                       cache_max_batch=int(limits[0]), offload_min_batch=int(limits[1]), routes=route_counts(batches, end))
+        if any(arms[0][k] != arms[1][k] for k in ("cache_max_batch", "offload_min_batch")):
+            raise ValueError("different placement thresholds")
     return dict(request_sha256=left["request_sha256"], prompt_sha256=left["prompt_sha256"],
                 prompt_n=len(prompt), vocab=vocab, common_sampled_ids=common, compared_rows=count,
                 different_rows=different, first_difference=first, arms=arms)

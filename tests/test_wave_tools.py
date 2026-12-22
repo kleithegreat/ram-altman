@@ -299,7 +299,8 @@ class LongDecodeTests(unittest.TestCase):
             for path, kind in [(a, "L"), (b, "G")]:
                 route = "".join(f"{kind}{i}" for i in range(40))
                 log = path / "server.log"
-                log.write_text(log.read_text().replace(" G0 ", f" {route} ").replace(" L0 ", f" {route} "))
+                log.write_text(log.read_text().replace(" G0 ", f" {route} ").replace(" L0 ", f" {route} ")
+                               + "ram: cache_max_batch=32 offload_min_batch=32\n")
             with self.assertRaisesRegex(ValueError, "routes"):
                 long_logits.compare(a, b)
             placed = long_logits.compare(a, b, placement=True)
