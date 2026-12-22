@@ -2,6 +2,7 @@
 #include "llama-batch.h"
 #include "ggml-backend.h"
 #include "ggml-impl.h"
+#include "bulk_weight.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -210,11 +211,6 @@ void ggml_backend_synchronize(ggml_backend_t b) {
 #ifdef RAM_CUPTI
     if (trace::recording) trace::pending = {b, begin, profile::timestamp()};
 #endif
-}
-
-static bool expert_weight(const ggml_tensor * t) {
-    return t && std::strstr(t->name, ".ffn_") && std::strstr(t->name, "_exps.weight") &&
-           !std::strstr(t->name, "moe_cache.");
 }
 
 void ggml_backend_tensor_copy_async(ggml_backend_t src, ggml_backend_t dst, const ggml_tensor * from, ggml_tensor * to) {

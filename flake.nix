@@ -190,8 +190,13 @@
       '';
       probe = pkgs.runCommandCC "ram-http-probe" { buildInputs = [ llama ]; } ''
         mkdir -p $out/lib
-        g++ -std=c++20 -Wall -Wextra -O2 -fPIC -shared -isystem ${llama.src}/src \
-          -isystem ${llama.src}/ggml/src ${./bench/http_probe.cpp} -lllama -lggml-base -o $out/lib/probe.so
+        flags=(-std=c++20 -Wall -Wextra -O2 -isystem ${llama.src}/src -isystem ${llama.src}/ggml/src)
+        cp ${./bench/bulk_weight.hpp} bulk_weight.hpp
+        cp ${./bench/bulk_stage.hpp} bulk_stage.hpp
+        g++ "''${flags[@]}" -I. -fPIC -shared ${./bench/http_probe.cpp} -lllama -lggml-base -o $out/lib/probe.so
+        g++ "''${flags[@]}" -I. -fPIC -shared ${./bench/bulk_stage.cpp} -lllama -lggml-base -Wl,-z,defs -o $out/lib/pinned.so
+        g++ "''${flags[@]}" -I. ${./tests/bulk_stage.cpp} -lggml-base -o test-bulk
+        ./test-bulk
       '';
       trace = pkgs.runCommandCC "ram-http-trace" { buildInputs = [ llama ]; } ''
         mkdir -p $out/lib
@@ -281,7 +286,7 @@
         profile = mkRunner true;
       };
       checks.${system} = {
-        inherit runner cpu scratch cache-replay;
+        inherit runner cpu scratch cache-replay probe;
         tools = pkgs.runCommand "ram-tests" {
           nativeBuildInputs = [ pkgs.python3 ];
         } ''
