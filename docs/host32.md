@@ -39,17 +39,41 @@ Use the same server `b12977-1579b02`, Wave 3 dense `d3ac9b7b…` and sparse `265
 | 16 GB 4 | dense | 13,651 | 490.82 | 378.74 | 36.04 | 869.74 | 27.35 / 32.63 / 50.48 | 237.70 | 356,688 |
 | 32 GB 1 | dense | 15,140 | 368.25 | 449.56 | 33.67 | 817.91 | 29.11 / 36.34 / 49.22 | 15.95 | 18,027 |
 | 32 GB 2 | sparse | 12,387 | 417.47 | 208.69 | 59.35 | 626.25 | 16.10 / 24.33 / 35.09 | 6.17 | 20,600 |
+| 32 GB 3, after stop | sparse | 12,387 | 378.97 | 205.52 | 60.27 | 584.57 | 16.05 / 23.36 / 30.85 | 0.77 | 0 |
+| 32 GB 4, after stop | dense | 12,857 | 355.31 | 367.03 | 35.03 | 722.41 | 28.13 / 33.98 / 51.84 | 4.74 | 1,242 |
 
-Both new responses stopped naturally with 3/3 exact labeled codes and no truncation. Sparse reproduced the earlier text `9bd0696d…` and 886,628,868,096 upload bytes. Fewer reads and faults did **not** mean faster wall time. Dense generated a different summary (`6c027144…`), sharing the first 18,908 reasoning characters with the old reverse dense run. This is not a matched-output dense/sparse comparison. The desktop was in use: after the sparse request GPU free space was 323 MiB. The next launch had only 1,732 MiB available for experts and was rejected before loading. The spike did not recur in the first two requests; its original last-in-order condition has not yet been replicated.
+All four responses stopped naturally with 3/3 exact labeled codes and no truncation. Sparse twice reproduced the earlier text `9bd0696d…` and 886,628,868,096 upload bytes. Dense generated different summaries (`6c027144…`, `bb4e3d3e…`), sharing the first 18,908 and 22,909 reasoning characters respectively with the old reverse dense run. These are not matched-output dense/sparse pairs. Budget checks rejected the first attempts at runs 3 and 4 with only 1,732 and 1,805 MiB available for experts. Short trials intervened before the last retry. See below for a second, uninterrupted sparse → dense sequence.
 
 | 32 GB run | Experts cached MiB: prelaunch / ready / end | PLE cached MiB: prelaunch / ready / end | Startup s / GB read | Through first output GB / faults | Remaining GB / faults |
 |---|---|---|---|---|---|
 | Dense | 0 / 1,824 / 11,542 | 0.12 / 0.38 / 58.48 | 4.71 / 3.95 | 14.88 / 16,109 | 1.07 / 1,918 |
 | Sparse | 11,542 / 11,542 / 11,497 | 58.48 / 58.73 / 145.91 | 2.41 / 0.81 | 5.51 / 12,570 | 0.65 / 8,030 |
+| Sparse after stop | 11,544 / 11,544 / 11,544 | 3,730 / 3,731 / 3,189 | 1.75 / <0.001 | 0.712 / 0 | 0.055 / 0 |
+| Dense after stop | 11,548 / 11,548 / 11,548 | 130 / 130 / 4,441 | 1.64 / 0 | 4.46 / 1,211 | 0.28 / 31 |
 
-At exit, 99.95% and 99.55% of routed expert bytes were resident. Even a nearly resident expert pool does not imply that the entire working set is hot. The end snapshots cannot attribute the remaining I/O to PLE or distinguish newly faulted pages from pages evicted during the request.
+At request end, at least 99.55% of routed expert bytes were resident. Even a nearly resident expert pool does not imply that the entire working set is hot. The end snapshots cannot attribute the remaining I/O to PLE or distinguish newly faulted pages from pages evicted during the request.
+
+## Post-shutdown 200K controls
+
+[Five serial runs](../results/host32-post-stop.jsonl) of the same frozen request, all 7,742 MiB projected, fresh server each time. Evict only the two unmapped model files before run 1, then retain Linux cache. The mixed arm trades 953 MiB of dynamic cache for three static GPU layers (`--n-cpu-moe 37 --moe-cache-mib 1095`). All five stopped naturally with 3/3 labeled recall, no truncation and zero process swap at request end.
+
+| Order | Plugin / placement | Generated | Prefill s | Decode s | Committed tok/s | HTTP s | Client gaps p50 / p95 / p99 ms | Reads GB | Major faults |
+|---|---|---:|---:|---:|---:|---:|---|---:|---:|
+| 1 cold | sparse 0 + 2048 | 12,387 | 378.15 | 199.25 | 62.16 | 577.48 | 15.61 / 21.90 / 29.31 | 15.116 | 14,507 |
+| 2 warm | sparse 0 + 2048 | 12,564 | 365.43 | 199.04 | 63.12 | 564.55 | 15.35 / 22.10 / 28.80 | 0.120 | 9 |
+| 3 warm | sparse 3 + 1095 | 6,266 | 356.77 | 117.85 | 53.16 | 474.70 | 18.51 / 24.80 / 29.12 | 0.127 | 8 |
+| 4 warm | sparse 0 + 2048 | 12,387 | 349.91 | 199.13 | 62.20 | 549.11 | 15.62 / 22.02 / 28.31 | 0.013 | 0 |
+| 5 warm | dense 0 + 2048 | 15,211 | 369.33 | 450.32 | 33.78 | 819.73 | 29.16 / 35.51 / 42.85 | 3.446 | 55 |
+
+**Matched answers: 1 vs 4.** Both produced `9bd0696d…`, including the [known factual error](decode.md#completed-200k-answers), and identical upload totals. Ready time fell 4.73 → 1.76 s. Prelaunch expert / PLE occupancy went from 0 / 0 to 11,546 / 4,591 MiB. Through first output, reads fell from 14.54 GB and 14,037 major faults to zero; afterwards, from 577 MB and 470 faults to 13 MB and zero faults. HTTP saved 28.37 s, almost all during prefill. Decode was essentially flat. The warm repeat still ran 6–8% below the two matched 16 GB sparse controls; do not attribute that difference to memory frequency alone.
+
+**Placement and repeatability.** Run 2 shared the first 18,105 reasoning characters with run 1, consistent with the pre-upgrade branching point. In run 3 only 23 matched. Its shorter HTTP time reflects much less generation; this does not establish faster inference or equivalent quality. Keep dynamic-only for this workload. Run 5 immediately followed run 4 and started with 11,546 MiB of experts and 4,521 MiB of PLE cached. It read 3.16 GB through first output and 0.29 GB after (37 / 18 faults), ending with only 93 MiB PLE cached. **The 237.70 GB event did not recur** in any of the twelve full 32 GB requests. This does not identify the earlier cause.
+
+**Actual token latency.** The [separate sampler-clock diagnostic](../results/host32-clock.jsonl) used the same 200,376-token input, sparse 0 + 2,048 MiB and 1,024 capped draws, warm files, zero request reads or major faults. The 1,023 draw gaps had **p50/p95/p99 16.04 / 21.89 / 25.10 ms**. Their span (16,794.0994 ms) matched server decode time (16,794.099 ms). Only 1,003 output deltas arrived; their gaps were 16.08 / 23.07 / 32.55 ms. This is an early decode diagnostic, not a completed answer.
 
 ## Cold versus warm 200K
+
+These earlier 1,536 MiB trials overlap Magnitude. Prefer the [post-shutdown controls](#post-shutdown-200k-controls) above.
 
 The [cold/warm pair](../results/host32-cold-warm.jsonl) uses the same sparse plugin and request as above but **1,536 MiB** of dynamic expert cache (7,235 MiB projected) to fit the active desktop. Both fresh servers generated the same 12,387-token answer (`9bd0696d…`), recalled all three labeled codes and uploaded 1,192,731,320,320 bytes. Neither process reported swap at request end. With both model files unmapped, `python3 bench/evict.py "$MODEL" "$PLE"` requested eviction of clean file pages once before the first launch. The prelaunch probe confirmed zero residency. No forced eviction before the second launch.
 
@@ -120,6 +144,18 @@ python3 -B bench/host_trials.py short build/host-short >build/host-short.jsonl
 ```
 
 The short run measures base, async direct (`RAM_ASYNC_MOE=1 RAM_ASYNC_DIRECT=1`), touch only, both, and six static layers, then reverses order. Dynamic-only arms use 3,400 MiB; the mixed arm uses 1,504 MiB plus six layers, within 10 MiB of the same projected total. Compare identical token sequences and uploads for transfer changes. Use the 128-token diagnostic to check FP32 rows separately from the 768-token timing runs. Session `ready_s` excludes expert prewarming, which is charged separately in `host.touch_s`. Repeated warm turns omit each process's first request.
+
+[Post-shutdown measurements](../results/host32-trials-short.jsonl), two sessions per arm. All 40 sequences matched their corresponding reference IDs. In the [separate probe](../results/host32-trials-logits.jsonl), base, both and mixed each matched all 512 historical FP32 rows. Projected VRAM was 7,136 MiB dynamic vs 7,132 MiB mixed. The last column sums prewarming, ready and all four HTTP turns, averaged per process.
+
+| Arm | Pooled warm committed tok/s | Three warm HTTP turns s | Upload GB/process | Including startup and first turn s |
+|---|---:|---:|---:|---:|
+| Base | 93.55 | 25.93 | 113.87 | 36.71 |
+| Async direct | 93.08 | 26.04 | 113.87 | 36.74 |
+| Touch | 94.15 | 25.76 | 113.87 | 36.55 |
+| Both | 92.00 | 26.34 | 113.87 | 37.42 |
+| Six static | 75.47 | 31.91 | 201.25 | 44.82 |
+
+Dynamic-only was 24% faster than the tested mixed placement, with 87.37 GB less upload traffic per process. Prewarming reached all 11,548 MiB at launch but three of four timing runs already had full expert residency. It cost 0.29–0.41 s. The small differences between dynamic arms were below the base session spread (90.70–96.59 tok/s). Keep normal demand paging and direct uploads. This experiment did not test cold prewarming, a pinned full pool, or performance under a tight cgroup limit.
 
 ## Higher-precision candidate
 

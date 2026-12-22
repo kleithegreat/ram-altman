@@ -4,7 +4,11 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 
 ## Resume here
 
-**Host changed · 21 December 2026.** [32 GB DDR4-3200, mixed kits, provisionally stable](host32.md). [Magnitude overlapped early runs](host32.md#unchanged-200k-baseline) and stopped at 20:14:57 during the 1,536 MiB dense run. Check the service, not just worker CPU use. Use fresh post-shutdown sessions for speed comparisons. Both [FP32 controls](host32.md#numerical-and-short-controls) matched the original hashes. Finish the 2,048 MiB reverse pair, measure target-draw gaps and compare residency, transfer and placement at fixed VRAM. Do not overlap benchmarks with memory stress tests. The earlier numerical discrepancies occurred on the original Corsair-only host. The Wave 3 measurements below are **16 GB DDR4-3600** controls.
+**Host changed · 21 December 2026.** [32 GB DDR4-3200, mixed kits, provisionally stable](host32.md). Check `magnitude-serve.service` as well as worker CPU use: it overlapped early measurements. Do not overlap benchmarks with memory stress tests. The earlier numerical discrepancies occurred on the original Corsair-only host.
+
+**[Post-shutdown 200K baseline](host32.md#post-shutdown-200k-controls).** Sparse 0 + 2,048 MiB, 221,184 Q8_0 positions: matched cold → warm answers **62.16 → 62.20 committed tok/s**, HTTP **577.48 → 549.11 s**, request reads **15.116 → 0.013 GB**. The dense-last repeat read 3.45 GB; no 237.70 GB recurrence. The separate first 1,024 draw diagnostic measured 16.04 / 21.89 / 25.10 ms p50/p95/p99 gaps. [Short F16](host32.md#short-placement-and-transfer-protocol): 0 + 3,400 MiB beat 6 + 1,504 MiB 93.55 vs 75.47 tok/s; no convincing prewarming or async gain. Keep demand paging, direct uploads and the constrained-host fallback. Both [FP32 controls](host32.md#numerical-and-short-controls) matched the original hashes.
+
+**Historical 16 GB DDR4-3600 controls:**
 
 **21 December 2026 · [Wave 3 short decode](decode.md#wave-3-matcher-coverage) reached 105.01 committed tok/s.** `server-fused2 --decode` includes the updated SM86 matchers (`6e7ecbb`). At **0 + 4,400 MiB**, Wave 2 (`75033ca`, plugin `6afdf8df…`) → Wave 3 (`d3ac9b7b…`) improved warm short decode **100.61 → 105.01 tok/s (+4.37%)** across eight fresh sessions, warm HTTP time **24.12 → 23.28 s**, launches **1,286 → 1,142/step**, standalone `quantize_q8_1` **41 → 1/step** and kernel union **6.318 → 6.093 ms/step**. Keep the Wave 2 plugin in a separate output for A/B. [Earlier measurements](decode.md#dynamic-only-v2-results-21-december-2026) including 104.23 warm short and 82.75 on the 50K coding task were on Wave 2.
 
@@ -26,9 +30,10 @@ Check for `decode placement` and `static=0` in the plan and actual logs. If the 
 
 ### Next experiment
 
-1. **Localize [200K variability](decode.md#long-context-repeatability).** Capture actual pool scores and selected sets on matched histories around zero-based logit row 3,848. Four instrumented runs matched 6,000 sampled IDs, but one dense run differed at that row. Synthetic ties changed membership on both plugins; neither observed text path was unique to one backend. Separately measure reads and faults by phase to isolate the reverse-order prefill spike.
-2. **Reclaim long-context memory.** Investigate compute-scratch trimming and lending unused KV space to evictable experts. Measure the gain at fixed context and total VRAM. Neither sparse kernel changes the reserved capacity.
-3. **Adaptive speculation.** Revisit updated Dec-7 ISTA MTP or upstream `858a5fe` DFlash2 with adaptive depth, verified rollback and equal VRAM against the improved plain decoder.
+1. **Evaluate [Q4_K_S](host32.md#higher-precision-candidate)** with the same PLE, high effort and matched projected VRAM. Compare graded answers and time to completion. Keep weights out of Git.
+2. **Localize [200K variability](decode.md#long-context-repeatability).** Capture actual pool scores and selected sets on matched histories around zero-based logit row 3,848. Four instrumented runs matched 6,000 sampled IDs, but one dense run differed at that row. Synthetic ties changed membership on both plugins; neither observed text path was unique to one backend. Check the different prefill route of the three-static arm before drawing conclusions from its short answer.
+3. **Reclaim long-context memory.** Investigate compute-scratch trimming and lending unused KV space to evictable experts. Measure the gain at fixed context and total VRAM. Neither sparse kernel changes the reserved capacity.
+4. **Adaptive speculation.** Revisit updated Dec-7 ISTA MTP or upstream `858a5fe` DFlash2 with adaptive depth, verified rollback and equal VRAM against the improved plain decoder.
 
 **Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging, readahead and async MoE](../src/staging.cpp) → [SM86 fusion v2 kernels](../kernels/fused2-kernels.cuh). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`.
 
