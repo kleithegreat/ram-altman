@@ -123,4 +123,12 @@ The short run measures base, async direct (`RAM_ASYNC_MOE=1 RAM_ASYNC_DIRECT=1`)
 
 The [pinned ISTA release](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/tree/38e9fe264223145a2c0b52e77d569da0a1161e9f) offers **Q4_K_S** (4.50 bpw), not Q4_K_M. Its first shard is 20,924,383,520 bytes (`1176f80c…`), or 19.49 GiB; reuse the existing lazy Q8_0 PLE. Together the files are 39.75 GiB. They need not both be resident.
 
+To inspect the verified shard in a separate experiment directory, start with the original `MODEL` and `PLE` resolved above:
+
+```sh
+q4=$(tools/fetch-ista Q4_K_S build/weights/38e9fe264223145a2c0b52e77d569da0a1161e9f) || exit
+MODEL="$q4" PLE="$PLE" result/bin/qwen --inspect >build/layout-q4.json
+MODEL="$q4" PLE="$PLE" build/server-fused2/bin/ram-server --plan --n-cpu-moe 40
+```
+
 **Estimate, not a performance measurement:** the [tensor allocation](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/tensor-allocation/Qwen4-35B-A3B-GSQ-RCO-Q4_K_S.rco-allocation.txt) for blocks 0–39 has 91 IQ4_XS, 19 Q4_K, 8 Q3_K and 2 Q2_K expert tensors. With 2048 × 512 × 256 values per tensor and 136/144/110/84 bytes per 256-value block, the pool is **16,160 MiB** versus 11,548 MiB (+40%). This looks plausible on the new host, but none of these types matches the [six-type routed fast path](../kernels/routed-types.cuh). Test actual cache coverage, fallback speed and time to graded answers before claiming a quality benefit. Use explicit `MODEL` and `PLE` with manual budgets; `--decode` currently requires IQ3_XXS. The publisher's [model card](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/README.md) reports no clear advantage over Q3_K on its suite.
