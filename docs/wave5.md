@@ -147,3 +147,16 @@ RAM_TRIM_AT=200376 RAM_VICTIM_MIB=768 \
 ```
 
 Omit `RAM_VICTIM_MIB` for the control. Both use [the same trim](../bench/trim.patch) and incremental KV. The `.#scratch` output builds `trim.so` without shadow allocation, per-binding accounting or graph logs. Exclude `probe.so`, route capture, logit dumps and profiler hooks. The remaining lifetime messages still flag the run as instrumented in `long_decode`; `python3 -B bench/scratch_report.py --timing SESSION…` checks for those alone and requires that any loan last through teardown. Compare response hashes, logical fills, VRAM, OS reads and `(predicted_n - 1) / decode_seconds`. This isolates the FIFO at fixed placement. It is a capped decode comparison; it cannot establish complete-answer time or recall.
+
+### 200K capped timing
+
+[Fresh servers, A/B/B/A](../results/wave5-timing.jsonl), same 200,376-token request, 221,184 Q8_0 positions and 0 + 2,048 MiB base. OS cache retained. **63.99 → 69.29 committed tok/s (+8.29%)** pooling the two sets of 2,046 steps. The zero-read reverse pair alone gained 7.99%. Each B run reproduced the diagnostic's 53,449 FIFO hits and all transfer counts. All four returned the same 3,341 reasoning characters (`c1b7688b…`) and stopped at 1,024 draws before visible output.
+
+| Order | Loan MiB | Prefill s | Decode s | Committed tok/s | HTTP s | Client gaps p50 / p95 / p99 ms | Reads GB | Free MiB |
+|---|---:|---:|---:|---:|---:|---|---:|---:|
+| A1 | 0 | 354.40 | 16.032 | 63.81 | 370.50 | 15.35 / 22.03 / 31.56 | 3.911 | 2,258 |
+| B1 | 768 | 343.07 | 14.765 | 69.29 | 357.91 | 13.97 / 20.61 / 29.33 | 0 | 1,514 |
+| B2 | 768 | 344.21 | 14.763 | 69.29 | 359.05 | 13.98 / 20.54 / 29.23 | 0 | 1,528 |
+| A2 | 0 | 340.95 | 15.942 | 64.17 | 356.97 | 15.28 / 21.72 / 30.99 | 0 | 2,296 |
+
+Decode saved about 1.22 seconds per request. Prefill variation was larger: the fastest HTTP result was A2. The loan opens **after** prefill. Do not attribute prefill differences to the loan or extrapolate this capped rate to a complete answer.
