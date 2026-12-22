@@ -64,10 +64,27 @@ def read_pools(path, prompt_n, center):
     return rows
 
 
-def compare(left, right, center, references=()):
+def bulk_uploads(log, prompt_n):
+    batches = re.findall(r"^probe: batch (\d+) \S+ (.+)$", log, re.M)
+    expected = [(int(pos), len(ids.split())) for pos, ids in batches if int(pos) < prompt_n]
+    records = [tuple(map(int, line.split())) for line in re.findall(r"^probe: bulk (.+)$", log, re.M)]
+    if (not records or [(p, n) for p, n, _, _ in records] != [(p, n) for p, n in expected if n > 32]
+            or any(min(t[2:]) <= 0 for t in records)):
+        raise ValueError("missing or misaligned bulk uploads")
+    full = {p: nbytes for p, n, _, nbytes in records if n == 512}
+    windows = {}
+    for target in (4096, 49152, 98304, 147456, 196000):
+        start = next((p for p in full if target <= p < target+512), None)
+        if start is not None and start+512 in full:
+            windows[start] = full[start]+full[start+512]
+    return dict(batches=len(records), tokens=sum(t[1] for t in records), calls=sum(t[2] for t in records),
+                bytes=sum(t[3] for t in records), windows_1024_bytes=windows)
+
+
+def compare(left, right, center, references=(), substitute=False):
     if center < 2:
         raise ValueError("window must contain only decode rows")
-    result = long_logits.compare(left, right)
+    result = long_logits.compare(left, right, substitute=center if substitute else None)
     a, b = [long_logits.audit_session(p) for p in (left, right)]
     for key in ("static", "projected_mib", "predicted_n"):
         if a[key] != b[key]:
@@ -79,11 +96,14 @@ def compare(left, right, center, references=()):
     logits = []
     for arm, path, capture in zip(result["arms"], (left, right), captures):
         arm["pools_sha256"] = hashlib.sha256((path / "pools.bin").read_bytes()).hexdigest()
-        picks = re.findall(r"^probe: pool_pick (.+)$", (path / "server.log").read_text(), re.M)
+        log = (path / "server.log").read_text()
+        if "probe: bulk " in log:
+            arm["bulk"] = bulk_uploads(log, result["prompt_n"])
+        picks = re.findall(r"^probe: pool_pick (.+)$", log, re.M)
         if picks:
             pick, = picks
             row, layer, before, after = map(int, pick.split())
-            if (row, layer) != (center, 39):
+            if row != center or (row, layer) not in capture:
                 raise ValueError("unexpected pool intervention")
             cut = capture[row, layer][2]
             if (cut["tied"], cut["kept"]) != (2, 1) or before not in cut["tied_ids"] or cut["selected_ties"] != [after]:
@@ -124,5 +144,6 @@ if __name__ == "__main__":
     parser.add_argument("right", type=Path)
     parser.add_argument("--row", type=int, default=3848)
     parser.add_argument("--history", type=Path, nargs="+", default=(), help="check prior logs without logits.bin")
+    parser.add_argument("--substitute", action="store_true", help="hash the entire left capture with only --row from right")
     args = parser.parse_args()
-    print(json.dumps(compare(args.left, args.right, args.row, args.history), separators=(",", ":")))
+    print(json.dumps(compare(args.left, args.right, args.row, args.history, args.substitute), separators=(",", ":")))

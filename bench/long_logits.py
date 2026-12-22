@@ -61,7 +61,7 @@ def route_counts(layout, end):
     return [dict(width=w, routes=r, batches=n) for (w, r), n in groups.items()]
 
 
-def compare(a, b, placement=False):
+def compare(a, b, placement=False, *, substitute=None):
     left, right = audit_session(a), audit_session(b)
     matching = ("backend_sha256", "projected_mib") if placement else ("cache_mib", "static")
     for key in ("request_sha256", "prompt_n", "build", "revision", "template_sha256", "settings",
@@ -86,21 +86,41 @@ def compare(a, b, placement=False):
 
     first = None
     different = 0
+    intervals = []
+    if substitute is not None and not 0 <= substitute < count:
+        raise ValueError("substitution outside matched history")
     hashes = [hashlib.sha256(), hashlib.sha256()]
     with (a / "logits.bin").open("rb") as fa, (b / "logits.bin").open("rb") as fb:
         for i in range(count):
             x, y = fa.read(vocab * 4), fb.read(vocab * 4)
+            if i == substitute:
+                substituted = hashes[0].copy()
+                substituted.update(y)
+            elif substitute is not None and i > substitute:
+                substituted.update(x)
             hashes[0].update(x)
             hashes[1].update(y)
             if x == y:
                 continue
             different += 1
+            if not intervals or intervals[-1][1] != i:
+                intervals.append([i, i+1])
+            else:
+                intervals[-1][1] = i+1
             if first is None:
                 u, v = array("f", x), array("f", y)
                 if not all(map(math.isfinite, u)) or not all(map(math.isfinite, v)):
                     raise ValueError(f"nonfinite logits at row {i}")
                 first = dict(row=i, unequal_values=sum(l != r for l, r in zip(u, v)),
                              max_abs=max(abs(l-r) for l, r in zip(u, v)))
+        extra = {}
+        if substitute is not None:
+            original = hashes[0].copy()
+            while tail := fa.read(1 << 20):
+                original.update(tail)
+                substituted.update(tail)
+            extra["offline_substitution"] = dict(row=substitute, left_sha256=original.hexdigest(),
+                                                 left_with_right_row_sha256=substituted.hexdigest())
     arms = [dict(session=r["session"], backend_sha256=r["backend_sha256"],
                  predicted_n=r["predicted_n"], compared_logits_sha256=h.hexdigest())
             for r, h in zip((left, right), hashes)]
@@ -114,7 +134,7 @@ def compare(a, b, placement=False):
             raise ValueError("different placement thresholds")
     return dict(request_sha256=left["request_sha256"], prompt_sha256=left["prompt_sha256"],
                 prompt_n=len(prompt), vocab=vocab, common_sampled_ids=common, compared_rows=count,
-                different_rows=different, first_difference=first, arms=arms)
+                different_rows=different, different_ranges_half_open=intervals, first_difference=first, arms=arms, **extra)
 
 
 if __name__ == "__main__":

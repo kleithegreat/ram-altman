@@ -9,15 +9,48 @@
 #include <map>
 #include <numeric>
 #include <random>
+#include <string>
 #include <vector>
 
+static std::vector<float> capture(const char * path, int row, int layer) {
+    auto * file = std::fopen(path, "rb");
+    GGML_ASSERT(file);
+    std::vector<float> input;
+    for (int r = row-1; r <= row+1; ++r) {
+        for (int il = 3; il < 40; il += 4) {
+            int32_t header[4];
+            GGML_ASSERT(std::fread(header, sizeof(header), 1, file) == 1);
+            const int n = header[3];
+            GGML_ASSERT(header[0] == r && header[1] == 200375+r && header[2] == il);
+            GGML_ASSERT(n == ((200376+r)/256+1)*64);
+            if (r == row && il == layer) {
+                input.resize(n);
+                GGML_ASSERT(std::fread(input.data(), sizeof(float), input.size(), file) == input.size());
+            } else {
+                GGML_ASSERT(!std::fseek(file, n*sizeof(float), SEEK_CUR));
+            }
+            int32_t stored[512];
+            GGML_ASSERT(std::fread(stored, sizeof(stored), 1, file) == 1);
+        }
+    }
+    GGML_ASSERT(!input.empty() && std::fgetc(file) == EOF && !std::ferror(file));
+    std::fclose(file);
+    return input;
+}
+
 int main(int argc, char ** argv) {
-    GGML_ASSERT(argc == 2 || argc == 3);
+    GGML_ASSERT(argc == 2 || argc == 3 || argc == 5);
+    const bool replay = argc >= 3;
+    const int row = argc == 5 ? std::stoi(argv[3]) : 3848;
+    const int layer = argc == 5 ? std::stoi(argv[4]) : 39;
+    GGML_ASSERT(row >= 2 && row < 1048576);
+    auto input = replay ? capture(argv[2], row, layer) : std::vector<float>(51072);
+    const int n = input.size();
     auto reg = ggml_backend_load(argv[1]);
     GGML_ASSERT(reg && ggml_backend_reg_dev_count(reg) == 1);
     auto backend = ggml_backend_dev_init(ggml_backend_reg_dev_get(reg, 0), nullptr);
     GGML_ASSERT(backend);
-    constexpr int n = 51072, k = 512, reps = 256;
+    constexpr int k = 512, reps = 256;
     auto * ctx = ggml_init({ggml_graph_overhead() + 32768, nullptr, true});
     auto * scores = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
     auto * top = ggml_top_k(ctx, scores, k);
@@ -29,30 +62,10 @@ int main(int argc, char ** argv) {
     std::vector<int> order(n);
     std::iota(order.begin(), order.end(), 0);
     std::shuffle(order.begin(), order.end(), rng);
-    std::vector<float> input(n);
-    const bool replay = argc == 3;
     for (int ties : {1, 2, 32}) {
         if (replay && ties != 2) continue;
         float cutoff = 1.0f;
         if (replay) {
-            auto * file = std::fopen(argv[2], "rb");
-            GGML_ASSERT(file);
-            for (int r = 3847; r <= 3849; ++r) {
-                for (int layer = 3; layer < 40; layer += 4) {
-                    int32_t header[4];
-                    GGML_ASSERT(std::fread(header, sizeof(header), 1, file) == 1);
-                    GGML_ASSERT(header[0] == r && header[1] == 200375+r && header[2] == layer && header[3] == n);
-                    if (r == 3848 && layer == 39) {
-                        GGML_ASSERT(std::fread(input.data(), sizeof(float), n, file) == n);
-                    } else {
-                        GGML_ASSERT(!std::fseek(file, n*sizeof(float), SEEK_CUR));
-                    }
-                    int32_t stored[k];
-                    GGML_ASSERT(std::fread(stored, sizeof(stored), 1, file) == 1);
-                }
-            }
-            GGML_ASSERT(std::fgetc(file) == EOF && !std::ferror(file));
-            std::fclose(file);
             auto sorted = input;
             std::nth_element(sorted.begin(), sorted.begin()+k-1, sorted.end(), std::greater<float>());
             cutoff = sorted[k-1];
@@ -77,7 +90,7 @@ int main(int argc, char ** argv) {
             ++selected[*last];
         }
         if (replay) {
-            std::printf("{\"row\":3848,\"layer\":39,\"reps\":%d,\"counts\":{", reps);
+            std::printf("{\"row\":%d,\"layer\":%d,\"reps\":%d,\"counts\":{", row, layer, reps);
             for (auto [id, count] : selected) std::printf("%s\"%d\":%d", id == selected.begin()->first ? "" : ",", id, count);
             std::puts("}}");
             break;

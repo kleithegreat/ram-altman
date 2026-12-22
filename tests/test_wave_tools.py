@@ -290,7 +290,12 @@ class LongDecodeTests(unittest.TestCase):
                         f.write(f"probe: logits 3\nprobe: sample {sample} 0\n")
                         previous = sample
                 (path / "logits.bin").write_bytes(struct.pack("12f", 0,0,0, 0,token,0, 0,0,token, 0,0,100*token))
-            result = long_logits.compare(a, b)
+            result = long_logits.compare(a, b, substitute=1)
+            self.assertEqual(result["different_ranges_half_open"], [[1, 3]])
+            expected = struct.pack("12f", 0,0,0, 0,2,0, 0,0,1, 0,0,100)
+            self.assertEqual(result["offline_substitution"]["left_with_right_row_sha256"], long_decode.digest(expected))
+            with self.assertRaisesRegex(ValueError, "outside matched history"):
+                long_logits.compare(a, b, substitute=3)
             self.assertEqual(result["common_sampled_ids"], 2)
             self.assertEqual(result["compared_rows"], 3)
             self.assertEqual(result["different_rows"], 2)

@@ -34,8 +34,18 @@ template<class F> F next(const char * name) {
 
 const bool capture = std::getenv("RAM_PROBE_LOGITS");
 const bool sample_clock = std::getenv("RAM_PROBE_SAMPLE_CLOCK");
+const bool bulk = std::getenv("RAM_PROBE_BULK");
 const char * pool_path = std::getenv("RAM_PROBE_POOLS");
 const char * tie_pick = std::getenv("RAM_POOL_PICK");
+const int tie_layer = [] {
+    const char * s = std::getenv("RAM_POOL_LAYER");
+    if (!s) return 39;
+    int layer;
+    char extra;
+    if (!tie_pick || std::sscanf(s, "%d%c", &layer, &extra) != 1 ||
+        layer < 3 || layer > 39 || layer % 4 != 3) std::abort();
+    return layer;
+}();
 const int pool_row = [] {
     if (tie_pick && !pool_path) std::abort();
     if (!pool_path) return 0;
@@ -47,7 +57,7 @@ const int pool_row = [] {
 int draws = 0;
 thread_local int pool_pos = -1;
 
-// Diagnostic counterfactual only: choose one of two exact ties for the final place at layer 39.
+// Diagnostic counterfactual only: choose one of two exact ties for the final place.
 void pick_tie(ggml_tensor * top, const std::vector<float> & scores, int32_t (&ids)[512]) {
     int pick;
     char extra;
@@ -64,7 +74,7 @@ void pick_tie(ggml_tensor * top, const std::vector<float> & scores, int32_t (&id
         }
     }
     if (slot < 0) std::abort();
-    std::fprintf(stderr, "probe: pool_pick %d 39 %d %d\n", draws, ids[slot], pick);
+    std::fprintf(stderr, "probe: pool_pick %d %d %d %d\n", draws, tie_layer, ids[slot], pick);
     ggml_backend_tensor_set(top, &pick, slot*sizeof(int32_t), sizeof(int32_t));
     ggml_backend_tensor_get(top, ids, 0, sizeof(ids));
     if (ids[slot] != pick) std::abort();
@@ -96,7 +106,7 @@ ggml_status inspect_pools(ggml_backend_t backend, ggml_cgraph * graph, decltype(
         ggml_backend_tensor_get_async(backend, score, scores.data(), 0, ggml_nbytes(score));
         ggml_backend_tensor_get_async(backend, top, ids, 0, sizeof(ids));
         ggml_backend_synchronize(backend);
-        if (tie_pick && draws == pool_row && layer == 39) pick_tie(top, scores, ids);
+        if (tie_pick && draws == pool_row && layer == tie_layer) pick_tie(top, scores, ids);
         static FILE * file = std::fopen(pool_path, "wbx");
         const int32_t header[] = {draws, pool_pos, layer, int32_t(scores.size())};
         if (!file || std::fwrite(header, sizeof(header), 1, file) != 1 ||
@@ -109,6 +119,7 @@ ggml_status inspect_pools(ggml_backend_t backend, ggml_cgraph * graph, decltype(
 struct counters {
     long read_ns, sync_ns, upload_ns, map_ns, other_sync_ns;
     size_t reads, bytes;
+    size_t bulk_calls, bulk_bytes;
     bool syncing;
 };
 thread_local counters stats{};
@@ -143,6 +154,9 @@ int32_t llama_process(llama_context * ctx, llama_process_type type, llama_batch_
         for (const auto & token : batch->tokens) line += " " + std::to_string(token.id);
         std::fprintf(stderr, "%s\n", line.c_str());
     }
+    if (bulk && batch->tokens.size() > 32)
+        std::fprintf(stderr, "probe: bulk %d %zu %zu %zu\n", batch->tokens.front().pos[0], batch->tokens.size(),
+                     stats.bulk_calls, stats.bulk_bytes);
     return rc;
 }
 
@@ -194,6 +208,11 @@ void ggml_backend_synchronize(ggml_backend_t b) {
 
 void ggml_backend_tensor_set_async(ggml_backend_t b, ggml_tensor * t, const void * data, size_t off, size_t n) {
     static auto fn = next<decltype(&ggml_backend_tensor_set_async)>("ggml_backend_tensor_set_async");
+    if (active && bulk && std::strstr(t->name, ".ffn_") && std::strstr(t->name, "_exps.weight") &&
+        ggml_backend_dev_type(ggml_backend_get_device(b)) == GGML_BACKEND_DEVICE_TYPE_GPU) {
+        ++stats.bulk_calls;
+        stats.bulk_bytes += n;
+    }
     if (!active || !std::strstr(t->name, "moe_cache.")) return fn(b, t, data, off, n);
     auto start = clock_type::now();
     fn(b, t, data, off, n);
