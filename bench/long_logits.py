@@ -61,9 +61,15 @@ def route_counts(layout, end):
     return [dict(width=w, routes=r, batches=n) for (w, r), n in groups.items()]
 
 
-def compare(a, b, placement=False, *, substitute=None, allow_cap=False):
+def compare(a, b, placement=False, *, substitute=None, allow_cap=False, width=False):
     left, right = audit_session(a), audit_session(b)
     matching = ("backend_sha256", "projected_mib") if placement else ("cache_mib", "static")
+    if width:
+        if placement or any(r["batch"] != r["ubatch"] for r in (left, right)) or left["batch"] == right["batch"]:
+            raise ValueError("width comparison requires different equal batch/ubatch pairs at fixed placement")
+        matching += ("backend_sha256",)
+    else:
+        matching += ("batch", "ubatch")
     if allow_cap:
         requests = [json.loads((path / "request.json").read_bytes())["request"] for path in (a, b)]
         for req in requests:
@@ -73,7 +79,7 @@ def compare(a, b, placement=False, *, substitute=None, allow_cap=False):
     elif left["request_sha256"] != right["request_sha256"]:
         raise ValueError("different request_sha256")
     for key in ("prompt_sha256", "prompt_n", "build", "revision", "template_sha256", "settings",
-                "ctx", "k", "v", "batch", "ubatch", *matching):
+                "ctx", "k", "v", *matching):
         if left[key] != right[key]:
             raise ValueError(f"different {key}")
     if any(r["cache_n"] or r["truncated"] for r in (left, right)):
@@ -87,7 +93,7 @@ def compare(a, b, placement=False, *, substitute=None, allow_cap=False):
     end = len(prompt) + count - 1
 
     def schedule(batches):
-        return [(p, None if placement else r) for p, r in batches if p < end]
+        return [(p, None if placement else r) for p, r in batches if p < end and (not width or p >= len(prompt))]
 
     if schedule(layout) != schedule(other_layout):
         raise ValueError("different batch boundaries or routes before divergence")
@@ -135,12 +141,14 @@ def compare(a, b, placement=False, *, substitute=None, allow_cap=False):
     if allow_cap:
         for arm, row in zip(arms, (left, right)):
             arm.update(max_tokens=row["max_tokens"], request_sha256=row["request_sha256"])
-    if placement:
+    if placement or width:
         for arm, row, batches, path in zip(arms, (left, right), (layout, other_layout), (a, b)):
             log = (path / "server.log").read_text()
             limits, = re.findall(r"^ram: cache_max_batch=(\d+) offload_min_batch=(\d+)$", log, re.M)
             arm.update(static=row["static"], cache_mib=row["cache_mib"], projected_mib=row["projected_mib"],
                        cache_max_batch=int(limits[0]), offload_min_batch=int(limits[1]), routes=route_counts(batches, end))
+            if width:
+                arm.update(batch=row["batch"], ubatch=row["ubatch"])
         if any(arms[0][k] != arms[1][k] for k in ("cache_max_batch", "offload_min_batch")):
             raise ValueError("different placement thresholds")
     return dict(request_sha256=None if allow_cap else left["request_sha256"], prompt_sha256=left["prompt_sha256"],
@@ -154,6 +162,9 @@ if __name__ == "__main__":
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--placement", action="store_true",
                         help="compare different routes at equal projected MiB with the same plugin")
+    parser.add_argument("--width", action="store_true",
+                        help="compare different prefill boundaries at fixed placement, plugin and decode routes")
     parser.add_argument("--allow-cap", action="store_true", help="allow only max_tokens to differ in the requests")
     args = parser.parse_args()
-    print(json.dumps(compare(args.baseline, args.candidate, args.placement, allow_cap=args.allow_cap), separators=(",", ":")))
+    print(json.dumps(compare(args.baseline, args.candidate, args.placement, allow_cap=args.allow_cap, width=args.width),
+                     separators=(",", ":")))

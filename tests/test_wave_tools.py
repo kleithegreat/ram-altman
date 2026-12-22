@@ -9,7 +9,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from bench import long_decode, long_logits, phase_report, pool_report, residency, scratch_report, wave_summary
+from bench import long_decode, long_logits, phase_report, pool_report, prefill_report, residency, scratch_report, wave_summary
 
 
 def _sample_files() -> list[tuple[str, str]]:
@@ -143,6 +143,34 @@ probe: sample 97 0 0 0 0 71"""
                 phase_report.check_windows([window], [1024], width, end)
         with self.assertRaisesRegex(ValueError, "misaligned"):
             phase_report.check_windows([window, dict(window, first_pos=1805)], [1024, 1800], 768, 4000)
+
+    def test_bulk_spans_exclude_warmup_and_decode_and_reconcile_staging(self):
+        layout = [(0, "L0"), (2, "G0"), (66, "G0"), (102, "L0"), (106, "L0")]
+        log = """probe: batch 0 G0 1
+probe: spans 0 1 0 0 0 0 0 0 0 0 0 55
+probe: batch 0 L0 2 3
+probe: spans 0 2 0 0 0 0 0 0 0 0 0 10
+probe: bulk 2 64 2 2560
+probe: spans 2 64 2 2560 2 512 1 133 1 1024 1 0
+probe: bulk 66 36 1 3584
+probe: spans 66 36 1 3584 3 512 0 99 0 0 0 0
+probe: pinned 2 102 3 4 6144
+probe: spans 102 4 0 0 0 0 0 0 0 0 0 20
+probe: spans 106 1 0 0 0 0 0 0 0 0 0 500"""
+        stats = prefill_report.transfers(log, layout, 106, 64, True)
+        self.assertEqual(stats["bulk"]["bytes_per_prompt_token"], 6144/106)
+        self.assertEqual(stats["bulk"]["calls_per_bulk_token"], 3/100)
+        self.assertEqual(stats["prefill"]["lookup_bytes"], 30)
+        self.assertEqual(stats["prefill"]["padding"], 1024)
+        self.assertEqual(stats["by_width"][64]["d2d_slices"], 1)
+        direct = log.replace("probe: pinned 2 102 3 4 6144\n", "").replace(" 133 ", " 233 ")
+        self.assertEqual(prefill_report.transfers(direct, layout, 106, 64)["schedule_and_counts_sha256"],
+                         stats["schedule_and_counts_sha256"])
+        for bad in [direct, log.replace("6144", "6143"), log.replace(" 512 1", " 513 1"),
+                    log.replace("spans 66", "spans 65"), log.replace("bulk 2 64", "bulk 2 63"),
+                    log.replace("spans 106", "missing 106"), log.replace("1024 1 0", "1024 2 0")]:
+            with self.assertRaises(ValueError):
+                prefill_report.transfers(bad, layout, 106, 64, True)
 
     def test_cutoff_membership_is_not_order(self):
         scores = [4., 1., 1., 2., -float("inf")]
@@ -435,6 +463,17 @@ probe: sample 97 0 0 0 0 71"""
             self.assertEqual(placed["compared_rows"], 3)
             self.assertEqual(placed["arms"][1]["routes"], [
                 dict(width=2, routes="G"*40, batches=1), dict(width=1, routes="G"*40, batches=2)])
+            other_log = log.read_text().replace("512", "768")
+            log.write_text(other_log)
+            with self.assertRaisesRegex(ValueError, "routes"):
+                long_logits.compare(a, b, width=True)
+            common = "".join(f"L{i}" for i in range(40))
+            other_log = other_log.replace(f"{route} 1 2", f"{route} 1\nprobe: batch 1 {route} 2")
+            log.write_text(other_log.replace(f" {route} ", f" {common} "))
+            self.assertEqual(long_logits.compare(a, b, width=True)["compared_rows"], 3)
+            with self.assertRaisesRegex(ValueError, "different batch"):
+                long_logits.compare(a, b)
+            log.write_text(log.read_text().replace("768", "512"))
             (b / "logits.bin").write_bytes(b"")
             with self.assertRaisesRegex(ValueError, "byte count"):
                 long_logits.compare(a, b)
