@@ -295,6 +295,17 @@ class LongDecodeTests(unittest.TestCase):
             self.assertEqual(result["compared_rows"], 3)
             self.assertEqual(result["different_rows"], 2)
             self.assertEqual(result["first_difference"], dict(row=1, unequal_values=1, max_abs=1))
+            (b / "backend.sha256").write_text("a"*64)
+            for path, kind in [(a, "L"), (b, "G")]:
+                route = "".join(f"{kind}{i}" for i in range(40))
+                log = path / "server.log"
+                log.write_text(log.read_text().replace(" G0 ", f" {route} ").replace(" L0 ", f" {route} "))
+            with self.assertRaisesRegex(ValueError, "routes"):
+                long_logits.compare(a, b)
+            placed = long_logits.compare(a, b, placement=True)
+            self.assertEqual(placed["compared_rows"], 3)
+            self.assertEqual(placed["arms"][1]["routes"], [
+                dict(width=2, routes="G"*40, batches=1), dict(width=1, routes="G"*40, batches=2)])
             (b / "logits.bin").write_bytes(b"")
             with self.assertRaisesRegex(ValueError, "byte count"):
                 long_logits.compare(a, b)

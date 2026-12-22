@@ -58,7 +58,7 @@ def read_pools(path, prompt_n, center):
     return rows
 
 
-def compare(left, right, center):
+def compare(left, right, center, references=()):
     if center < 2:
         raise ValueError("window must contain only decode rows")
     result = long_logits.compare(left, right)
@@ -70,8 +70,24 @@ def compare(left, right, center):
         raise ValueError("need a full plain-decode window before history divergence")
     captures = [read_pools(p / "pools.bin", result["prompt_n"], center) for p in (left, right)]
     window = []
+    logits = []
     for arm, path in zip(result["arms"], (left, right)):
         arm["pools_sha256"] = hashlib.sha256((path / "pools.bin").read_bytes()).hexdigest()
+        width = 4*result["vocab"]
+        with (path / "logits.bin").open("rb") as f:
+            f.seek((center-1)*width)
+            logits.append([f.read(width) for _ in range(3)])
+    result["window_logits_equal"] = [x == y for x, y in zip(*logits)]
+    if references:
+        original = long_logits.history(left, a)
+        if result["common_sampled_ids"] != a["predicted_n"]:
+            raise ValueError("arms do not share the entire generation")
+        for path in references:
+            row = long_logits.audit_session(path)
+            if row["request_sha256"] != a["request_sha256"] or long_logits.history(path, row) != original:
+                raise ValueError(f"{path}: different request, history or routes")
+        result["matched_histories"] = len(references)
+        result["tokens_sha256"] = hashlib.sha256(json.dumps(original[3]).encode()).hexdigest()
     for key, (sha, ids, cut) in captures[0].items():
         other_sha, other_ids, other_cut = captures[1][key]
         change = len(set(ids) - set(other_ids))
@@ -89,5 +105,6 @@ if __name__ == "__main__":
     parser.add_argument("left", type=Path)
     parser.add_argument("right", type=Path)
     parser.add_argument("--row", type=int, default=3848)
+    parser.add_argument("--history", type=Path, nargs="+", default=(), help="check prior logs without logits.bin")
     args = parser.parse_args()
-    print(json.dumps(compare(args.left, args.right, args.row), separators=(",", ":")))
+    print(json.dumps(compare(args.left, args.right, args.row, args.history), separators=(",", ":")))

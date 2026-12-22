@@ -2,6 +2,7 @@
 """Compare long_decode probe rows only while both servers have the same token history."""
 import argparse
 from array import array
+from collections import Counter
 import hashlib
 import json
 import math
@@ -14,7 +15,7 @@ else:
     from long_decode import audit_session
 
 
-def probe(path, row):
+def history(path, row):
     log = (path / "server.log").read_text()
     samples = [int(x) for x in re.findall(r"^probe: sample (\d+) ", log, re.M)]
     widths = re.findall(r"^probe: logits (\d+)$", log, re.M)
@@ -22,8 +23,8 @@ def probe(path, row):
     if len(samples) != n or len(widths) != n or len(set(widths)) != 1:
         raise ValueError(f"{path}: incomplete probe")
     vocab = int(widths[0])
-    if not vocab or (path / "logits.bin").stat().st_size != n * vocab * 4:
-        raise ValueError(f"{path}: wrong logit byte count")
+    if not vocab or any(token >= vocab for token in samples):
+        raise ValueError(f"{path}: invalid sampled ID or vocabulary")
 
     # Discard startup warm-ups preceding the last batch at position zero.
     batches = re.findall(r"^probe: batch (\d+) (\S+) (.+)$", log, re.M)
@@ -40,10 +41,31 @@ def probe(path, row):
     return vocab, tokens[:prompt_n], layout, samples
 
 
-def compare(a, b):
+def probe(path, row):
+    record = history(path, row)
+    if (path / "logits.bin").stat().st_size != row["predicted_n"] * record[0] * 4:
+        raise ValueError(f"{path}: wrong logit byte count")
+    return record
+
+
+def route_counts(layout, end):
+    groups = Counter()
+    for i, (pos, route) in enumerate(layout):
+        if pos >= end:
+            break
+        kinds = re.findall("[LCG]", route)
+        if len(kinds) != 40 or route != "".join(f"{k}{j}" for j, k in enumerate(kinds)):
+            raise ValueError(f"incomplete layer routes at {pos}")
+        stop = layout[i+1][0] if i+1 < len(layout) else end
+        groups[stop-pos, "".join(kinds)] += 1
+    return [dict(width=w, routes=r, batches=n) for (w, r), n in groups.items()]
+
+
+def compare(a, b, placement=False):
     left, right = audit_session(a), audit_session(b)
+    matching = ("backend_sha256", "projected_mib") if placement else ("cache_mib", "static")
     for key in ("request_sha256", "prompt_n", "build", "revision", "template_sha256", "settings",
-                "ctx", "k", "v", "cache_mib", "batch", "ubatch"):
+                "ctx", "k", "v", "batch", "ubatch", *matching):
         if left[key] != right[key]:
             raise ValueError(f"different {key}")
     if any(r["cache_n"] or r["truncated"] for r in (left, right)):
@@ -55,7 +77,11 @@ def compare(a, b):
     common = next((i for i, pair in enumerate(zip(ids, other_ids)) if pair[0] != pair[1]), min(len(ids), len(other_ids)))
     count = min(common + 1, len(ids), len(other_ids))
     end = len(prompt) + count - 1
-    if [(p, r) for p, r in layout if p < end] != [(p, r) for p, r in other_layout if p < end]:
+
+    def schedule(batches):
+        return [(p, None if placement else r) for p, r in batches if p < end]
+
+    if schedule(layout) != schedule(other_layout):
         raise ValueError("different batch boundaries or routes before divergence")
 
     first = None
@@ -75,17 +101,23 @@ def compare(a, b):
                     raise ValueError(f"nonfinite logits at row {i}")
                 first = dict(row=i, unequal_values=sum(l != r for l, r in zip(u, v)),
                              max_abs=max(abs(l-r) for l, r in zip(u, v)))
+    arms = [dict(session=r["session"], backend_sha256=r["backend_sha256"],
+                 predicted_n=r["predicted_n"], compared_logits_sha256=h.hexdigest())
+            for r, h in zip((left, right), hashes)]
+    if placement:
+        for arm, row, batches in zip(arms, (left, right), (layout, other_layout)):
+            arm.update(static=row["static"], cache_mib=row["cache_mib"], projected_mib=row["projected_mib"],
+                       routes=route_counts(batches, end))
     return dict(request_sha256=left["request_sha256"], prompt_sha256=left["prompt_sha256"],
                 prompt_n=len(prompt), vocab=vocab, common_sampled_ids=common, compared_rows=count,
-                different_rows=different, first_difference=first,
-                arms=[dict(session=r["session"], backend_sha256=r["backend_sha256"],
-                           predicted_n=r["predicted_n"], compared_logits_sha256=h.hexdigest())
-                      for r, h in zip((left, right), hashes)])
+                different_rows=different, first_difference=first, arms=arms)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("--placement", action="store_true",
+                        help="compare different routes at equal projected MiB with the same plugin")
     args = parser.parse_args()
-    print(json.dumps(compare(args.baseline, args.candidate), separators=(",", ":")))
+    print(json.dumps(compare(args.baseline, args.candidate, args.placement), separators=(",", ":")))
