@@ -138,7 +138,7 @@ def replay(path, binary, row, log, loans):
     steps = row["predicted_n"]-1
     samples = [int(s.split()[7]) for s in log.splitlines() if s.startswith("probe: sample ")]
     lookups, = re.findall(r"^ram: demand=1 layers=(\d+) uploads=", log, re.M)
-    fixed = sum(samples[1:])
+    fixed = sum(samples[1:]) + row.get("victim", {}).get("restored", 0)
     scratch = row["scratch"]
     freed = scratch["prefill"]["max_reserved"] - scratch["decode"]["max_reserved"]
     if any(loan <= 0 or loan*2**20 > freed for loan in loans):
@@ -163,6 +163,55 @@ def replay(path, binary, row, log, loans):
                 live_decode_bytes=fixed, live_uploads_bytes=row["uploads_bytes"], simulation=runs)
 
 
+def victim_summary(log, row):
+    opened, = re.findall(r"^probe: victim open (\d+) (\d+) (\d+)$", log, re.M)
+    credit, capacity, available = map(int, opened)
+    trim = row["scratch"]["trim"]
+    if credit != trim["before"] - trim["after"] or not 0 < capacity <= credit or available-capacity < row["reserve_mib"]*2**20:
+        raise ValueError("invalid victim budget")
+    release, = re.finditer(r"^probe: victim free (\w+) (\d+) (\d+) (\d+) (\d+) (\d+)$", log, re.M)
+    reason = release[1]
+    size, written, served, hits, received = map(int, release.groups()[1:])
+    if size != capacity or reason not in ("kv", "scratch", "teardown"):
+        raise ValueError("invalid victim release")
+    batches = re.findall(r"^probe: sample .+$", log, re.M)
+    active = len(re.findall(r"^probe: sample ", log[:release.start()], re.M))-1
+    steps = row["predicted_n"]-1
+    if not 0 < active <= steps or len(batches) != steps+1:
+        raise ValueError("incomplete victim window")
+    growth = [e for e in row["kv"]["growth"] if e["pos"] > row["prompt_n"]]
+    if reason == "kv":
+        if not growth or growth[0]["pos"] != row["prompt_n"]+active or log.index(
+                f"probe: kv grow {growth[0]['pos']} ") < release.end():
+            raise ValueError("loan retained across KV growth")
+    elif reason == "teardown" and (growth or active != steps):
+        raise ValueError("unexpected victim lifetime")
+    transfers = [int(s.split()[7]) for s in batches[1:]]
+    if received != sum(transfers[:active]):
+        raise ValueError("victim misses disagree with forwarded H2D bytes")
+    return dict(capacity=capacity, free_before=available, reason=reason, steps=active, saved=written,
+                restored=served, hits=hits, active_h2d=received, decode_h2d=sum(transfers),
+                decode_logical=sum(transfers)+served)
+
+
+def victim_pair(control, path, row):
+    comparison = long_logits.compare(control, path)
+    base = long_logits.audit_session(control)
+    if base["backend_sha256"] != row["backend_sha256"] or base["projected_mib"] != row["projected_mib"]:
+        raise ValueError("different backend or projected VRAM")
+    stats = row["victim"]
+    steps = stats["steps"]
+    if comparison["different_rows"] or comparison["common_sampled_ids"] != row["predicted_n"] or base["predicted_n"] != row["predicted_n"]:
+        raise ValueError("need a full matched control for a paired victim comparison")
+    log = (control / "server.log").read_text()
+    transfers = [int(s.split()[7]) for s in log.splitlines() if s.startswith("probe: sample ")][1:]
+    if ("probe: victim " in log or row["uploads_bytes"] != base["uploads_bytes"] or
+            sum(transfers) != stats["decode_logical"] or sum(transfers[:steps]) != stats["active_h2d"]+stats["restored"]):
+        raise ValueError("control traffic differs from logical victim fills")
+    stats.update(control=base["session"], control_active_h2d=sum(transfers[:steps]),
+                 control_after_h2d=sum(transfers[steps:]), matched_logits=comparison["compared_rows"])
+
+
 def report(path, binary=None, loans=()):
     row = long_logits.audit_session(path)
     if row["settings"]["speculative"] != "none" or row["truncated"] or row["cache_n"]:
@@ -181,6 +230,8 @@ def report(path, binary=None, loans=()):
     if "probe: kv " in log:
         result["kv"] = kv_growth(log, row["ctx"], row["prompt_n"], row["predicted_n"])
         result["free_mib"] = row["free_mib"]
+    if "probe: victim " in log:
+        result["victim"] = victim_summary(log, result)
     if binary:
         return replay(path, binary, result, log, loans)
     return result
@@ -191,8 +242,14 @@ if __name__ == "__main__":
     parser.add_argument("sessions", nargs="+", type=Path)
     parser.add_argument("--replay", type=Path, help="cache-replay executable; emit audited trace simulations")
     parser.add_argument("--loan", type=int, action="append", default=[], help="simulate a decode-only loan in MiB")
+    parser.add_argument("--victim-control", type=Path, help="require matching logits and cache traffic vs this session")
     args = parser.parse_args()
     if args.loan and not args.replay:
         parser.error("--loan requires --replay")
+    if args.victim_control and args.replay:
+        parser.error("run replay and paired comparison separately")
     for session in args.sessions:
-        print(json.dumps(report(session, args.replay, args.loan), separators=(",", ":")))
+        result = report(session, args.replay, args.loan)
+        if args.victim_control:
+            victim_pair(args.victim_control, session, result)
+        print(json.dumps(result, separators=(",", ":")))

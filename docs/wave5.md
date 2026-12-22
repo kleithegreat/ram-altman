@@ -105,3 +105,15 @@ At position 200,376 the synchronized trim **released 874.99 MiB** (938.99 → 64
 | 768 | 766.86 | 54.830 | 30.49% | 60.601 |
 
 Every added slot held an expert on reclamation. Keep the 128-token decay: 64 won by just 0.031 GB at +256, lost the other three comparisons, and shorter decay lost throughout. LRU added 12.78% at the original budget. At 16K with the larger 3,900 MiB base, +128 cut just 3.13% in 127 steps. These are reductions in decode fills, **not** committed throughput gains or a way to reduce the 3.21 TB of bulk prefill copies.
+
+## Live eviction experiment
+
+`RAM_VICTIM_MIB` tests a separate [FIFO of evicted weight slices](../bench/victim.hpp) instead of expanding live bank shapes. This deliberately leaves slot IDs, frequency classes and the CUDA graph unchanged. Use only with the above fresh-server diagnostic and direct mmap uploads. Keep `growth.so` **before** `probe.so` so only forwarded H2D writes reach the transfer counter.
+
+After a successful scratch shrink, the first bank upload may allocate at most the released bytes, keeping at least 768 MiB free at that check. No credit is taken from future KV pages. Before overwriting a tracked slot, save its old contents on the same device stream. Use the immutable host source address as key. Restore hits from the FIFO on that stream; forward contiguous misses to the original uploader. The upstream staging counter measures logical fills, including restores. The inner probe counts the remaining H2D bytes. Saves and restores are additional D2D copies.
+
+Synchronize the device, invalidate all FIFO and owner records and free the allocation **before** another KV mapping or scratch growth, or at teardown. No re-lending. The report checks the release order, covered steps, credit, free space and the byte totals. Baseline policy replay must match the logical fills. Reclamation frees the loan synchronously; it cannot prevent other desktop processes from subsequently allocating memory.
+
+**[16K revocation](../results/wave5-victim.jsonl).** Repeat the decode growth control with `RAM_VICTIM_MIB=128`. The FIFO served 3,946 weight slices in the first 720 decode steps. It reduced H2D **29.800 → 28.344 GB** (4.89%), at the cost of 26.006 GB of D2D saves and 1.456 GB of restores. `victim free kv` preceded the `kv grow 8192` event. In a byte-identical 1,024-row repeat the remaining 303 steps transferred exactly the control's 9,662,119,936 bytes. No continuing credit after revocation.
+
+To check the paired result, use `python3 -B bench/scratch_report.py --victim-control NO_LOAN WITH_LOAN` on the captured sessions. This requires a full logit and ID match, identical scheduled routes and the same logical cache-fill bytes inside and outside the loan window. For independent MCT1 validation, run the `--replay` command without `--loan`. Count D2D hits as logical fills for that comparison.

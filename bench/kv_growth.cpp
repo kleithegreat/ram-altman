@@ -89,6 +89,8 @@ extern "C" bool ram_trim_active() {
     return trimming;
 }
 
+#include "victim.hpp"
+
 ggml_backend_buffer_t ggml_backend_alloc_ctx_tensors_from_buft(ggml_context * ctx, ggml_backend_buffer_type_t buft) {
     static auto fn = next<decltype(&ggml_backend_alloc_ctx_tensors_from_buft)>("ggml_backend_alloc_ctx_tensors_from_buft");
     auto * first = ggml_get_first_tensor(ctx);
@@ -177,6 +179,7 @@ int32_t llama_process(llama_context * ctx, llama_process_type type, llama_batch_
         const size_t end = std::min(rows, (processed+8191)/8192*8192);
         if (end > committed) {
             GGML_ASSERT(cudaSetDevice(0) == cudaSuccess);
+            victims.revoke("kv");
             check(cuCtxSynchronize());
             for (auto & a : caches) a.grow(end);
             check(cuCtxSynchronize());
@@ -189,7 +192,9 @@ int32_t llama_process(llama_context * ctx, llama_process_type type, llama_batch_
 
 void ggml_backend_buffer_free(ggml_backend_buffer_t buf) {
     static auto fn = next<decltype(&ggml_backend_buffer_free)>("ggml_backend_buffer_free");
+    if (buf && buf == victims.banks) victims.revoke("teardown");
     if (buf && buf->iface.get_base == base) {
+        victims.revoke("teardown");
         auto & a = lookup(buf);
         GGML_ASSERT(cudaSetDevice(0) == cudaSuccess);
         check(cuCtxSynchronize());

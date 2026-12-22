@@ -174,7 +174,7 @@
         mkdir -p $out/lib
         g++ -std=c++20 -Wall -Wextra -O2 -fPIC -shared -isystem ${llama.src}/src \
           -isystem ${llama.src}/ggml/src -isystem ${cuda.cuda_cudart}/include -isystem ${cuda.cuda_crt}/include \
-          ${./bench/kv_growth.cpp} -lllama -lggml-base -L${cuda.cuda_cudart}/lib -lcudart \
+          ${./bench}/kv_growth.cpp -lllama -lggml-base -L${cuda.cuda_cudart}/lib -lcudart \
           -L${cuda.cuda_cudart}/lib/stubs -lcuda -Wl,-z,defs -o $out/lib/growth.so
         patchelf --replace-needed libcuda.so.1 /run/opengl-driver/lib/libcuda.so.1 $out/lib/growth.so
       '';

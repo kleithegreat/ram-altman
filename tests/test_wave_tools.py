@@ -61,6 +61,21 @@ probe: kv free 10 40"""
             with self.assertRaises(ValueError):
                 scratch_report.kv_growth(bad, 24576, 8192, 2)
 
+    def test_victim_revoke_must_precede_growth_and_reconcile_bytes(self):
+        row = dict(prompt_n=8191, predicted_n=3, reserve_mib=1, scratch=dict(trim=dict(before=1024, after=256)),
+                   kv=dict(growth=[dict(pos=8192)]))
+        log = """probe: sample 99 0 0 0 0 21
+probe: victim open 768 512 1049088
+probe: sample 98 0 0 0 0 49
+probe: victim free kv 512 256 128 1 49
+probe: kv grow 8192 16384 120 40
+probe: sample 97 0 0 0 0 71"""
+        self.assertEqual(scratch_report.victim_summary(log, row)["decode_logical"], 248)
+        for bad in (log.replace("1 49", "1 50"), log.replace("1049088", "1049087"),
+                    "probe: kv grow 8192 16384 120 40\n"+log):
+            with self.assertRaises(ValueError):
+                scratch_report.victim_summary(bad, row)
+
     def test_profile_partition_counts_overlaps_once(self):
         trace = dict(window_ns=100, busy_ns=70, kernel_h2d_ns=20, kernel=dict(ns=50), h2d=dict(ns=35),
                      d2h=dict(ns=7), other_copy=dict(ns=0), memset=dict(ns=2), clipped_device=0,
