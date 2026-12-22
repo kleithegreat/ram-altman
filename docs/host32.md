@@ -27,7 +27,9 @@ Use the same server `b12977-1579b02`, Wave 3 dense `d3ac9b7b…` and sparse `265
 
 ## Unchanged 200K baseline
 
-[New sessions](../results/host32-200k.jsonl) and historical [forward](../results/wave3-200k-full.jsonl) and [reverse](../results/wave3-200k-full-reverse.jsonl) sessions: 200,376 uncached prompt tokens, quoted snapshot `00209ff`, request `06604876…`, 221,184 Q8_0 positions, 0 static + 2,048 MiB cached experts, 7,742 MiB projected, 768 MiB reserve. No cache reset between servers. The 16 GB cache state was not sampled; its p50s below come from the preserved raw client traces.
+**Background service correction.** The owner stopped Magnitude during the experiments. The user journal for `magnitude-serve.service` on 21 December (local UTC−05:00) shows model assessment completion at 19:15:18 during `01-dense` prefill, stopping at 20:14:56 and stopped at 20:14:57. The unit's 7.2 GiB lifetime memory peak is not an instantaneous reading. A sleeping worker at a spot check did not establish an idle host. The first 2,048 MiB pair, the smaller short controls and both 1,536 MiB sparse runs overlapped the service lifetime. The 1,536 MiB dense request ran 20:02:35–20:15:52, so shutdown was during its last minute of decode. Keep these as observations and correctness evidence; use fresh post-shutdown sessions for speed comparisons. The reverse 2,048 MiB pair began at 20:16:24 after shutdown. Times are from `meta.json` and `request.json` modification times, rounded to seconds.
+
+[New sessions](../results/host32-200k.jsonl) and historical [forward](../results/wave3-200k-full.jsonl) and [reverse](../results/wave3-200k-full-reverse.jsonl) sessions: 200,376 uncached prompt tokens, quoted snapshot `00209ff`, request `06604876…`, 221,184 Q8_0 positions, 0 static + 2,048 MiB cached experts, 7,742 MiB projected, 768 MiB reserve. The two 32 GB pairs were separated by other benchmarks, including a model-file eviction before the 1,536 MiB trials. The 16 GB cache state was not sampled; its p50s below come from the preserved raw client traces.
 
 | RAM / order | Plugin | Generated | Prefill s | Decode s | Committed tok/s | HTTP s | Gap p50 / p95 / p99 ms | Reads GB | Major faults |
 |---|---|---:|---:|---:|---:|---:|---|---:|---:|
@@ -78,7 +80,7 @@ For F16 run `bench/serve_decode.py` as in the [short protocol](decode.md#matched
 
 ## 200K protocol
 
-Use the [frozen archive](decode.md#long-context-ab-protocol) and the 20,480-token generation budget. Run serially on an idle host. `MODEL` and `PLE` are the original weight paths. Generate the layout once with `result/bin/qwen --inspect >build/layout.json` using those same files. Use a fresh output root.
+Use the [frozen archive](decode.md#long-context-ab-protocol) and the 20,480-token generation budget. Run serially on an idle host. Check `systemctl --user is-active magnitude-serve.service`, other inference and stress processes and GPU use before starting. Record any interruptions. `MODEL` and `PLE` are the original weight paths. Generate the layout once with `result/bin/qwen --inspect >build/layout.json` using those same files. Use a fresh output root.
 
 ```sh
 source tools/model-paths.sh
