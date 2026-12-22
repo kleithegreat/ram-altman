@@ -169,4 +169,30 @@ MODEL="$q4" PLE="$PLE" result/bin/qwen --inspect >build/layout-q4.json
 MODEL="$q4" PLE="$PLE" build/server-fused2/bin/ram-server --plan --n-cpu-moe 40
 ```
 
-**Estimate, not a performance measurement:** the [tensor allocation](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/tensor-allocation/Qwen4-35B-A3B-GSQ-RCO-Q4_K_S.rco-allocation.txt) for blocks 0–39 has 91 IQ4_XS, 19 Q4_K, 8 Q3_K and 2 Q2_K expert tensors. With 2048 × 512 × 256 values per tensor and 136/144/110/84 bytes per 256-value block, the pool is **16,160 MiB** versus 11,548 MiB (+40%). This looks plausible on the new host, but none of these types matches the [six-type routed fast path](../kernels/routed-types.cuh). Test actual cache coverage, fallback speed and time to graded answers before claiming a quality benefit. Use explicit `MODEL` and `PLE` with manual budgets; `--decode` currently requires IQ3_XXS. The publisher's [model card](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/README.md) reports no clear advantage over Q3_K on its suite.
+**Local GGUF inspection:** after SHA-256 verification, `qwen --inspect` confirmed the [published allocation](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/tensor-allocation/Qwen4-35B-A3B-GSQ-RCO-Q4_K_S.rco-allocation.txt) for blocks 0–39: 91 IQ4_XS, 19 Q4_K, 8 Q3_K and 2 Q2_K expert tensors. Their sizes sum to **16,160 MiB** versus 11,548 MiB (+40%). None of these types matches the [six-type routed fast path](../kernels/routed-types.cuh). Use explicit `MODEL` and `PLE` with manual budgets; `--decode` currently requires IQ3_XXS. The publisher's [model card](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/README.md) reports no clear advantage over Q3_K on its suite.
+
+### Graded short answers
+
+[Two fresh servers](../results/host32-quants.jsonl), IQ3_XXS `97be0ad8…` then Q4_K_S `38e9fe26…`, same Wave 3 dense plugin, lazy Q8_0 PLE, template and sampler as above except seed 42. One 65,536 F16 slot, 256/256 batch, no static layers, 896 MiB reserve. IQ used 3,400 MiB cache (7,136 MiB projected); Q4 used 2,820 MiB (7,138 MiB projected). Model and PLE files were cold at each launch. Each server took [math](../bench/math.txt) then [code](../bench/code.txt); Linux and GPU expert caches carried over. We excluded an initial IQ trial with 13 reused template tokens. The recorded pairs match request hashes, have zero cached prompt tokens and stopped naturally before 8,192 tokens.
+
+| Task / quant | Generated | Committed tok/s | First visible s | HTTP s | Request reads GB | Major faults |
+|---|---:|---:|---:|---:|---:|---:|
+| Math IQ | 1,011 | 71.12 | 11.58 | 20.21 | 9.42 | 13,371 |
+| Math Q4 | 934 | 44.02 | 17.98 | 30.22 | 13.01 | 26,376 |
+| Code IQ | 4,181 | 84.04 | 22.25 | 50.60 | 0.98 | 1,884 |
+| Code Q4 | 7,402 | 50.46 | 94.45 | 147.91 | 2.10 | 4,764 |
+
+Both answered **7/22** and checked the complementary counts 35 + 105 + 10 out of 220. Both explained sorting and a linear sweep, gave the requested categories of tests and passed [3,616/3,616 independent cases each](../results/host32-intervals.jsonl), in IQ then Q4 order. An IQ comment incorrectly described the `else` as strictly greater; its implementation and prose correctly handle equality. The [sandbox checker](../bench/check_intervals.py) tests the first function on every ordered sequence of zero through three intervals with −2 ≤ start ≤ end ≤ 2. Its oracle groups by shared integer points, including duplicates, empty intervals, adjacency and bridging. It does not grade prose. A deliberately adjacency-merging implementation failed 566 cases.
+
+At the end of code, IQ had 11,449 of 11,548 MiB experts cached; Q4 had 15,867 of 16,160 MiB. Q4 fits with a lazy PLE but took longer on both questions. Its code response also used more reasoning (16,687 vs 6,770 characters). Two different sampled answers per model cannot establish broad quality or isolate the effect of precision from kernel coverage and cache capacity.
+
+To reproduce, set `MODEL`, `PLE`, `q4` and both layouts as above. Use unmapped files on an idle host. `--audit` on a session directory reconstructs the row without inference. The checker requires Bubblewrap (`nix develop`).
+
+```sh
+export GGML_BACKEND_PATH="$PWD/build/w3-backend/lib/ggml-cuda.so"
+python3 -B bench/evict.py "$MODEL" "$PLE"
+python3 -B bench/quant_session.py build/quant/iq --layout build/layout.json --cache-mib 3400
+python3 -B bench/evict.py "$q4" "$PLE"
+MODEL="$q4" python3 -B bench/quant_session.py build/quant/q4 --layout build/layout-q4.json --cache-mib 2820
+python3 -B bench/check_intervals.py build/quant/{iq,q4}/code.json
+```

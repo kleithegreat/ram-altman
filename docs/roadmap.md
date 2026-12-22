@@ -30,7 +30,7 @@ Check for `decode placement` and `static=0` in the plan and actual logs. If the 
 
 ### Next experiment
 
-1. **Evaluate [Q4_K_S](host32.md#higher-precision-candidate)** with the same PLE, high effort and matched projected VRAM. Compare graded answers and time to completion. Keep weights out of Git.
+1. **Check [Q4_K_S](host32.md#higher-precision-candidate) at 200K.** Both quants passed the short math and coding tasks at matched projected VRAM. IQ3_XXS finished faster. Check the 1,455 MiB Q4 cache at 221,184 Q8_0 positions against the IQ3_XXS 2,048 MiB cold control.
 2. **Localize [200K variability](decode.md#long-context-repeatability).** Capture actual pool scores and selected sets on matched histories around zero-based logit row 3,848. Four instrumented runs matched 6,000 sampled IDs, but one dense run differed at that row. Synthetic ties changed membership on both plugins; neither observed text path was unique to one backend. Check the different prefill route of the three-static arm before drawing conclusions from its short answer.
 3. **Reclaim long-context memory.** Investigate compute-scratch trimming and lending unused KV space to evictable experts. Measure the gain at fixed context and total VRAM. Neither sparse kernel changes the reserved capacity.
 4. **Adaptive speculation.** Revisit updated Dec-7 ISTA MTP or upstream `858a5fe` DFlash2 with adaptive depth, verified rollback and equal VRAM against the improved plain decoder.
