@@ -19,6 +19,15 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 
 **Triage rule.** The [top-k membership variation, different sampled paths and isolated FP32 row 3,848](archive/decode.md#long-context-repeatability) all predate reinstallation of the Ballistix kit. So do the repaired checker crash and the 237.70 GB read outlier. Preserve the same numerical and correctness gates. For a *new* unexplained mismatch, crash, CUDA error or corrupt artifact, save hashes, exact inputs and logs, repeat on the same backend and check software and hardware evidence. If suspicious, coordinate a control at 2133 or on the original Corsair kit before a long debugging effort. Never overlap dedicated memory stress tests and performance measurements.
 
+### Unexplained reset · 23 December 2026
+
+The desktop stopped abruptly about 00:10:22 local and booted again at 00:11:53. **Cause unknown.** It was the first unclean end among the four retained boots, after 29.5 hours of uptime and most of a day of inference runs.
+
+- **Running:** `bench/profile_run.sh x131 medium 1024 -- --auto-width --scratch-loan --long -c 131072`, started seconds earlier (its log and load samples were never written to disk), with a browser open. `nix run .#chat` and its API checks came just before. The planned width was 4,096 with 2,338 MiB of compute scratch and 1,280 MiB reserve. This combination had not been run before.
+- **Logs:** no shutdown sequence, Xid, machine check, out-of-memory, lockup or I/O error. A sudden reset can lose the last seconds of log, so this does not rule out any of them.
+- **After:** ext4 journal recovery only. Git objects and the server's store paths verify. Working-tree changes survived.
+- **Candidates, untested:** a power transient under GPU load, the mixed DIMMs, or a driver fault. Follow the triage rule above before more long runs; do not treat `-c 131072` as safe or as the cause.
+
 ## What the comparison can tell us
 
 The [16 GB runs](archive/decode.md#completed-200k-answers) are historical controls. This is a whole-system comparison: capacity doubled, transfer rate fell 11.1%, DIMM population, command settings and zram changed. A [cgroup budget](archive/tuning.md#memory-limited-host) can isolate memory pressure on the new host but cannot reproduce the old DIMMs or speed. Keep the original results, `bench/budget.sh` and constrained-memory placement fallback.
