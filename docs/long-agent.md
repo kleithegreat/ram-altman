@@ -24,7 +24,9 @@ Use a new output directory per run. Review `record.json` and `server.log` before
 | 4 | 204800 | 100000 | First deeper run, inspect storage and reuse |
 | 5 | 204800 | 180000 | Sustained deep history, including tool return and unseen fact |
 
-For NemoChonk, repeat a passing cell with `--budget` to exercise [experimental startup admission](nemochonk-tuning.md#experimental-budget-admission). Same context, width and cache as fixed. On an idle host both pool decisions may be identical; that is a control, not evidence of a win. Record actual pool size. Compare `--monitor` on/off and repeat in reverse order before trusting small differences. Start with seed 42, then 43 and 44. Never queue the whole ladder unattended.
+For NemoChonk, repeat a passing cell with `--budget` to exercise [experimental startup admission](nemochonk-tuning.md#experimental-budget-admission). Same context, width and cache as fixed. On an idle host both pool decisions may be identical; that is a control, not evidence of a win. Use `--host-pool off` or a fixed MiB size as explicit controls. Record actual pool size. Compare `--monitor` on/off and repeat in reverse order before trusting small differences. Start with seed 42, then 43 and 44. Never queue the whole ladder unattended.
+
+Audit from the repository root: `nix develop -c python3 bench/long_agent_report.py build/nemo-tool-8k`. The reporter checks the raw response digests, regrades edits and verifies release counts, prefill and decode times against the server log. The server prints *all* predicted tokens on its eval line but the committed decode numerator excludes the first. `small_hit_pct` and `small_upload_mib` are shutdown counters across all small batches including startup, not per-request PCIe traffic. The full turn files under `build/` are temporary.
 
 ## Evidence contract
 

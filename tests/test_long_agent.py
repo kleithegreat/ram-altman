@@ -1,6 +1,8 @@
 """Offline tool-session and evidence gates, with no server or weights."""
 import io
 import json
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -72,11 +74,12 @@ class AgentGate(unittest.TestCase):
         args = SimpleNamespace(model="nemochonk", context=65536, tokens=8000, port=1234, seed=42, monitor=False, edit=False)
         record = {"turns": []}
         snap = dict(pid=1, start_ticks=1, read_bytes=0, major_faults=0, available_kib=100, swap_kib=0)
-        with (patch.object(agent.harness, "wait_health", return_value=1),
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(agent.harness, "wait_health", return_value=1),
               patch.object(agent.urllib.request, "urlopen", api),
               patch.object(agent, "corpus", return_value="data\n" * 10000),
               patch.object(agent, "snapshot", return_value=snap),
               patch.object(agent.chat_bench, "fetch", fetch), patch("builtins.print")):
+            args.out = Path(tmp)
             agent.session(args, SimpleNamespace(pid=1), record, lambda: None)
         self.assertEqual(record["turns"][0]["committed_tps"], 40)
         self.assertEqual(requests[1]["messages"][-1]["tool_call_id"], "call_001")

@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -210,6 +211,8 @@ def session(a, proc, record, save):
                 after = snapshot(proc.pid)
             finally:
                 stop.set()
+        (a.out / f"{name}.json").write_text(json.dumps({k: run[k] for k in
+            ("usage", "finish_reason", "content", "reasoning", "tool_calls", "server_timings", "client")}))
         t, c = run["server_timings"], run["client"]
         step = dict(turn=name, prompt_sha256=sha, finish=run["finish_reason"], timings=t,
                     response_sha256=digest(json.dumps([run["reasoning"], run["content"], run["tool_calls"]])),
@@ -248,21 +251,29 @@ def main():
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--port", type=int, default=18094)
     ap.add_argument("--budget", action="store_true", help="use experimental NemoChonk admission")
+    ap.add_argument("--host-pool", help="NemoChonk control: auto, off or fixed MiB")
     ap.add_argument("--monitor", action="store_true", help="sample outside CPU and memory every five seconds")
     ap.add_argument("--edit", action="store_true", help="branch to a sandboxed repair and a stale-value rewind")
     a = ap.parse_args()
-    if a.tokens + 3 * CAP + 1024 > a.context or (a.budget and a.model != "nemochonk"):
+    if a.tokens + 3 * CAP + 1024 > a.context or ((a.budget or a.host_pool) and a.model != "nemochonk"):
         ap.error("incompatible profile or insufficient context")
+    if a.host_pool and not re.fullmatch("auto|off|[1-9][0-9]*", a.host_pool):
+        ap.error("invalid pool setting")
+    if any(k.startswith(("LLAMA_MOE_CACHE_", "LLAMA_ARG_")) or k == "GGML_OP_OFFLOAD_MIN_BATCH" for k in os.environ):
+        ap.error("clear inherited server configuration before benchmarking")
     with socket.socket() as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", a.port))
     server = (ROOT / f"build/server-{a.model}/bin/ram-{a.model}").resolve(strict=True)
     options = ["--budget", str(a.context)] if a.budget else (["--long"] if a.context > 65536 else [])
+    if a.host_pool:
+        options.extend(["--host-pool", a.host_pool])
     cmd = [str(server), *options, "--port", str(a.port), "--verbosity", "4"]
     record = dict(ok=False, model=a.model, context=a.context, target=a.tokens, corpus=REV, fixture=2, edit=a.edit,
+                  response_audit=True,
                   command=cmd, turns=[], kv="q8_0", speculation="none", ple=None, monitor=a.monitor,
                   cache="fresh server, OS cache retained", started=chat_bench.utc_now())
-    a.out.mkdir(parents=True, exist_ok=False)
+    a.out.mkdir(parents=True, exist_ok=False, mode=0o700)
 
     def save():
         (a.out / "record.json").write_text(json.dumps(record) + "\n")

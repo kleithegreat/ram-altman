@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+from long_agent import advance, check_counts, digest, BUG, CASES, HOLDOUT, grade
 
 
 def report(path):
@@ -50,6 +51,17 @@ def report(path):
     for i, turn in enumerate(turns):
         t = turn["timings"]
         n = t["predicted_n"] - 1
+        if record.get("response_audit"):
+            response = json.loads((path / f"{turn['turn']}.json").read_text())
+            check(response["server_timings"] == t and response["finish_reason"] == turn["finish"], "saved response")
+            check(digest(json.dumps([response[k] for k in ("reasoning", "content", "tool_calls")]))
+                  == turn["response_sha256"], "response hash")
+            if record["ok"]:
+                check_counts(response, t["prompt_n"] + t["cache_n"], turns[0]["timings"]["prompt_n"] if i else 0)
+                if turn["turn"] == "edit":
+                    check(grade(response["content"], CASES + HOLDOUT, original=BUG) == turn["grade"], "sandbox replay")
+                else:
+                    advance(turn["turn"], response)
         if record["ok"]:
             check(turn["finish"] == ("tool_calls" if i == 0 else "stop"), "stop")
             check(abs(float(prompt[i][0]) - t["prompt_ms"]) < .02 and int(prompt[i][1]) == t["prompt_n"], "prefill")
