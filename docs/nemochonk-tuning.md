@@ -35,6 +35,12 @@ The launcher's own options must come before any llama-server option. By default 
 
 Use `auto`, or `off` when the desktop needs the memory.
 
+### Experimental budget admission
+
+`nix run .#nemochonk -- --budget 200000` budgets **all** positions, including template, history, tool results, reasoning and answer. Request 1–65,536 for width 4096 or 65,537–204,800 for width 2048. Larger requests fail. Upstream fitting is disabled in this mode. This selects an existing profile at startup, not a continuous resize or a guarantee of available VRAM. `--plan` here starts the server with fitting on; it is not a dry run.
+
+For `--budget` with automatic pooling, require 27 GiB `MemAvailable` at launch to target at least 23 GiB pinned after a 4 GiB allowance. Otherwise choose off. This conservative threshold is a **hypothesis** from the pool table, not a measured crossover. The allocator recalculates availability later and may allocate less; check the reported actual size. Explicit pool settings and the existing fixed profiles remain controls. Compare the same depth with pool off and auto before promotion. See [orchestration](roadmap.md#adaptive-orchestration).
+
 ## Decode steps
 
 A token first took about 31 ms. Uploads came from pageable memory and took about 1 ms per MoE layer in a run with a partly cold page cache, while the GPU waited.

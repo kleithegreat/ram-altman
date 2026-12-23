@@ -288,6 +288,7 @@
         wrapProgram $out/bin/llama-server --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib
         wrapProgram $out/bin/llama-cli --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib
         install -m755 ${./tools/serve-nemochonk} $out/bin/ram-nemochonk
+        substitute ${./tools/model-lock.sh} $out/bin/model-lock.sh --replace-fail 'flock -n' '${pkgs.util-linux}/bin/flock -n'
       '';
     in {
       packages.${system} = rec {
@@ -321,6 +322,7 @@
         long = "Qwen4 server for long documents, 221K context";
         max = "Qwen4 server with the largest context that fits, slower";
       } // {
+        default = self.apps.${system}.nemochonk;
         nemochonk = {
           type = "app";
           program = "${serverNemochonk}/bin/ram-nemochonk";
