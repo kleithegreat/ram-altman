@@ -39,7 +39,18 @@ Use `auto`, or `off` when the desktop needs the memory.
 
 `nix run .#nemochonk -- --budget 200000` budgets **all** positions, including template, history, tool results, reasoning and answer. Request 1–65,536 for width 4096 or 65,537–204,800 for width 2048. Larger requests fail. Upstream fitting is disabled in this mode. This selects an existing profile at startup, not a continuous resize or a guarantee of available VRAM. `--plan` here starts the server with fitting on; it is not a dry run.
 
-For `--budget` with automatic pooling, require 27 GiB `MemAvailable` at launch to target at least 23 GiB pinned after a 4 GiB allowance. Otherwise choose off. This conservative threshold is a **hypothesis** from the pool table, not a measured crossover. The allocator recalculates availability later and may allocate less; check the reported actual size. Explicit pool settings and the existing fixed profiles remain controls. Compare the same depth with pool off and auto before promotion. See [orchestration](roadmap.md#adaptive-orchestration).
+For `--budget` with automatic pooling, require 21 GiB (21,504 MiB) `MemAvailable` at launch, which targets a 17 GiB pool after a 4 GiB allowance. Otherwise choose off. This was 27 GiB until [paired runs](../results/nemochonk-width-pool.jsonl) showed that a pool of that size beats none (below); smaller pools were not tested here. The allocator recalculates availability later and may allocate less; check the reported actual size. Explicit pool settings and the existing fixed profiles remain controls. See [orchestration](roadmap.md#adaptive-orchestration).
+
+8,051-token agent prompt and two follow-ups, seed 42, 65,536 positions, width 4096, two launches each in mirrored order on 23 December. **`gpu_unlock` off, 2133 MT/s, 180 W**, so compare rows only with each other:
+
+| Pool | Prefill s | Decode tok/s, three turns | HTTP s, all turns | RAM left |
+|---|---:|---:|---:|---:|
+| off | 38.4–39.8 | 23–24 / 32 / 30–32 | 54.8–56.1 | 28.4 GB |
+| 17,408 MiB | 12.1–12.2 | 25–26 / 37 / 30 | 26.8–26.9 | 10.3–10.7 GB |
+| 20,480 MiB | 10.5 | 34–35 / 53 / 44 | 21.0–21.2 | 7.2–7.4 GB |
+| 22,528 MiB | 9.5 | 40 / 57–58 / 51 | 18.9–19.0 | 5.1–5.2 GB |
+
+All runs started with about 30 GB available, so the pool-off arm had the most page cache it could get. `auto` leaves only 2.2–2.7 GB, and a [50K session was stopped](long-agent.md#50k-to-180k-sessions) by the host tool's low-memory guard. `--host-pool 22528` is the better choice with a desktop in use.
 
 ## Decode steps
 

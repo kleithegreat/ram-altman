@@ -49,6 +49,21 @@ For serial runs, `nix develop -c bench/agent_wave.sh nemochonk build/nemo-wave s
 
 **Power:** `bench/long_agent.py` verifies the driver's enforced power limit before launch (default `--max-power-w 180`, queue `MAX_POWER_W`). It does not set it. Recheck after a reboot. The [meter](../bench/gpu_meter.py) writes `gpu.csv` synchronously every ~100 ms from before startup through shutdown, independent of `--monitor`. A lost meter, changed limit, bad reading or GPU temperature ≥90 °C stops the server. Instantaneous draw may exceed the enforced limit briefly. This is GPU telemetry, not wall draw or a transient detector. Keep capped runs separate from old stock measurements. `--cpu-power` (queue `CPU_POWER=1`) also writes CPU package power to `cpu.csv` every ~100 ms. After each boot, grant access with `sudo chmod a+r /sys/class/powercap/intel-rapl:0/energy_uj`.
 
+## 50K to 180K sessions
+
+[Audited records](../results/agent-ladder-unlock-off.jsonl), 23 December, NemoChonk UD-Q2_K_XL, `--budget --host-pool 22528`, seed 42, fixture 4 with repair and rewind, one session each. **`gpu_unlock` off, DRAM 2133 MT/s, 180 W cap**: functional and relative evidence, not a new baseline.
+
+| Prompt / slot | Width | Import s | SSD read GB | Decode tok/s | Follow-up prefill s | Repair |
+|---|---:|---:|---:|---:|---:|---|
+| 50,041 / 65,536 | 4096 | 63.2 | 133 | 35–49 | 0.3–0.5 | 11/11 |
+| 50,041 / 204,800 | 2048 | 92.4 | 237 | 40–47 | 0.3–0.5 | 11/11 after retry |
+| 100,045 / 204,800 | 2048 | 194.0 | 446 | 33–42 | 0.3–0.5 | 11/11 |
+| 180,043 / 204,800 | 2048 | 382.1 | 797 | 28–31 | 0.4–0.5 | 11/11 |
+
+All tool calls, joins, held-out recalls and rewinds passed. **Import is dominated by reads per batch**: about 9 GB per 2,048 tokens and 11 GB per 4,096, close to the 10 GB of experts that do not fit in the pool. Two repeats of the 50K import at 2048 took 92.3 and 92.4 s. An earlier 50K session with the automatic pool imported in 53.8 s but was killed after its first turn by Claude Code's low-memory guard, not by the engine or a host fault.
+
+Width 4096 cannot start at 204,800 positions: it asks for a 5,424 MiB compute buffer.
+
 ## Evidence contract
 
 - `git archive 7136e7b` supplies repository files, excluding the two grading case files; no weights or working-tree prompts. Escape `<` in the corpus to prevent control tokens. Insert three unique manifest entries at about 10/35/60% and a 12-row maintenance table at 85% by character. In the first two NemoChonk smoke tests the earlier reasoning mentioned the lone rollback field even when labelled separately. Fixture 3 asks for one specific site and keeps the leak check. The server's `/apply-template` and `/tokenize` size the rendered input within 128 tokens of target, including the tools. Different tokenizers may see different corpus cutoffs. For A/B use matching initial prompt hashes.
