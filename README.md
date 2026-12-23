@@ -6,7 +6,7 @@ Local inference on an i5-11400, RTX 3080 10 GB and [32 GB DDR4-3200](docs/host32
 
 ```sh
 tools/fetch-nemochonk UD-Q2_K_XL   # only if missing; 38.33 GB
-nix run .#nemochonk                # 65,536 positions
+nix run .#nemochonk                # 65,536 positions; also the default `nix run`
 # Stop that server before using a different profile:
 nix run .#nemochonk -- --long      # 204,800 positions, experimental
 ```

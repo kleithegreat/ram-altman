@@ -22,9 +22,9 @@ Carry forward the [original design](orchestrator.md#rules), not its Qwen-specifi
 
 | Decision point | Current NemoChonk behavior | Next test |
 |---|---|---|
-| Startup | Fixed context/width/cache tuples; host pool sized from available RAM | Select only measured tuples that meet requested capacity and reserve. Compare large pool vs off; reject tiny pools and log why. Never silently reduce context. |
+| Startup | [Opt-in `--budget`](nemochonk-tuning.md#experimental-budget-admission) selects a known tuple by requested total positions and gates the pool on available RAM | Verify actual allocations. Compare large pool vs off; add measured GPU reserve checks. Never silently reduce context. |
 | Prompt → generation → tool return | Multiple expert groups already borrow compute scratch | Measure actual borrowed slots per group, revocation, PCIe bytes and recovery after a large append. Check that budget and actual allocation agree. |
-| Per turn | Client can observe prefill, reuse, decode and gaps | Add deltas for pool waits, hit/miss bytes, useful vs wasted prefetch, device transfers and outside load. No new stream sync or prompt logging. Time telemetry on/off. |
+| Per turn | [Agent gate](long-agent.md) records prefill, reuse, decode, gaps, reads and optional outside load | Add deltas for pool waits, hit/miss bytes, useful vs wasted prefetch and device transfers. No new stream sync or prompt logging. Time telemetry on/off. |
 | During generation | Fixed prefetch and router guess limits | Shadow-score 0/1/2 uploads and read depth by rolling windows. Only trial changes at safe lookup boundaries with hysteresis, cooldown and fallback. Test byte parity including cancellation. |
 | Across sessions | No learned controller yet | Fit costs by machine, model hash, engine, placement, context depth, phase and cache warmth. Validate on held-out sessions, including desktop pressure. Keep a fixed mode and reset on version changes. |
 
