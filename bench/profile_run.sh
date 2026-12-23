@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# One launcher profile on the frozen Wave 6 prompt: NAME PROMPT(short|long) DRAWS -- server options. See docs/orchestrator.md.
+# One launcher profile on the frozen Wave 6 prompt: NAME PROMPT(short|medium|long) DRAWS -- server options. See docs/orchestrator.md.
 set -euo pipefail
-name=${1:?name} size=${2:?short or long} draws=${3:?draws}
-[[ $name =~ ^[[:alnum:]][[:alnum:]_-]*$ && ${4:-} == -- ]] || { echo "usage: NAME short|long DRAWS -- OPTIONS" >&2; exit 2; }
+name=${1:?name} size=${2:?short, medium or long} draws=${3:?draws}
+[[ $name =~ ^[[:alnum:]][[:alnum:]_-]*$ && ${4:-} == -- ]] || { echo "usage: NAME short|medium|long DRAWS -- OPTIONS" >&2; exit 2; }
 shift 4
 if [[ -n ${LD_PRELOAD:-} || -n ${!RAM_@} || -n ${!LLAMA_MOE_CACHE_@} ]]; then echo "start with a clean environment" >&2; exit 2; fi
 root="$PWD/build/w6"
 server=${SERVER:-$root/server-auto/bin/ram-server}
 case $size in
     short) prompt=(--target-tokens 9100 --seed 42) ;;
+    medium) prompt=(--quote-chat-markers --target-tokens 50000 --chars-per-token 3.155368652422251 --seed 43) ;;
     long) prompt=(--quote-chat-markers --target-tokens 200000 --chars-per-token 3.155368652422251 --seed 43) ;;
     *) exit 2 ;;
 esac

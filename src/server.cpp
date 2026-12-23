@@ -102,10 +102,12 @@ static void plan(common_params & p) {
     bool widened = false;
     if (std::getenv("RAM_AUTO_WIDTH")) {
         const int batch = p.n_batch, ubatch = p.n_ubatch;
-        const int64_t floor = std::getenv("RAM_DECODE_PROFILE") ? 3800 + 32 : target;
+        // A scratch loan returns the wider arena to decode, so the banks may shrink to their hard minimum.
+        const int64_t floor = std::getenv("RAM_DECODE_PROFILE") ? 3800 + 32 :
+            requested ? requested : ram_scratch_loan.enabled ? 512 + 32 : target;
         const bool host = !auto_layers || decode_headroom();
         if (!host) std::fprintf(stderr, "ram: decision width=%d reason=host-headroom\n", ubatch);
-        for (int width : {1024, 768, 512, 256}) {
+        for (int width : {4096, 3072, 2048, 1536, 1024, 768, 512, 256}) {
             if (!host || width <= ubatch) break;
             p.n_batch = p.n_ubatch = width;
             place(0);
