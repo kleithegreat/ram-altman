@@ -4,7 +4,7 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 
 ## Resume here
 
-**Read first:** the host [powered off twice without a logged cause](host32.md#unexplained-reset--23-december-2026) during benchmarks on 23 December. **Run no GPU benchmarks until the owner has addressed it.**
+**Read first:** the host [powered off twice without a logged cause](host32.md#unexplained-reset--23-december-2026) during benchmarks on 23 December. The cause is still unknown. On 23 December at about 02:45 the owner approved unattended GPU runs for that night at the stock 320 W limit; ask again before later unattended runs. Prefer short runs at 65,536 positions and commit often.
 
 **Current tracks:**
 1. **Qwen4 adaptive orchestration ([plan and results](orchestrator.md)).** Opt-in `--auto-width --scratch-loan` picks the widest prefill that fits and lends idle compute scratch to evicted experts, with byte-identical logits for the loan. Warm 200K prefill: shipped `--long` **933 s → 140 s** at `-c 221184`; 50K prefill in `--agent` **48 → 24 s**. Recall 4/4, graded repository coding 3/3 on the first attempt. **Next:** (a) grade more task types against the current defaults, including the [six unreviewed 200K answers](wave6.md#complete-answers); (b) support or keep rejecting two slots; (c) add per-request telemetry; then propose new defaults to the user. Everything is opt-in until then. Early decode after 200K is now 65.6 tok/s ([retention](orchestrator.md#the-scratch-loan)). [Wave 6](wave6.md#measured-results) holds the width measurements; pinned uploads did not help.
