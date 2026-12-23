@@ -5,7 +5,7 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 ## Resume here
 
 **Current tracks:**
-1. **Qwen4 adaptive orchestration ([plan and results](orchestrator.md)).** Opt-in `--auto-width --scratch-loan` picks the widest prefill that fits and lends idle compute scratch to evicted experts, with byte-identical logits for the loan. Warm 200K prefill: shipped `--long` **933 s → 140 s** at `-c 221184`; 50K prefill in `--agent` **48 → 24 s**. Recall 4/4, graded repository coding 3/3 on the first attempt. **Next:** test more tasks and two slots, add telemetry, then propose new defaults. Early decode after 200K is now 65.6 tok/s ([retention](orchestrator.md#the-scratch-loan)). [Wave 6](wave6.md#measured-results) holds the width measurements; pinned uploads did not help.
+1. **Qwen4 adaptive orchestration ([plan and results](orchestrator.md)).** Opt-in `--auto-width --scratch-loan` picks the widest prefill that fits and lends idle compute scratch to evicted experts, with byte-identical logits for the loan. Warm 200K prefill: shipped `--long` **933 s → 140 s** at `-c 221184`; 50K prefill in `--agent` **48 → 24 s**. Recall 4/4, graded repository coding 3/3 on the first attempt. **Next:** (a) grade more task types against the current defaults, including the [six unreviewed 200K answers](wave6.md#complete-answers); (b) support or keep rejecting two slots; (c) add per-request telemetry; then propose new defaults to the user. Everything is opt-in until then. Early decode after 200K is now 65.6 tok/s ([retention](orchestrator.md#the-scratch-loan)). [Wave 6](wave6.md#measured-results) holds the width measurements; pinned uploads did not help.
 2. **NemoChonk Nano `UD-Q2_K_XL` Gate 1 complete ([nemochonk.md](nemochonk.md)).** Built separately as `.#server-nemochonk` (`e251ff1f`, Qwen4 `v1.1.1` untouched). With `--n-cpu-moe 40 --moe-cache-mib 3000 --no-direct-io` (65K Q8_0 KV, 1,005 MiB free VRAM): cold → warm **`code.txt` 31.18 → 32.37 committed tok/s** (69.56% MoE cache hit, 6.0 GB warm reads), **`math.txt` 24.29 → 29.22 tok/s**. All 6 arms passed `7/22` + `3,616/3,616` code cases. **Always disable `LLAMA_MOE_CACHE_DIRECT_IO`** (auto-on dropped decode 2.48× to 13.0 tok/s and read 969 GB from NVMe). 200K Q8_0 KV fit cleanly (1,062.5 MiB KV+index, 1,077 MiB free VRAM). Local zero-block scan found only **284.6 MiB (0.87%)** in `up_exps` (0 MiB in `down_exps`). Gate 2 is conditional on wanting higher quality than Qwen4 IQ3_XXS (which is still 2.6× faster on short code).
 
 **Current 32 GB baselines.** Host changed 21 December 2026 to [32 GB DDR4-3200, mixed kits, provisionally stable](host32.md); stop `magnitude-serve.service` and avoid concurrent memory stress tests before timing.
@@ -22,12 +22,16 @@ From the repo root on the measurement host, with the GPU idle:
 ```sh
 git status -sb
 mkdir -p build
-nix build .#server-fused2 --builders '' -o build/server-fused2
 nix build .#server-sparse --builders '' -o build/server-sparse
-build/server-fused2/bin/ram-server --plan --decode
+build/server-sparse/bin/ram-server --plan --auto-width --scratch-loan --agent
+python3 bench/loan_session.py build/server-sparse/bin/ram-server build/loan-check   # exact multi-turn parity, about 2 min; needs a new output path
 ```
 
-Check for `decode placement` and `static=0` in the plan and actual logs. If the planner reports [memory fallback](serving.md#single-agent-decode), check `grep MemAvailable /proc/meminfo` (minimum 12,800 MiB), cgroup limits and free VRAM. Benchmark scripts start their own servers; stop any manually launched server first.
+Expect a `decision … selected` line and `static=0`. To time a profile, run `bash bench/wave6.sh setup` once if `build/w6/layout.json` is missing, then for example `bench/profile_run.sh NAME medium 2048 -- --auto-width --scratch-loan`. It waits for a quiet desktop (9,200 MiB free, under 8% outside CPU) and prints what it is waiting for. `NEED_MIB` and `BUSY_MAX` relax that for functional checks **only**: browser use invalidates timings, so check the reported outside load. [`bench/profile_rows.py`](../bench/profile_rows.py) collects runs into `results/`.
+
+For the older decode controls build `.#server-fused2` and use `--plan --decode`.
+
+There, check for `decode placement` and `static=0` in the plan and actual logs. If the planner reports [memory fallback](serving.md#single-agent-decode), check `grep MemAvailable /proc/meminfo` (minimum 12,800 MiB), cgroup limits and free VRAM. Benchmark scripts start their own servers; stop any manually launched server first.
 
 ### Waves 4 to 8
 
@@ -39,9 +43,9 @@ The matched warm 200K answer spent 350 of 549 seconds in prefill (64%). Its serv
 7. **Adaptive speculation.** Compare updated Dec-7 ISTA MTP and upstream `858a5fe` DFlash2 with adaptive depth and plain fallback. Verify sampling, rollback, EOG, cancellation and tool boundaries at equal total VRAM. Count only committed target tokens.
 8. **Persistent serving.** Test prefix reuse after edits, interruptions and reconnects, validated session restoration and branching, including save/load costs. Reduce cached follow-up latency and establish a 300K real code/tool transcript with room to complete an answer.
 
-**Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging, readahead and async MoE](../src/staging.cpp) → [SM86 fusion v2 kernels](../kernels/fused2-kernels.cuh). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`.
+**Code map.** [Launcher](../tools/serve) → [planner and embedded server](../src/server.cpp) → [lookup and upload hooks](../src/moe.patch) → [staging, readahead and async MoE](../src/staging.cpp) and [scratch loan](../src/loan.cpp) → [SM86 fusion v2 kernels](../kernels/fused2-kernels.cuh). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`.
 
-**Last checks:** `nix flake check`, 65 Python tests, [repaired synthetic checker](archive/decode.md#synthetic-parity) matching 8,660,800 bytes across three builds, paired logits, full CUPTI profiles, short sessions and six live API checks. The Q8_0 trace confirmed both sparse kernels and 128 matching logit rows. Flake checks alone do not run CUDA.
+**Last checks (22 December 2026):** `nix flake check` including the randomized loan test, exact seven-turn loan parity on CUDA, six live API checks, and a [pi coding session](serving.md#pi). Earlier: [repaired synthetic checker](archive/decode.md#synthetic-parity) matching 8,660,800 bytes across three builds, paired logits, full CUPTI profiles, short sessions and six live API checks. The Q8_0 trace confirmed both sparse kernels and 128 matching logit rows. Flake checks alone do not run CUDA.
 
 ## Optimization order
 

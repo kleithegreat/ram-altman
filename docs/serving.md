@@ -7,7 +7,20 @@ nix run .#server -- --plan
 nix run .#server
 ```
 
-Wait for `listening on ...`, then visit <http://127.0.0.1:18080/>. Stop with Ctrl+C. For a stable command path, `nix build .#server -o build/server` and use `build/server/bin/ram-server`. Put launcher flags (`--plan`, `--agent`, `--long`, `--decode`, `--lean-host`, `--q3-xl`) before upstream options such as `--port 18081`. The server uses the existing ISTA IQ3_XXS and Q8_0 PLE files in the Magnitude cache or [explicit `MODEL` and `PLE` paths](archive/runner.md#run). No Magnitude service is required.
+Wait for `listening on ...`, then visit <http://127.0.0.1:18080/>. Stop with Ctrl+C. For a stable command path, `nix build .#server -o build/server` and use `build/server/bin/ram-server`. Put launcher flags (`--plan`, `--auto-width`, `--scratch-loan`, `--agent`, `--long`, `--decode`, `--lean-host`, `--q3-xl`) before upstream options such as `--port 18081`. The server uses the existing ISTA IQ3_XXS and Q8_0 PLE files in the Magnitude cache or [explicit `MODEL` and `PLE` paths](archive/runner.md#run). No Magnitude service is required.
+
+## Fastest current setup
+
+The [measured](orchestrator.md) opt-in flags for one conversation at a time. Build once, then start one of these:
+
+```sh
+nix build .#server-sparse --builders '' -o build/server-sparse
+build/server-sparse/bin/ram-server --auto-width --scratch-loan                       # chat, 64K
+build/server-sparse/bin/ram-server --auto-width --scratch-loan --agent               # coding agents, 64K
+build/server-sparse/bin/ram-server --auto-width --scratch-loan --long -c 221184      # long documents, 221K
+```
+
+Add `--plan` first to print the choice and exit. `--auto-width` picks the widest prefill batch that fits at startup, which can change wording; `--scratch-loan` does not change output. Both need one slot. `--auto-width` rejects explicit `-b`/`-ub`. Without the flags the profiles below are unchanged.
 
 ## Trying ISTA Q3_K_XL
 
@@ -43,6 +56,41 @@ curl -N http://127.0.0.1:18080/v1/chat/completions \
 The context is shared by history, tool schemas and results, thinking and visible answers. `max_tokens` limits **both** generated parts together. Check the chat client's output limit too. `finish_reason: length` can mean a client cap or exhausted context. Keep reasoning enabled and give it room; no server-side thinking cutoff or automatic context shift is requested. The UI and client can override sampling defaults.
 
 For a future common endpoint across engines, treat this as a single local backend with a configurable port and health check. Route by model ID outside this process. A manager must unload the previous model before claiming VRAM, translate URL prefixes per provider and test streaming and tool results in both protocols. Magnitude has its own daemon lifecycle. The native server does not manage it.
+
+### pi
+
+Checked with pi 1.10.0 on 22 December 2026: a two-request coding session with read, edit and shell tools at high thinking, reusing the cached prefix each turn. Merge this provider into `~/.pi/agent/models.json`:
+
+```json
+{
+  "providers": {
+    "ram": {
+      "baseUrl": "http://127.0.0.1:18080/v1",
+      "api": "openai-completions",
+      "apiKey": "local",
+      "models": [
+        {
+          "id": "qwen4",
+          "name": "Qwen4 35B-A3B (ram-altman)",
+          "reasoning": true,
+          "thinkingLevelMap": { "off": "none", "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": "xhigh", "max": null },
+          "input": ["text"],
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+          "contextWindow": 65536,
+          "maxTokens": 16384,
+          "compat": { "supportsReasoningEffort": true }
+        }
+      ]
+    }
+  }
+}
+```
+
+```sh
+pi --model ram/qwen4 --thinking high
+```
+
+Set `contextWindow` to the server's `n_ctx`: 221184 for the long setup above. To make it the default, set `"defaultProvider": "ram"` and `"defaultModel": "qwen4"` in `~/.pi/agent/settings.json`. The server is text-only and serves one request at a time, so parallel subagents queue and can evict each other's cached prefix. Only the high level was tested through pi.
 
 ## Memory and placement
 

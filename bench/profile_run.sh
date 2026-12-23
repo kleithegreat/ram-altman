@@ -6,7 +6,7 @@ name=${1:?name} size=${2:?short, medium or long} draws=${3:?draws}
 shift 4
 if [[ -n ${LD_PRELOAD:-} || -n ${!RAM_@} || -n ${!LLAMA_MOE_CACHE_@} ]]; then echo "start with a clean environment" >&2; exit 2; fi
 root="$PWD/build/w6"
-server=${SERVER:-$root/server-auto/bin/ram-server}
+server=${SERVER:-$PWD/build/server-sparse/bin/ram-server}
 case $size in
     short) prompt=(--target-tokens 9100 --seed 42) ;;
     medium) prompt=(--quote-chat-markers --target-tokens 50000 --chars-per-token 3.155368652422251 --seed "${SEED:-43}") ;;
@@ -16,7 +16,7 @@ esac
 source tools/model-paths.sh
 resolve_weights
 export MODEL PLE GIT_CEILING_DIRECTORIES="$root" GGML_BACKEND_PATH="$root/backend-sparse/lib/ggml-cuda.so"
-python3 -B bench/idle.py wait "${NEED_MIB:-9200}"
+python3 -B bench/idle.py wait "${NEED_MIB:-9200}" ${BUSY_MAX:+--busy "$BUSY_MAX"}
 python3 -B bench/idle.py watch "$root/$name.load" &
 watcher=$!
 trap 'kill "$watcher" 2>/dev/null || true' EXIT

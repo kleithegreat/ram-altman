@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 HZ_FIELDS = slice(1, 9)
@@ -60,6 +61,9 @@ def wait(need, limit, busy_max, interval=5, quiet=4):
         time.sleep(interval)
         load, free = foreign_pct(before, cpu(), 0), free_mib()
         streak = streak + 1 if free >= need and load < busy_max else 0
+        if not streak and int((time.monotonic()-start)/interval) % 6 == 1:
+            print(f"waiting for a quiet desktop: free {free}/{need} MiB, outside CPU {load}% (limit {busy_max}%)",
+                  file=sys.stderr, flush=True)
         waited = time.monotonic() - start
         if streak >= quiet or waited > limit:
             ok = streak >= quiet
