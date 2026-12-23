@@ -43,7 +43,7 @@ fi
 width=${2:?expected width}
 [[ $width =~ ^(512|576|640|768|1024)$ ]] || { echo "unknown width" >&2; exit 2; }
 ctx=221184 cache=2048 draws=128
-prompt=(--quote-chat-markers --target-tokens 200000 --chars-per-token 3.155368652422251 --seed 43)
+prompt=(--quote-chat-markers --target-tokens 200000 --chars-per-token 3.155368652422251 --seed "${WAVE6_SEED:-43}")
 if [[ $mode == smoke || $mode == pin-smoke ]]; then
     ctx=16384 cache=3900
     prompt=(--target-tokens 9100 --seed 42)
