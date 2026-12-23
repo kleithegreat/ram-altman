@@ -18,6 +18,14 @@ def cpu_energy():
     return int((RAPL / "energy_uj").read_text())
 
 
+def cpu_reading():
+    """Pair energy with its time; retry when the thread stalls between the two."""
+    while True:
+        start, used = time.monotonic(), cpu_energy()
+        if time.monotonic() - start < .005:
+            return start, used
+
+
 def cpu_watts(before, after, seconds, wrap):
     return (after - before) % (wrap + 1) / 1e6 / seconds
 
@@ -30,11 +38,12 @@ def cpu_summary(lines):
 @contextmanager
 def cpu_meter(path):
     """Log package power every 100 ms; energy_uj needs root to grant read access."""
-    wrap, energy, then, stop = int((RAPL / "max_energy_range_uj").read_text()), cpu_energy(), time.monotonic(), Event()
+    wrap, stop = int((RAPL / "max_energy_range_uj").read_text()), Event()
+    then, energy = cpu_reading()
 
     def watch(output, energy, then):
         while not stop.wait(.1):
-            now, used = time.monotonic(), cpu_energy()
+            now, used = cpu_reading()
             output.write(f"{time.time():.3f}, {cpu_watts(energy, used, now - then, wrap):.2f}\n")
             energy, then = used, now
 

@@ -55,6 +55,11 @@ class GPUAdmission(unittest.TestCase):
         self.assertAlmostEqual(gpu_meter.cpu_watts(0, 6_500_000, .1, 10**9), 65)
         self.assertAlmostEqual(gpu_meter.cpu_watts(10**9 - 999_999, 5_500_000, .1, 10**9), 65)
 
+    def test_cpu_reading_retries_after_a_stall(self):
+        with patch.object(gpu_meter, "cpu_energy", side_effect=[1, 2]), \
+                patch.object(gpu_meter.time, "monotonic", side_effect=[0, .4, .5, .501]):
+            self.assertEqual(gpu_meter.cpu_reading(), (.5, 2))
+
     def test_cpu_log(self):
         with TemporaryDirectory() as d:
             (Path(d) / "max_energy_range_uj").write_text("1000000000\n")

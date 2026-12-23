@@ -4,7 +4,7 @@
 
 **23 December 2026.** Primary: make [NemoChonk Nano](nemochonk-tuning.md) fast and reliable at **occupied** long contexts, including follow-ups. Secondary: [Nemotron Labs Cascade 3 30B A3B](cascade.md) for agent workflows only. [Qwen4 is retired](qwen4-roadmap.md); its code, measurements, decisions and uncompleted ideas remain as references. No weight dependency on it for either active track.
 
-**GPU queue stopped for hardware triage.** [Five abrupt resets](host32.md#unexplained-reset--23-december-2026), the last at 2133 MT/s with a 180 W cap. They cluster in large-prompt prefill, not general load. Next: repeat the 8K trials with `gpu_unlock` off, the leading suspect. No large-prompt runs until then. Reboot restores 320 W.
+**GPU queue open only with `gpu_unlock` off.** [Five abrupt resets](host32.md#unexplained-reset--23-december-2026) all had it on; 29 of 29 repeat launches passed with it off at 2133 MT/s and 180 W. A normal boot turns it back on, so check `journalctl -k -b | grep 'gpu_unlock: unlocked'` is empty before each queue. Memory speed and power limit are still reduced: treat speeds measured now as provisional, not new baselines.
 
 **Host:** i5-11400, RTX 3080 10 GB, 32 GB DDR4-3200. Target [**9.5 GiB total VRAM**](long-agent.md#vram-target) including desktop and driver across both active engines. Stop other model servers including Magnitude, keep the desktop quiet and run **one model process at a time**, including startup and smoke tests. Never overlap timings with builds, downloads, other benchmarks or stress tests. Preserve failed runs for triage.
 

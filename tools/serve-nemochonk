@@ -115,7 +115,7 @@ case "$CTX/$WIDTH" in # estimated non-cache use and scratch loan, MiB
     65536/256)   BASE_MIB=5440 BORROW_MIB=1265 ;;
     65536/1024)  BASE_MIB=5888 BORROW_MIB=1755 ;;
     65536/2048)  BASE_MIB=6400 BORROW_MIB=2120 ;;
-    65536/4096)  BASE_MIB=7296 BORROW_MIB=3070 ;;
+    65536/4096)  BASE_MIB=7456 BORROW_MIB=3070 ;;
     204800/2048) BASE_MIB=7488 BORROW_MIB=2450 ;;
     *) echo "--width must be 256, 1024, 2048 or 4096, or 2048 with --long" >&2; exit 2 ;;
 esac

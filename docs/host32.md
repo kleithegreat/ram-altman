@@ -63,7 +63,12 @@ This breaks the association with a single model, width or 131K allocation. The o
 
 **Leading suspect: `gpu_unlock`.** Active in every reset, installed 28 November. [Upstream #407](https://github.com/Zagitta/gpu-unlock/issues/407) reports the same version `7eb51bc` on two GA102 cards: instant unlogged resets seconds into MoE prefill, at lower power than passing runs, 5/5 with the unlock and none after removing it. That is one reporter with a different platform and two GPUs; a commenter's dual GA102 system is stable. It is a match of symptoms, not proof here. Our resets are intermittent, not on every second process.
 
-**Isolation order, one change at a time.** Keep 2133 and the 180 W cap and boot without the unlock: shut down fully (a warm reboot can retain it), then delete `gpu_unlock.targets=all` in GRUB's edit screen. Confirm no `gpu_unlock: unlocked` line in the kernel log. Repeat the 8K workload: at one reset in ten, 29 clean launches leave about a 5% chance of luck. If it still resets, check or swap the supply and cables, then test the original Corsair pair. If it stays up, restore 3200, then the stock GPU limit, separately. CPU power limits are no longer worth a trial.
+**Unlock off: 29 of 29 launches passed.** [Trials](../results/reset-trials-unlock-off.jsonl), 17:33–18:02 on 23 December, after a full power-off, with the 2133 memory setting, 180 W cap and 8K workload unchanged. `ram-hardware` measured BF16→FP32 at 59.42 TFLOP/s, against 118.58 unlocked, confirming the stock rate. GPU peaked at 218 W, with no hardware errors in the kernel log. Ignore the `cpu.max_w` values above 90 W in r11, r12, r17, r21 and r28: the meter stalled between reading the clock and the energy counter. It now retries stalled reads.
+
+- At the earlier rate of about one reset in ten, 29 clean launches have about a 5% chance. This **supports** the unlock as the cause; it does not prove it.
+- Not matched: a browser was busy during the unlocked trials, while the desktop was mostly quiet here. The pinned pool was on in all 29, but only in r05–r09 of the unlocked trials (r10 not recorded).
+
+**Next, one change at a time, unlock still off:** restore 3200 MT/s, then the stock 320 W limit, repeating the 8K trials after each. Make the change permanent by removing `gpu_unlock.targets=all` from the host configuration; until then **every normal boot turns the unlock back on**. If a reset occurs without it, check the supply and cables next, then the original Corsair pair.
 
 ## What the comparison can tell us
 
