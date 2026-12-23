@@ -33,7 +33,9 @@ The desktop powered off instantly (owner's observation) about 00:10:22 local and
 
 **Third abrupt restart, around 16:12 local.** The Cascade IQ4_NL 8K control (65,536 positions, width 2048, 3,072 MiB expert cache) created `record.json` at 16:11:53 and `server.log` at 16:11:56. Both survived as zero bytes. Last retained journal entry 16:11:09, next boot 16:12:18, filesystem journal recovery and FAT dirty bit. No shutdown sequence or logged Xid, machine check, thermal event or OOM. Exact phase and power draw unknown. The 4,864 MiB cell never started. Git objects, both launcher store paths, stock engine and both FiskQ whole-file hashes verified after reboot.
 
-This breaks the association with a single model, width or 131K allocation. The owner also observed a room light dimming; timing relative to the resets is unknown. A supply voltage drop is plausible, but neither the circuit nor the PC's power supply has been isolated. Pause sustained load pending electrical triage. GPU telemetry cannot measure wall voltage or rule out a short transient.
+This breaks the association with a single model, width or 131K allocation. The owner also observed a room light dimming; timing relative to the resets is unknown. A supply voltage drop is plausible, but neither the circuit nor the PC's power supply has been isolated. GPU telemetry cannot measure wall voltage or rule out a short transient.
+
+**Capped restart:** the owner set `sudo nvidia-smi -i 0 -pl 180` after the third reset. Verify `enforced.power.limit` before every run; persistence was disabled. [Two short IQ4_NL trials](cascade.md#180-w-cache-comparison--23-december) finished without a reset or new kernel hardware errors. Sampled GPU draw p99 / max: 177.65 / 179.99 and 184.77 / 212.86 W, temperatures ≤53.12 °C. A power limit is not an instantaneous cutoff. This does not establish stability or diagnose the power-offs. Stop on renewed dimming or hardware faults.
 
 ## What the comparison can tell us
 

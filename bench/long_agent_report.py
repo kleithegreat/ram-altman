@@ -56,9 +56,9 @@ def report(path):
         row["gpu"] = gpu_meter.summary(samples.decode().splitlines(), record["power_limit_w"])
         row["gpu"]["sha256"] = hashlib.sha256(samples).hexdigest()
         check(row["gpu"]["limit_w"] == record["power_limit_w"], "power limit")
-        row["policy"] = [line for line in record.get("policy", []) if line.startswith("ram: ")]
+        row["policy"] = [line for line in text.splitlines() if line.startswith("ram: ")]
         if record["ok"]:
-            check(any(line.startswith("ram: vram ") and line in text for line in row["policy"]), "VRAM decision")
+            check(any(line.startswith("ram: vram ") and line in record["policy"] for line in row["policy"]), "VRAM decision")
     for i, turn in enumerate(turns):
         t = turn["timings"]
         n = t["predicted_n"] - 1
@@ -73,12 +73,13 @@ def report(path):
                     check(grade(response["content"], CASES + HOLDOUT, original=BUG) == turn["grade"], "sandbox replay")
                 else:
                     advance(turn["turn"], response)
-        if record["ok"]:
-            check(turn["finish"] == ("tool_calls" if i == 0 else "stop"), "stop")
+        if record["ok"] or i < min(len(prompt), len(decode)):
             check(abs(float(prompt[i][0]) - t["prompt_ms"]) < .02 and int(prompt[i][1]) == t["prompt_n"], "prefill")
             check(abs(float(decode[i][0]) - t["predicted_ms"]) < .02 and int(decode[i][1]) == n + 1, "decode")
             if n > 0 and t["predicted_ms"] > 0:
                 check(abs(turn["committed_tps"] - 1000*n/t["predicted_ms"]) < 1e-6, "committed rate")
+        if record["ok"]:
+            check(turn["finish"] == ("tool_calls" if i == 0 else "stop"), "stop")
             if i == 0:
                 check(not t["cache_n"] and abs(t["prompt_n"] - record["target"]) <= 128, "fresh input")
             else:

@@ -28,7 +28,8 @@ def summary(lines, ceiling):
     watts, limits, temps, totals, free = zip(*rows)
     if len(set(limits)) != 1 or len(set(totals)) != 1:
         raise ValueError("GPU configuration changed during run")
-    return dict(samples=len(rows), limit_w=limits[0], max_draw_w=max(watts), max_temp_c=max(temps),
+    return dict(samples=len(rows), limit_w=limits[0], max_draw_w=max(watts),
+                p99_draw_w=sorted(watts)[int(.99*len(watts))], max_temp_c=max(temps),
                 min_free_mib=min(free), peak_used_mib=totals[0] - min(free))
 
 

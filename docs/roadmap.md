@@ -8,7 +8,7 @@
 
 **Baseline:** tuned NemoChonk `UD-Q2_K_XL`, `230bd636…`, patched `e251ff1f`, embedded template, no PLE, one 65,536 Q8_0 slot, width 4096, no speculation, temperature 1 / top-p 1 / top-k 40 / min-p .005 / seed 42. [Recorded session](nemochonk-tuning.md#checks): 49,845-token import at ~1,001 prompt tok/s, 57.1 committed tok/s answering and 54.2 on a cached follow-up, vs 64.0 on short code. The **204,800** profile (width 2048) has only passed startup and a short request. Cascade has no local inference baseline.
 
-**Next:** the [long tool-session benchmark](long-agent.md) passed the 8K NemoChonk functional check, including the sandbox and changed tool result. Verify the new VRAM target at 8K, then measure the same 50K task at both capacities before filling the larger slot. [Cascade IQ4_NL](cascade.md) passed retrieval but failed repair. Repeat the interrupted 8K cache comparison before comparing Q5_0 at matched settings.
+**Next:** the [long tool-session benchmark](long-agent.md) passed the 8K NemoChonk functional check, including the sandbox and changed tool result. Verify the new VRAM target at 8K, then measure the same 50K task at both capacities before filling the larger slot. [Capped Cascade IQ4_NL](cascade.md#180-w-cache-comparison--23-december) passed retrieval at 3072 MiB but hit the token cap before calling the tool at 4864. Investigate divergence; compare Q5_0 at the passing fixed budget.
 
 ## Optimization order
 

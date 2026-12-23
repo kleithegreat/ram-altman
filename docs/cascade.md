@@ -23,6 +23,17 @@ Selected bytes are **calculated** as 6/128 of routed tensors before caching. The
 
 **Why free VRAM can remain:** the original `--wide` control used width 2048 and a fixed 3072 MiB cache. IQ4_NL at 65,536 allocated 1,468.42 MiB model, 204.00 KV, 47.62 recurrent, 3,065.22 fixed expert cache and 944.72 compute. These sum to 5,729.98 MiB before other allocations. The 159 borrowed slots live **inside** compute. Today `--wide` selects width 2048 with [automatic cache sizing](long-agent.md#vram-target). Use `--cache-mib N` for a fixed control. The 15,834 MiB expert set still cannot fit.
 
+### 180 W cache comparison · 23 December
+
+[Hardware records](../results/cascade-cache-180w.jsonl), stock `e251ff1f`, FiskQ-IQ4_NL `fd6b1029`, template `86775a35`, no PLE or speculation, one 65,536 Q8_0 slot, width 2048. Fixture 4 retrieval only, temperature 1 / top-p .95 / top-k 0 / min-p 0 / seed 42, 4,096 generated tokens allowed per turn. Same 8,039-token uncached prompt `6710b75a…`. Fresh servers, OS cache retained, smaller cache first.
+
+| Requested / allocated MiB | Min free MiB | First turn committed tok/s | Small-batch hit % | Outcome |
+|---|---:|---:|---:|---|
+| 3072 / 3065 | 2836 | 31.23 | 61.12 | Tool, join and recall passed in 43.33 s HTTP |
+| 4864 / 4862 | 969 | 39.43 | 71.52 | No call, length stop after 110.49 s HTTP |
+
+The first turn generated 732 vs 4,096 tokens. The reasoning diverged after 234 common characters. Startup took 10.38 vs 1.43 s, and the first request read 22 MB vs zero. Both borrowed 159 slots, covering five vs three layers. Hit rates are shutdown aggregates over different work, not matched traces. **No task speedup established.** Repeat with reversed order and multiple seeds; isolate numerical divergence on a fixed prefix before attributing failure to placement. Check Q5_0 first at the passing fixed budget.
+
 **Start with FiskQ-IQ4_NL** for page-cache headroom on the 32 GB host. Compare FiskQ-Q5_0 as the higher-precision control; try bartowski if the mixed types have poor kernels or tool/quality regressions. No winner until graded at depth. Estimate raw Q8_0 KV: 6 layers × K/V × 2 heads × 128 × 34/32 = 3,264 bytes/position, **204 MiB at 65,536**, **637.5 MiB at 204,800**. F16 would be 384 and 1,200 MiB. Add recurrent state, checkpoints, CUDA pools, compute, weights, expert cache and desktop reserve; these are not peak estimates.
 
 ## Stock control and reuse boundary
