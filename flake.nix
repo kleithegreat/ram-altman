@@ -260,13 +260,18 @@
           install -Dm644 $src/LICENSE $out/share/licenses/llama.cpp/LICENSE
         '';
       };
+      # Expert pool, early routing, prefetch and kernels. See docs/nemochonk-tuning.md.
+      llamaNemochonk = llamaUpstream.overrideAttrs (_: {
+        name = "llama-nemochonk";
+        patches = [ ./nemochonk/engine.patch ];
+      });
       serverNemochonk = pkgs.runCommand "ram-nemochonk" {
         nativeBuildInputs = [ pkgs.makeWrapper ];
         meta.mainProgram = "ram-nemochonk";
       } ''
         mkdir -p $out/bin
-        ln -s ${llamaUpstream}/bin/llama-server $out/bin/llama-server
-        ln -s ${llamaUpstream}/bin/llama-cli $out/bin/llama-cli
+        ln -s ${llamaNemochonk}/bin/llama-server $out/bin/llama-server
+        ln -s ${llamaNemochonk}/bin/llama-cli $out/bin/llama-cli
         wrapProgram $out/bin/llama-server --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib
         wrapProgram $out/bin/llama-cli --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib
         install -m755 ${./tools/serve-nemochonk} $out/bin/ram-nemochonk
