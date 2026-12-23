@@ -68,7 +68,7 @@ The [fetch helper](../tools/fetch-q3-xl) resumes into the user cache and verifie
 | Readiness | `GET /health` |
 | Effective context | `GET /props` → `default_generation_settings.n_ctx` |
 
-Model ID `qwen4`. The launcher binds loopback, with no key by default. An SDK that insists on a key can use `local`. The API supports streaming chat, Responses, Messages and tool requests through llama.cpp. The harness executes tools and sends results back with the matching call ID. Include the full assistant turn, including reasoning when returned. API compatibility is route-specific; smoke tests are not an exhaustive client certification.
+Model ID `qwen4`, or `nemochonk` for [`nix run .#nemochonk`](nemochonk-tuning.md#running-it) on the same address. The launcher binds loopback, with no key by default. An SDK that insists on a key can use `local`. The API supports streaming chat, Responses, Messages and tool requests through llama.cpp. The harness executes tools and sends results back with the matching call ID. Include the full assistant turn, including reasoning when returned. API compatibility is route-specific; smoke tests are not an exhaustive client certification.
 
 ```sh
 curl -fsS http://127.0.0.1:18080/v1/models

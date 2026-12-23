@@ -14,13 +14,26 @@ The engine changes are one patch, [`nemochonk/engine.patch`](../nemochonk/engine
 ## Running it
 
 ```sh
-nix run .#server-nemochonk                          # 65,536 positions, 4096-token prompt batches
-nix run .#server-nemochonk -- --long                # 204,800 positions
-nix run .#server-nemochonk -- --host-pool 26624     # about 5% faster, leaves little memory for the desktop
-nix run .#server-nemochonk -- --host-pool off       # no pinned memory
+nix run .#nemochonk                          # 65,536 positions, 4096-token prompt batches
+nix run .#nemochonk -- --long                # 204,800 positions
+nix run .#nemochonk -- --host-pool 26624     # about 5% faster, leaves little memory for the desktop
+nix run .#nemochonk -- --host-pool off       # no pinned memory
 ```
 
-The launcher's own options must come before any llama-server option. By default the server **pins the available memory minus 4 GiB** (24 to 25 GiB on an idle desktop) and keeps it until it stops. Pinned memory cannot be swapped out. About 2.5 to 3 GiB stayed available during the runs, so stop the server before heavy desktop work or give it a smaller pool. Startup takes 17 to 24 s instead of 2 to 7. Generation also reads about 12 MB per token from the SSD, against 1 MB for the stock engine with a warm page cache.
+Open [Llama Chat](http://127.0.0.1:18080/) or use model `nemochonk` with the [same API addresses as Qwen4](serving.md#clients). Both models use port 18080, so stop one before starting the other. The page is built from the pinned upstream source and embedded in the server. Serving it with `--path` was rejected: Nix dates every file 1970 and that route sends no cache rule, so a browser could keep one model's page after a switch. The GGUF lists a 1,048,576-position context; the limits here are what fits in VRAM.
+
+The launcher's own options must come before any llama-server option. By default the server **pins the available memory minus 4 GiB** (24 to 25 GiB on an idle desktop) and keeps it until it stops. Pinned memory cannot be swapped out. About 2.5 to 3 GiB stayed available during the runs, so stop the server before heavy desktop work. Startup takes 17 to 24 s instead of 2 to 7. Generation also reads about 12 MB per token from the SSD, against 1 MB for the stock engine with a warm page cache.
+
+**A small pool is worse than none.** The pool takes memory from the page cache and misses go to the SSD. One short run each on 23 December, desktop in use, `math` for 100 tokens then `code` for 300, greedy:
+
+| `--host-pool` | `code` tok/s | SSD reads during `code` |
+|---|---:|---:|
+| `auto` (23.1 GiB) | 57.4 | 9.4 GB |
+| `16384` | 29.5 | 34.2 GB |
+| `off`, page cache partly cold | 24.4 | 5.6 GB |
+| `8192` | 10.9 | 100.7 GB |
+
+Use `auto`, or `off` when the desktop needs the memory.
 
 ## Decode steps
 

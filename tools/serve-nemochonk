@@ -38,7 +38,7 @@ while (( $# )); do
             echo "Default model store: \$HOME/.magnitude/models/hub/models--unsloth--NemoChonk-Nano-95B-A7B-Preview-GGUF/"
             echo "Defaults: 127.0.0.1:18080, 65536 Q8_0 KV (--long: 204800), b/ub 4096 (--long: 2048), temp 1.0, top_p 1.0, min_p 0.005"
             echo "--width sets the prompt batch and an expert cache for the same VRAM; generation borrows the prompt scratch back"
-            echo "Host pool: pinned memory for experts; auto takes the available memory minus 4 GiB, or none below 20 GiB"
+            echo "Host pool: pinned memory for experts; auto takes the available memory minus 4 GiB, or none below 20 GiB; small pools (8192) are slower than off"
             echo "Default env: LLAMA_MOE_CACHE_IN_GRAPH=0, LLAMA_MOE_CACHE_ASYNC=1, LLAMA_MOE_CACHE_GUESS=24, LLAMA_MOE_CACHE_PREFETCH=2, GGML_OP_OFFLOAD_MIN_BATCH=6"
             exec "$(dirname "$0")/llama-server" --help
             ;;

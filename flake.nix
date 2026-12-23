@@ -260,10 +260,23 @@
           install -Dm644 $src/LICENSE $out/share/licenses/llama.cpp/LICENSE
         '';
       };
+      # Llama Chat from the same revision; the server build embeds it.
+      uiNemochonk = pkgs.stdenv.mkDerivation {
+        name = "llama-chat-e251ff1f";
+        src = "${llama-upstream}/ui";
+        sourceRoot = "ui/apps/chat";
+        nativeBuildInputs = [ pkgs.nodejs_latest pkgs.importNpmLock.linkNodeModulesHook ];
+        npmDeps = pkgs.importNpmLock.buildNodeModules {
+          npmRoot = "${llama-upstream}/ui/apps/chat";
+          nodejs = pkgs.nodejs_latest;
+        };
+        installPhase = "LLAMA_UI_OUT_DIR=$out npm run build --offline";
+      };
       # Expert pool, early routing, prefetch and kernels. See docs/nemochonk-tuning.md.
       llamaNemochonk = llamaUpstream.overrideAttrs (_: {
         name = "llama-nemochonk";
         patches = [ ./nemochonk/engine.patch ];
+        postPatch = "cp -r --no-preserve=mode ${uiNemochonk} ui/apps/chat/dist";
       });
       serverNemochonk = pkgs.runCommand "ram-nemochonk" {
         nativeBuildInputs = [ pkgs.makeWrapper ];
@@ -306,6 +319,12 @@
         agent = "Qwen4 server for coding agents, 64K context";
         long = "Qwen4 server for long documents, 221K context";
         max = "Qwen4 server with the largest context that fits, slower";
+      } // {
+        nemochonk = {
+          type = "app";
+          program = "${serverNemochonk}/bin/ram-nemochonk";
+          meta.description = "NemoChonk server, 64K context (205K with --long)";
+        };
       };
       checks.${system} = {
         inherit runner cpu scratch cache-replay probe;

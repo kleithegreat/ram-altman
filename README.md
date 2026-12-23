@@ -1,6 +1,6 @@
 # ram-altman
 
-Local Qwen4 chat and agent inference on the i5-11400, RTX 3080 10 GB and [32 GB DDR4-3200 host](docs/host32.md) (with [16 GB historical controls](docs/INDEX.md#archived-project-history)). The native `llama.cpp` server uses an SM86 CUDA backend, demand paging and a GPU expert cache. Default weights: **ISTA IQ3_XXS with Q8_0 PLE**.
+Local Qwen4 and NemoChonk chat and agent inference on the i5-11400, RTX 3080 10 GB and [32 GB DDR4-3200 host](docs/host32.md) (with [16 GB historical controls](docs/INDEX.md#archived-project-history)). The native `llama.cpp` server uses an SM86 CUDA backend, demand paging and a GPU expert cache. Qwen4 weights: **ISTA IQ3_XXS with Q8_0 PLE**. [NemoChonk Nano](docs/nemochonk-tuning.md) `UD-Q2_K_XL` runs on its own patched upstream build.
 
 ## Serve on NixOS
 
@@ -12,9 +12,10 @@ nix run .#chat           # 64K
 nix run .#agent          # coding agents, 64K
 nix run .#long           # long documents, 221K
 nix run .#max            # largest context that fits, slower
+nix run .#nemochonk      # NemoChonk Nano, 64K; add -- --long for 205K
 ```
 
-These presets use the opt-in flags with the [fastest measured prefill](docs/orchestrator.md) for one conversation at a time. Open [Llama Chat](http://127.0.0.1:18080/) or use model `qwen4` with OpenAI base URL `http://127.0.0.1:18080/v1` or Anthropic base URL `http://127.0.0.1:18080`. Run `python3 bench/serve_smoke.py` in another terminal to check the APIs and a tool round trip. For the pi harness use [this config](docs/serving.md#pi).
+The first four run Qwen4 and use the opt-in flags with the [fastest measured prefill](docs/orchestrator.md) for one conversation at a time. Open [Llama Chat](http://127.0.0.1:18080/) for whichever model is running, or use model `qwen4` or `nemochonk` with OpenAI base URL `http://127.0.0.1:18080/v1` or Anthropic base URL `http://127.0.0.1:18080`. Run `python3 bench/serve_smoke.py` (`--model nemochonk` for NemoChonk) in another terminal to check the APIs and a tool round trip. For the pi harness use [this config](docs/serving.md#pi).
 
 ## Current highlights
 
