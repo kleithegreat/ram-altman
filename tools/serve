@@ -8,16 +8,18 @@ while (( $# )); do
         --server-fit) export RAM_SERVER_FIT=1 ;;
         --auto-width) export RAM_AUTO_WIDTH=1 RAM_SERVER_FIT=1 ;;
         --scratch-loan) export RAM_SCRATCH_LOAN=1 ;;
+        --max-context) export RAM_MAX_CONTEXT=1 ;;
         --lean-host) export RAM_LEAN_HOST=1 ;;
         --decode) export RAM_DECODE_PROFILE=1 ;;
         --agent) export RAM_AGENT_PROFILE=1 ;;
         --long) export RAM_LONG_CONTEXT=1 ;;
         -h|--help)
-            echo "ram-server [--plan] [--server-fit] [--auto-width] [--scratch-loan] [--agent|--long] [--decode|--lean-host] [--q3-xl] [llama-server options]"
+            echo "ram-server [--plan] [--server-fit] [--auto-width] [--scratch-loan] [--max-context] [--agent|--long] [--decode|--lean-host] [--q3-xl] [llama-server options]"
             echo "  --plan    show GPU placement and exit"
             echo "  --server-fit  size scratch for one plain generation slot (experimental)"
             echo "  --auto-width  widen prefill at startup when the expert cache keeps its floor (experimental)"
             echo "  --scratch-loan  cache evicted experts in idle compute scratch during decode (experimental)"
+            echo "  --max-context  largest context that fits, slower prefill (with --auto-width --long)"
             echo "  --agent   65536 F16, 1024-token batches and eight closely spaced checkpoints"
             echo "  --long    262144 positions, Q8_0 KV/index (default: 65536 F16)"
             echo "  --lean-host  favor more static GPU layers within the same budget"
@@ -41,7 +43,7 @@ slots=(--parallel 1)
 for arg in "$@"; do
     case "$arg" in
         -np|--parallel|-np=*|--parallel=*) slots=() ;;
-        --plan|--server-fit|--auto-width|--scratch-loan|--lean-host|--decode|--agent|--long|--q3-xl)
+        --plan|--server-fit|--auto-width|--scratch-loan|--max-context|--lean-host|--decode|--agent|--long|--q3-xl)
             echo "Put $arg before llama-server options such as --parallel or -c" >&2
             exit 1 ;;
     esac

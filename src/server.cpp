@@ -18,6 +18,7 @@
 #include <thread>
 #include <utility>
 #include <unistd.h>
+#include <tuple>
 #include <vector>
 
 // Embedded entry points from pinned tools/server/server.cpp and server-stream.cpp.
@@ -62,13 +63,14 @@ static bool decode_headroom() {
     return false;
 }
 
-static common_memory_breakdown_row measure(common_params & p) {
+static common_memory_breakdown_row measure(common_params & p, uint32_t * limit = nullptr) {
     auto mp = common_model_params_to_llama(p);
     auto cp = common_context_params_to_llama(p);
     // Match server_output_limits for one plain slot; see docs/wave5.md.
     if (std::getenv("RAM_SERVER_FIT")) cp.n_outputs_max = cp.n_outputs_max_per_seq = 1;
     uint32_t trained, actual;
     auto rows = common_fit_measure(p.model.get_paths(), &mp, &cp, &trained, &actual, GGML_LOG_LEVEL_ERROR);
+    if (limit) *limit = trained;
     if (actual != uint32_t(p.n_ctx) || actual > trained)
         throw std::runtime_error("use a context aligned to 256 tokens within the model's trained window");
     if (rows.empty() || rows.front().kind != common_memory_breakdown_row::DEVICE ||
@@ -96,6 +98,29 @@ static void plan(common_params & p) {
         const int64_t fixed = row.model + row.context + row.compute;
         return (row.free - fixed) / MiB - reserve - pools;
     };
+
+    // Largest context that leaves room for 512-wide prefill; see docs/serving.md.
+    if (std::getenv("RAM_MAX_CONTEXT")) {
+        constexpr int step = 8192;
+        const auto batch = std::pair(p.n_batch, p.n_ubatch);
+        const int64_t need = (requested ? requested : 512 + 32) + 32; // Free VRAM moves between measurements.
+        uint32_t trained;
+        p.n_batch = p.n_ubatch = 512;
+        pools = 48;
+        place(0);
+        p.n_ctx = step;
+        if (budget(measure(p, &trained)) < need) throw std::runtime_error("not enough free VRAM for any context");
+        int lower = 1, upper = trained/step + 1;
+        while (upper - lower > 1) {
+            const int mid = (upper + lower) / 2;
+            p.n_ctx = mid*step;
+            (budget(measure(p)) >= need ? lower : upper) = mid;
+        }
+        p.n_ctx = lower*step;
+        std::tie(p.n_batch, p.n_ubatch) = batch;
+        pools = 0;
+        std::fprintf(stderr, "ram: decision context=%d trained=%u\n", p.n_ctx, trained);
+    }
 
     int layers = 0;
     common_memory_breakdown_row row;
@@ -259,6 +284,10 @@ int main(int argc, char ** argv) try {
             std::pair(p.n_batch, p.n_ubatch) != profile_batch)
             throw std::runtime_error("--auto-width requires one slot, without --lean-host or explicit -b/-ub");
     }
+    if (const char * mode = std::getenv("RAM_MAX_CONTEXT")) {
+        if (std::string_view(mode) != "1" || !std::getenv("RAM_AUTO_WIDTH") || !std::getenv("RAM_LONG_CONTEXT") || p.n_ctx != 262144)
+            throw std::runtime_error("--max-context requires --auto-width and --long, without -c");
+    }
     if (const char * prime = std::getenv("RAM_PRIME_SLOTS")) {
         if (std::string_view(prime) != "1" || p.n_parallel != 2)
             throw std::runtime_error("prefix priming requires RAM_PRIME_SLOTS=1 and --parallel 2");
@@ -302,8 +331,8 @@ int main(int argc, char ** argv) try {
     }
     llama_backend_init();
     llama_numa_init(p.numa);
-    std::fprintf(stderr, "ram: slots=%d ctx_per_slot=%d\n", p.n_parallel, p.n_ctx / p.n_parallel);
     plan(p);
+    std::fprintf(stderr, "ram: slots=%d ctx_per_slot=%d\n", p.n_parallel, p.n_ctx / p.n_parallel);
     std::fprintf(stderr, "ram: batch=%d ubatch=%d checkpoints=%d min_step=%d readahead=%s\n",
                  p.n_batch, p.n_ubatch, p.n_ctx_checkpoints, p.checkpoint_min_step, policy.data());
     const char * offload = std::getenv("GGML_OP_OFFLOAD_MIN_BATCH");

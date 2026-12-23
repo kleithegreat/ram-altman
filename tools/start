@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Presets behind `nix run .#chat`, `.#agent`, `.#long` and `.#max`. See docs/serving.md.
+set -euo pipefail
+preset=${1:?chat, agent, long or max}
+shift
+flags=(--auto-width --scratch-loan) context=()
+case "$preset" in
+    chat) ;;
+    agent) flags+=(--agent) ;;
+    long) flags+=(--long) context=(-c 221184) ;;
+    max) flags+=(--long --max-context) ;;
+    *) echo "unknown preset $preset" >&2; exit 2 ;;
+esac
+for arg in "$@"; do
+    case "$arg" in -c|--ctx-size|-c=*|--ctx-size=*) context=() ;; esac
+done
+exec "${RAM_SERVER:?}" "${flags[@]}" "$@" "${context[@]}"

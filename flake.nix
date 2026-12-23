@@ -7,7 +7,7 @@
       flake = false;
     };
   };
-  outputs = { nixpkgs, llama-upstream, ... }:
+  outputs = { self, nixpkgs, llama-upstream, ... }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; config.allowUnfree = true; };
@@ -289,6 +289,18 @@
         server-nemochonk = serverNemochonk;
         default = runner;
         profile = mkRunner true;
+      };
+      apps.${system} = builtins.mapAttrs (preset: description: {
+        type = "app";
+        program = toString (pkgs.writeShellScript "ram-${preset}" ''
+          RAM_SERVER=${self.packages.${system}.server-sparse}/bin/ram-server exec ${pkgs.bash}/bin/bash ${./tools/start} ${preset} "$@"
+        '');
+        meta = { inherit description; };
+      }) {
+        chat = "Qwen4 server, 64K context";
+        agent = "Qwen4 server for coding agents, 64K context";
+        long = "Qwen4 server for long documents, 221K context";
+        max = "Qwen4 server with the largest context that fits, slower";
       };
       checks.${system} = {
         inherit runner cpu scratch cache-replay probe;
