@@ -1,6 +1,6 @@
 # Wave 6 · Qwen4 bulk prefill
 
-**Status: measured 22 December 2026.** Equal `-b/-ub 1024` cut warm 200K prefill **339.9 → 206.6 s (1.65×)** at the same 0 + 2,048 MiB experts and 768 MiB reserve. 768 gave 1.33×. Pinned staging did not help. **The default stays at 512** until the [seed comparison](#complete-answers) shows whether wider prefill changes reasoning. Start with plain eager memory: the Wave 5 FIFO first opens *after* prefill.
+**Status: measured 22 December 2026.** Equal `-b/-ub 1024` cut warm 200K prefill **339.9 → 206.6 s (1.65×)** at the same 0 + 2,048 MiB experts and 768 MiB reserve. 768 gave 1.33×. Pinned staging did not help. 512 is the **benchmark control**, not a shipped default: `--long` still uses 128/128 and has not been timed here. Keep the profiles unchanged until the [seed comparison](#complete-answers) shows whether wider prefill changes reasoning. Start with plain eager memory: the Wave 5 FIFO first opens *after* prefill.
 
 ## Measured results
 
