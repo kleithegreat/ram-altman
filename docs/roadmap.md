@@ -8,7 +8,7 @@
 
 **Baseline:** tuned NemoChonk `UD-Q2_K_XL`, `230bd636…`, patched `e251ff1f`, embedded template, no PLE, one 65,536 Q8_0 slot, width 4096, no speculation, temperature 1 / top-p 1 / top-k 40 / min-p .005 / seed 42. [Recorded session](nemochonk-tuning.md#checks): 49,845-token import at ~1,001 prompt tok/s, 57.1 committed tok/s answering and 54.2 on a cached follow-up, vs 64.0 on short code. The **204,800** profile (width 2048) has only passed startup and a short request. Cascade has no local inference baseline.
 
-**Next:** validate the [long tool-session benchmark](long-agent.md) at 8K, then measure the same 50K task at both capacities before filling the larger slot. Do not infer speed at depth from context allocation.
+**Next:** the [long tool-session benchmark](long-agent.md) passed the 8K NemoChonk functional check, including the sandbox and changed tool result. Measure the same 50K task at both capacities before filling the larger slot. Do not infer speed at depth from context allocation.
 
 ## Optimization order
 

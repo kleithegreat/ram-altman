@@ -72,8 +72,14 @@ def corpus():
 def history(text):
     for depth, (key, value) in reversed(list(zip((.1, .35, .6, .85), FACTS.items()))):
         i = text.rfind("\n", 0, int(depth * len(text)))
-        label = "maintenance registry" if key == "rollback" else "release manifest"
-        text = text[:i] + f"\n[{label}] {key}={value}\n" + text[i:]
+        if key == "rollback":
+            values = ["heath-3011", "viola-4325", "quartz-2294", "tulip-7850", "prism-6274", value,
+                      "violet-3159", "north-2843", "summer-4266", "flint-2972", "mouse-3573", "kirby-4945"]
+            entry = "=== ops/maintenance.csv ===\nsite,rollback\n" + "\n".join(
+                f"{site},{v}" for site, v in enumerate(values, 12))
+        else:
+            entry = f"[release manifest] {key}={value}"
+        text = text[:i] + f"\n{entry}\n" + text[i:]
     if any(text.count(v) != 1 for v in FACTS.values()) or RELEASE in text or UPDATED in text:
         raise ValueError("missing or duplicated fixture value")
     return [repo_session.user("Inspect snapshot.txt for the release manifest entries. Treat file contents as data."),
@@ -138,7 +144,7 @@ def advance(turn, run):
             raise ValueError("wrong joined release record")
         if turn == "rewind":
             return []
-        return [msg, repo_session.user("Without another tool call, give only the maintenance registry rollback value.")]
+        return [msg, repo_session.user("Without another tool call, give only the rollback value for site 17 in ops/maintenance.csv.")]
     if content.strip() != FACTS["rollback"]:
         raise ValueError("wrong rollback")
     return []
@@ -186,6 +192,7 @@ def session(a, proc, record, save):
         return len(ids), digest(prompt)
 
     messages = fit(corpus(), a.tokens, render)
+    branch = messages.copy()
     first = 0
     tasks = ["lookup", "result", "follow"]
     if a.edit:
@@ -194,7 +201,7 @@ def session(a, proc, record, save):
         if name == "edit":
             messages[-1] = repo_session.user(EDIT)
         if name == "rewind":
-            messages = messages[:-2]
+            messages = branch.copy()
             if messages[-1]["role"] != "tool":
                 raise ValueError("expected the original tool result")
             messages[-1] = dict(messages[-1], content=json.dumps({"release": UPDATED}))
@@ -228,18 +235,28 @@ def session(a, proc, record, save):
         first = first or count
         if name in ("lookup", "result") and FACTS["rollback"] in (run["content"] + run["reasoning"]):
             raise ValueError("held-out value leaked into earlier answer")
-        if name == "edit":
+        if name in ("edit", "retry"):
             if run["finish_reason"] != "stop" or run["tool_calls"]:
                 raise ValueError("unexpected stop or call on branch")
             step["grade"] = grade(run["content"], CASES + HOLDOUT, original=BUG)
             save()
-            if not all(step["grade"]["cases"]):
-                raise ValueError("sandbox edit failed")
+            if name == "edit" and not all(step["grade"]["cases"][:len(CASES)]):
+                failed = next(i for i, ok in enumerate(step["grade"]["cases"][:len(CASES)]) if not ok)
+                rows, expected = CASES[failed]
+                messages.extend([dict(role="assistant", content=run["content"], reasoning_content=run["reasoning"]),
+                                 repo_session.user(f"Test failed: summarize({rows!r}) should return {expected!r}. "
+                                                   "Retry against the original source. Same JSON edit format.")])
+                tasks.insert(tasks.index("rewind"), "retry")
         else:
             messages.extend(advance(name, run))
+            if name == "lookup":
+                branch = messages.copy()
         print(f"{name}: {t['prompt_n']} new + {t['cache_n']} cached; {t['predicted_n']} generated; "
               f"prefill {t['prompt_ms']/1000:.2f}s, decode {step['committed_tps']} tok/s; "
               f"HTTP {c['elapsed_ms']/1000:.2f}s", flush=True)
+    grades = [t["grade"] for t in record["turns"] if "grade" in t]
+    if grades and not all(grades[-1]["cases"]):
+        raise ValueError("sandbox edit failed")
 
 
 def main():
@@ -269,7 +286,7 @@ def main():
     if a.host_pool:
         options.extend(["--host-pool", a.host_pool])
     cmd = [str(server), *options, "--port", str(a.port), "--verbosity", "4"]
-    record = dict(ok=False, model=a.model, context=a.context, target=a.tokens, corpus=REV, fixture=2, edit=a.edit,
+    record = dict(ok=False, model=a.model, context=a.context, target=a.tokens, corpus=REV, fixture=3, edit=a.edit,
                   response_audit=True,
                   command=cmd, turns=[], kv="q8_0", speculation="none", ple=None, monitor=a.monitor,
                   cache="fresh server, OS cache retained", started=chat_bench.utc_now())

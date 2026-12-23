@@ -24,6 +24,8 @@ def report(path):
 
     turns = record["turns"]
     expected = ["lookup", "result", "follow"] + (["edit", "rewind"] if record.get("edit") else [])
+    if any(t["turn"] == "retry" for t in turns):
+        expected.insert(-1, "retry")
     releases = re.findall(r"stop processing: n_tokens = \d+, truncated = (\d+)", text)
     if record["ok"]:
         check([t["turn"] for t in turns] == expected, "turn order")
@@ -58,7 +60,7 @@ def report(path):
                   == turn["response_sha256"], "response hash")
             if record["ok"]:
                 check_counts(response, t["prompt_n"] + t["cache_n"], turns[0]["timings"]["prompt_n"] if i else 0)
-                if turn["turn"] == "edit":
+                if turn["turn"] in ("edit", "retry"):
                     check(grade(response["content"], CASES + HOLDOUT, original=BUG) == turn["grade"], "sandbox replay")
                 else:
                     advance(turn["turn"], response)
@@ -72,7 +74,7 @@ def report(path):
                 check(not t["cache_n"] and abs(t["prompt_n"] - record["target"]) <= 128, "fresh input")
             else:
                 check(t["cache_n"] >= .9 * turns[0]["timings"]["prompt_n"], "reuse")
-            if turn["turn"] == "edit":
+            if turn["turn"] == "retry" or (turn["turn"] == "edit" and "retry" not in expected):
                 check(turn["grade"]["cases"] == [True] * 11, "repair")
         part = {k: turn[k] for k in ("turn", "finish", "prompt_sha256", "response_sha256", "read_bytes",
                                     "major_faults", "swap_kib", "reasoning_chars", "content_chars", "grade", "load") if k in turn}
