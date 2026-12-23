@@ -27,8 +27,11 @@ These [presets](../tools/start) run `.#server-sparse` with `--auto-width --scrat
 | Context | Width | Expert cache MiB | Prefill s | Early decode tok/s | HTTP s |
 |---:|---:|---:|---:|---:|---:|
 | 65,536 F16 (`--agent`) | 4,096 | 2,190 | 25.19 | 70.29 | 39.76 |
+| 131,072 Q8_0* | 4,096 | 1,728 | 26.54 | 76.74 | 39.89 |
 | 221,184 Q8_0 | 1,024 | 819 | 54.64 | 52.30 | 74.22 |
 | 262,144 Q8_0 | 512 | 641 | 94.73 | 49.78 | 115.30 |
+
+\* Run later on a quieter desktop with more free VRAM, so it is not a fair ranking against the 64K row. [Records](../results/orchestrator-context.jsonl).
 
 `--max-context` searches in 8,192-position steps for the largest window that still allows 512-wide prefill. The result moves with free VRAM (270,336 with 8,654 MiB free), so match the client's context setting to the printed `ctx_per_slot`. It has been planned but **not run under load**. `--auto-width` picks the widest prefill batch that fits at startup, which can change wording; `--scratch-loan` does not change output. Both need one slot. `--auto-width` rejects explicit `-b`/`-ub`. Without the flags the profiles below are unchanged.
 

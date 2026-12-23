@@ -25,6 +25,7 @@ The desktop powered off instantly (owner's observation) about 00:10:22 local and
 
 - **Running:** `bench/profile_run.sh x131 medium 1024 -- --auto-width --scratch-loan --long -c 131072`, started seconds earlier (its log and load samples were never written to disk), with a browser open. `nix run .#chat` was started just before; its API checks did not run because of a wrong option. The planned width was 4,096 with 2,338 MiB of compute scratch and 1,280 MiB reserve. This combination had not been run before.
 - **Logs:** no shutdown sequence, Xid, machine check, out-of-memory, lockup or I/O error. A sudden reset can lose the last seconds of log, so this does not rule out any of them.
+- **Repeat:** the same command completed at 00:34 with the stock limit. GPU draw sampled about every 50 ms: median 204, p99 283, maximum 284 W, 50 °C. Sampling this slow cannot see millisecond spikes. One pass does not establish stability.
 - **After:** ext4 journal recovery only. Git objects and the server's store paths verify. Working-tree changes survived.
 - **Candidates, untested:** an instant power-off fits power delivery best, such as the supply tripping on a GPU transient (320 W limit). The mixed DIMMs or a driver fault remain possible. The supply is an NZXT C650 (650 W, 2021); NVIDIA recommends 750 W for this card. The owner chose not to cap GPU power, so later runs use the stock 320 W limit. Follow the triage rule above before more long runs; do not treat `-c 131072` as safe or as the cause.
 
