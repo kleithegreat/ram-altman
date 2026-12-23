@@ -278,18 +278,20 @@
         patches = [ ./engines/nemochonk/engine.patch ];
         postPatch = "cp -r --no-preserve=mode ${uiNemochonk} ui/apps/chat/dist";
       });
-      serverNemochonk = pkgs.runCommand "ram-nemochonk" {
+      mkUpstreamServer = name: engine: launcher: pkgs.runCommand "ram-${name}" {
         nativeBuildInputs = [ pkgs.makeWrapper ];
-        meta.mainProgram = "ram-nemochonk";
+        meta.mainProgram = "ram-${name}";
       } ''
         mkdir -p $out/bin
-        ln -s ${llamaNemochonk}/bin/llama-server $out/bin/llama-server
-        ln -s ${llamaNemochonk}/bin/llama-cli $out/bin/llama-cli
+        ln -s ${engine}/bin/llama-server $out/bin/llama-server
+        ln -s ${engine}/bin/llama-cli $out/bin/llama-cli
         wrapProgram $out/bin/llama-server --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib
         wrapProgram $out/bin/llama-cli --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib
-        install -m755 ${./tools/serve-nemochonk} $out/bin/ram-nemochonk
+        install -m755 ${launcher} $out/bin/ram-${name}
         substitute ${./tools/model-lock.sh} $out/bin/model-lock.sh --replace-fail 'flock -n' '${pkgs.util-linux}/bin/flock -n'
       '';
+      serverNemochonk = mkUpstreamServer "nemochonk" llamaNemochonk ./tools/serve-nemochonk;
+      serverCascade = mkUpstreamServer "cascade" llamaUpstream ./tools/serve-cascade;
     in {
       packages.${system} = rec {
         inherit hardware backend cpu probe trace scratch kv-growth cache-replay;
@@ -306,6 +308,7 @@
         server-sparse = mkServer backend-sparse;
         llama-upstream = llamaUpstream;
         server-nemochonk = serverNemochonk;
+        server-cascade = serverCascade;
         default = runner;
         profile = mkRunner true;
       };
@@ -323,6 +326,11 @@
         max = "Qwen4 server with the largest context that fits, slower";
       } // {
         default = self.apps.${system}.nemochonk;
+        cascade = {
+          type = "app";
+          program = "${serverCascade}/bin/ram-cascade";
+          meta.description = "Experimental Cascade 3 agent API on stock llama.cpp";
+        };
         nemochonk = {
           type = "app";
           program = "${serverNemochonk}/bin/ram-nemochonk";

@@ -1,0 +1,26 @@
+{
+  "FiskQ-IQ4_NL": {
+    "repo": "0xref/Nemotron-Labs-Cascade-3-30B-A3B-FiskQ-GGUF",
+    "revision": "fd6b1029c9f1d49ffa9c830bfe806ebef840be0e",
+    "bytes": 18525105184,
+    "sha256": "f0281a3684dcbb7454d00b109bc33f29ac93de040b8f057b8ab5508b5f0e2b5b"
+  },
+  "FiskQ-Q5_0": {
+    "repo": "0xref/Nemotron-Labs-Cascade-3-30B-A3B-FiskQ-GGUF",
+    "revision": "fd6b1029c9f1d49ffa9c830bfe806ebef840be0e",
+    "bytes": 21821603872,
+    "sha256": "e488e44ebb722acd0e8be9b1329bdf78ea2f6ad6d7358d08e1e920ea253246ab"
+  },
+  "Q4_K_S": {
+    "repo": "bartowski/Nemotron-Labs-Cascade-3-30B-A3B-GGUF",
+    "revision": "c7f1d2f6a84bee199e8f31f2d7ae92b308beb1f5",
+    "bytes": 22447528192,
+    "sha256": "93c917fa84ee2c02ff9bb04fc10d708ee3d9d97668df8f9db5769f85e5152a04"
+  },
+  "Q4_K_M": {
+    "repo": "bartowski/Nemotron-Labs-Cascade-3-30B-A3B-GGUF",
+    "revision": "c7f1d2f6a84bee199e8f31f2d7ae92b308beb1f5",
+    "bytes": 24725747968,
+    "sha256": "03a38c83897fe361cd2f30dd0e53c86dcbe76049191f590ef5c2ab279415501a"
+  }
+}
