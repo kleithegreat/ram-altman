@@ -1,6 +1,7 @@
 #include "arg.h"
 #include "common.h"
 #include "fit.h"
+#include "loan.hpp"
 #include "staging.hpp"
 
 #include <atomic>
@@ -15,6 +16,7 @@
 #include <string_view>
 #include <sys/eventfd.h>
 #include <thread>
+#include <utility>
 #include <unistd.h>
 #include <vector>
 
@@ -96,7 +98,31 @@ static void plan(common_params & p) {
 
     int layers = 0;
     common_memory_breakdown_row row;
-    if (auto_layers && std::getenv("RAM_LEAN_HOST")) {
+    // Prefer wide prefill while the expert cache keeps its floor; see docs/orchestrator.md.
+    bool widened = false;
+    if (std::getenv("RAM_AUTO_WIDTH")) {
+        const int batch = p.n_batch, ubatch = p.n_ubatch;
+        const int64_t floor = std::getenv("RAM_DECODE_PROFILE") ? 3800 + 32 : target;
+        const bool host = !auto_layers || decode_headroom();
+        if (!host) std::fprintf(stderr, "ram: decision width=%d reason=host-headroom\n", ubatch);
+        for (int width : {1024, 768, 512, 256}) {
+            if (!host || width <= ubatch) break;
+            p.n_batch = p.n_ubatch = width;
+            place(0);
+            row = measure(p);
+            widened = budget(row) >= floor;
+            std::fprintf(stderr, "ram: decision width=%d compute=%zu available_for_experts=%ld floor=%ld %s\n",
+                         width, row.compute/MiB, budget(row), floor, widened ? "selected" : "rejected");
+            if (widened) break;
+        }
+        if (!widened) {
+            p.n_batch = batch;
+            p.n_ubatch = ubatch;
+        }
+    }
+    if (widened) {
+        // The accepted measurement already describes this dynamic-only placement.
+    } else if (auto_layers && std::getenv("RAM_LEAN_HOST")) {
         // Find the largest static suffix that leaves room for the target cache.
         int upper = 11;
         while (upper - layers > 1) {
@@ -207,6 +233,7 @@ int main(int argc, char ** argv) try {
         p.cache_type_k = p.cache_type_v = GGML_TYPE_Q8_0;
         p.fit_params_target.front() = 1280*MiB;
     }
+    const auto profile_batch = std::pair(p.n_batch, p.n_ubatch);
     if (!common_params_parse(argc, argv, p, LLAMA_EXAMPLE_SERVER)) return 1;
     if (!ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU))
         throw std::runtime_error("CUDA backend unavailable");
@@ -221,6 +248,11 @@ int main(int argc, char ** argv) try {
         if (std::getenv("RAM_LEAN_HOST") || p.moe_cache_size ||
             (!p.tensor_buft_overrides.empty() && p.tensor_buft_overrides.front().pattern))
             throw std::runtime_error("use --decode without --lean-host, explicit expert budgets or tensor placement");
+    }
+    if (const char * mode = std::getenv("RAM_AUTO_WIDTH")) {
+        if (std::string_view(mode) != "1" || p.n_parallel != 1 || std::getenv("RAM_LEAN_HOST") ||
+            std::pair(p.n_batch, p.n_ubatch) != profile_batch)
+            throw std::runtime_error("--auto-width requires one slot, without --lean-host or explicit -b/-ub");
     }
     if (const char * prime = std::getenv("RAM_PRIME_SLOTS")) {
         if (std::string_view(prime) != "1" || p.n_parallel != 2)
@@ -257,6 +289,12 @@ int main(int argc, char ** argv) try {
         if (parsed != std::string_view(value).size() || ram_cache_max_batch < 1 || ram_cache_max_batch > 32)
             throw std::runtime_error("RAM_CACHE_MAX_BATCH must be in [1,32]");
     }
+    if (const char * loan = std::getenv("RAM_SCRATCH_LOAN")) {
+        if (std::string_view(loan) != "1" || ram_async_moe || std::getenv("RAM_STAGING_MIB"))
+            throw std::runtime_error("RAM_SCRATCH_LOAN=1 requires direct synchronous expert uploads");
+        ram_scratch_loan.enabled = true;
+        std::fprintf(stderr, "ram: scratch loan enabled\n");
+    }
     llama_backend_init();
     llama_numa_init(p.numa);
     std::fprintf(stderr, "ram: slots=%d ctx_per_slot=%d\n", p.n_parallel, p.n_ctx / p.n_parallel);
@@ -271,6 +309,11 @@ int main(int argc, char ** argv) try {
     const auto stats = ram_staging_snapshot();
     std::fprintf(stderr, "ram: demand=%d layers=%lu uploads=%lu bytes hints=%lu\n", int(demand_used),
                  stats.layers, stats.direct_bytes+stats.staged_bytes, ram_read_ahead.calls);
+    if (std::getenv("RAM_SCRATCH_LOAN")) {
+        const auto & l = ram_scratch_loan.stats;
+        std::fprintf(stderr, "ram: loan active=%d opened=%lu revoked=%lu saved=%lu restored=%lu sent=%lu bytes\n",
+                     int(ram_scratch_loan.enabled), l.opened, l.revoked, l.saved_bytes, l.restored_bytes, l.sent_bytes);
+    }
     return rc;
 } catch (const std::exception & e) {
     std::fprintf(stderr, "ram-server: %s\n", e.what());

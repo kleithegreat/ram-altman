@@ -1,4 +1,5 @@
 #include "staging.hpp"
+#include "loan.hpp"
 #include "ggml-backend-impl.h"
 #include "ggml-cpp.h"
 #include "ggml-impl.h"
@@ -349,6 +350,7 @@ void ram_stage(ggml_backend_t backend, ggml_tensor * dst, const void * src, size
     if (capacity == 0 || ram_async_moe) {
         totals.direct_bytes += size;
         totals.copies++;
+        if (ram_scratch_loan.upload(backend, dst, src, offset, size)) return;
         ggml_backend_tensor_set_async(backend, dst, src, offset, size);
         return;
     }
