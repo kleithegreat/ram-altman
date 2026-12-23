@@ -31,6 +31,10 @@ The desktop powered off instantly (owner's observation) about 00:10:22 local and
 - **After:** ext4 journal recovery only. Git objects and the server's store paths verify. Working-tree changes survived.
 - **Candidates, untested:** an instant power-off fits power delivery best, such as the supply tripping on a GPU transient (320 W limit). The mixed DIMMs or a driver fault remain possible. The supply is an NZXT C650 (650 W, 2021); NVIDIA recommends 750 W for this card. The owner chose not to cap GPU power, so later runs use the stock 320 W limit. Follow the triage rule above before more long runs; do not treat `-c 131072` as safe or as the cause.
 
+**Third abrupt restart, around 16:12 local.** The Cascade IQ4_NL 8K control (65,536 positions, width 2048, 3,072 MiB expert cache) created `record.json` at 16:11:53 and `server.log` at 16:11:56. Both survived as zero bytes. Last retained journal entry 16:11:09, next boot 16:12:18, filesystem journal recovery and FAT dirty bit. No shutdown sequence or logged Xid, machine check, thermal event or OOM. Exact phase and power draw unknown. The 4,864 MiB cell never started. Git objects, both launcher store paths, stock engine and both FiskQ whole-file hashes verified after reboot.
+
+This breaks the association with a single model, width or 131K allocation. The owner also observed a room light dimming; timing relative to the resets is unknown. A supply voltage drop is plausible, but neither the circuit nor the PC's power supply has been isolated. Pause sustained load pending electrical triage. GPU telemetry cannot measure wall voltage or rule out a short transient.
+
 ## What the comparison can tell us
 
 The [16 GB runs](archive/decode.md#completed-200k-answers) are historical controls. This is a whole-system comparison: capacity doubled, transfer rate fell 11.1%, DIMM population, command settings and zram changed. A [cgroup budget](archive/tuning.md#memory-limited-host) can isolate memory pressure on the new host but cannot reproduce the old DIMMs or speed. Keep the original results, `bench/budget.sh` and constrained-memory placement fallback.
