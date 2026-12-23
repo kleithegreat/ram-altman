@@ -28,6 +28,7 @@ for cell in "$@"; do
     if [[ ${CPU_POWER:-0} == 1 ]]; then opts+=(--cpu-power); fi
     if [[ ${WIDE:-0} == 1 ]]; then opts+=(--wide); fi
     if [[ -n ${CACHE_MIB:-} ]]; then opts+=(--cache-mib "$CACHE_MIB"); fi
+    if [[ -n ${WIDTH:-} ]]; then opts+=(--width "$WIDTH"); fi
     if [[ -n ${HOST_POOL:-} ]]; then opts+=(--host-pool "$HOST_POOL"); fi
     dest="$out/$cell"
     [[ ! -e "$dest" ]] || { echo "$dest exists" >&2; exit 2; }

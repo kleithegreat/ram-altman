@@ -272,6 +272,7 @@ def main():
     ap.add_argument("--port", type=int, default=18094)
     ap.add_argument("--budget", action="store_true", help="use experimental NemoChonk admission")
     ap.add_argument("--host-pool", help="NemoChonk control: auto, off or fixed MiB")
+    ap.add_argument("--width", type=int, choices=(2048, 4096), help="NemoChonk control: prompt batch width without --budget")
     ap.add_argument("--wide", action="store_true", help="test Cascade's wider agent profile")
     ap.add_argument("--cache-mib", type=int, help="fixed Cascade GPU expert cache for paired comparisons")
     ap.add_argument("--monitor", action="store_true", help="sample outside CPU and memory every five seconds")
@@ -281,6 +282,8 @@ def main():
     a = ap.parse_args()
     if a.tokens + 3 * CAP + 1024 > a.context or ((a.budget or a.host_pool) and a.model != "nemochonk"):
         ap.error("incompatible profile or insufficient context")
+    if a.width and (a.budget or a.model != "nemochonk"):
+        ap.error("--width requires NemoChonk without --budget")
     if a.host_pool and not re.fullmatch("auto|off|[1-9][0-9]*", a.host_pool):
         ap.error("invalid pool setting")
     if (a.wide or a.cache_mib is not None) and a.model != "cascade":
@@ -296,6 +299,8 @@ def main():
     options = ["--budget", str(a.context)] if a.budget else (["--long"] if a.context > 65536 else [])
     if a.host_pool:
         options.extend(["--host-pool", a.host_pool])
+    if a.width:
+        options.extend(["--width", str(a.width)])
     if a.wide:
         options.append("--wide")
     if a.cache_mib:
