@@ -5,7 +5,7 @@ Prioritize [persistent local serving](serving.md) for chat and agents on the i5-
 ## Resume here
 
 **Next (two parallel tracks):**
-1. **Qwen4 Wave 6 — prefill.** Prefill still took 338 of 511 seconds in [matched 200K answers](archive/wave5.md#complete-200k-answers). [Source audit and offline probes ready](wave6.md); **no Wave 6 GPU measurements yet**. Follow the [idle-host runbook](wave6.md#idle-host-runbook): smoke-test same-stream pinned bulk uploads, plan equal 512–1024 widths, measure actual bytes/calls per token and scratch at fixed 0 + 2,048 MiB, then validate reasoning, recall and matched HTTP time. Keep plain sparse controls.
+1. **Qwen4 Wave 6 — wider prefill.** At fixed 0 + 2,048 MiB, `-b/-ub 1024` cut warm 200K prefill **339.9 → 206.6 s (1.65×)** and 768 gave 1.33× ([results](wave6.md#measured-results)). Pinned bulk staging did not help; drop it. All five full answers recalled 3/3 codes, but wide ones reasoned much less on the one seed tested. **Next:** compare seeds 44–46 at 512 and 1024 ([review](wave6.md#complete-answers)), then other tasks. Keep 512 as the default until then. After that, transfers still take 49% of the 1024 wall with zero kernel overlap; the other lever is fewer or concurrent expert copies.
 2. **NemoChonk Nano `UD-Q2_K_XL` Gate 1 complete ([nemochonk.md](nemochonk.md)).** Built separately as `.#server-nemochonk` (`e251ff1f`, Qwen4 `v1.1.1` untouched). With `--n-cpu-moe 40 --moe-cache-mib 3000 --no-direct-io` (65K Q8_0 KV, 1,005 MiB free VRAM): cold → warm **`code.txt` 31.18 → 32.37 committed tok/s** (69.56% MoE cache hit, 6.0 GB warm reads), **`math.txt` 24.29 → 29.22 tok/s**. All 6 arms passed `7/22` + `3,616/3,616` code cases. **Always disable `LLAMA_MOE_CACHE_DIRECT_IO`** (auto-on dropped decode 2.48× to 13.0 tok/s and read 969 GB from NVMe). 200K Q8_0 KV fit cleanly (1,062.5 MiB KV+index, 1,077 MiB free VRAM). Local zero-block scan found only **284.6 MiB (0.87%)** in `up_exps` (0 MiB in `down_exps`). Gate 2 is conditional on wanting higher quality than Qwen4 IQ3_XXS (which is still 2.6× faster on short code).
 
 **Current 32 GB baselines.** Host changed 21 December 2026 to [32 GB DDR4-3200, mixed kits, provisionally stable](host32.md); stop `magnitude-serve.service` and avoid concurrent memory stress tests before timing.
@@ -62,7 +62,7 @@ These are goals on this desktop, not forecasts. The table preserves the [post-sh
 |---|---:|---:|---:|
 | Warm short decode, 3,400 MiB | 93.55 tok/s | 110 | 130+ |
 | Warm 200K decode, 2,048 MiB | 62.20 tok/s | 75 | 100+ |
-| Warm 200K prefill | 349.91 s | 240 s | 150 s |
+| Warm 200K prefill | 349.91 s (206.6 s at width 1024, not default) | 240 s | 150 s |
 | Warm 200K HTTP through stop | 549.11 s | 405 s | 275 s |
 | [Cached first output](archive/agent.md#placement-comparison), 37 evaluated after 4,400 reused | 486–729 ms on 16 GB | <200 ms | <100 ms |
 

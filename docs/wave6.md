@@ -1,6 +1,80 @@
 # Wave 6 · Qwen4 bulk prefill
 
-**Status: source audit and offline tests only.** First GPU experiment: screen equal `-b/-ub` widths with the same model, placement and reserve. Independently test pinned uploads at 512. The [Wave 5 matched answers](archive/wave5.md#complete-200k-answers) spent 337.61/524.05 s (plain) or 338.20/510.97 s (renewable FIFO) in prefill. Start with **plain eager** memory: the FIFO first opens *after* prefill.
+**Status: measured 22 December 2026.** Equal `-b/-ub 1024` cut warm 200K prefill **339.9 → 206.6 s (1.65×)** at the same 0 + 2,048 MiB experts and 768 MiB reserve. 768 gave 1.33×. Pinned staging did not help. **The default stays at 512** until the [seed comparison](#complete-answers) shows whether wider prefill changes reasoning. Start with plain eager memory: the Wave 5 FIFO first opens *after* prefill.
+
+## Measured results
+
+IQ3_XXS `97be0ad8…`, lazy Q8_0 PLE `537fac73…`, embedded Jinja `32f281fe…`, server `b12977-1579b02`, sparse plugin `265d74c5…`, 221,184 Q8_0 positions, one fresh slot, no prompt reuse, high effort, temperature 1, top-k 20, top-p .95, min-p 0, no speculation, seed 43, 200,376 prompt tokens. Linux file cache warm. Each run waited for a quiet desktop and [sampled outside load](../bench/idle.py) ([the committed queue](../bench/wave6_queue.sh) replaced an equivalent draft after the timing runs): median CPU at most 0.6% in every 200K run.
+
+### Uninstrumented prefill
+
+[Eight 128-draw runs](../results/wave6-time.jsonl) in mirrored order: 512, pinned, 768, 1024, then reversed. No reads or major faults.
+
+| `-b = -ub` | Prefill s | vs 512 | Early decode tok/s | Free after startup MiB |
+|---|---:|---:|---:|---:|
+| 512 | 340.83 / 338.95 | 1× | 56.12 / 56.24 | 1,258 |
+| 512, pinned | 344.55 / 344.83 | 0.99× | 56.37 / 56.19 | 1,258 |
+| 768 | 254.83 / 254.67 | 1.33× | 56.34 / 56.54 | 1,012–1,022 |
+| 1024 | 207.52 / 205.62 | **1.65×** | 54.39 / 54.50 | 760–795 |
+
+1024 was refused at the first plan, 28 MiB short with a busier desktop; heavier browser use later blocked even 512. It needs about 8,966 MiB free by the planner's count, versus 8,725 for 768. Free VRAM fell to 750 MiB during the runs, so opening GPU-heavy applications is a real risk.
+
+### Traffic and parity
+
+[Four probes](../results/wave6-probe.jsonl). The 512 control reproduced FP32 digest `6e3cccc7…` and the Wave 4 byte and call totals exactly. Pinned matched its 128 rows, IDs, routes and transfers, and staged all 2,693,193 calls (3,457,535 pieces).
+
+| Width | Bulk H2D GB | Calls | MB / bulk token | Scratch reserved / live MiB |
+|---|---:|---:|---:|---:|
+| 512 | 3,207.17 | 2,693,193 | 16.01 | 939.0 / 693.8 |
+| 768 | 2,244.60 (−30.0%) | 1,643,592 | 11.20 | 1,153.4 / 842.9 |
+| 1024 | 1,732.81 (−46.0%) | 1,160,673 | 8.65 | 1,394.8 / 992.6 |
+
+The 1024 gain slightly exceeds the 1.59–1.61× joint ceiling [estimated beforehand](#ranked-experiments-and-conditional-ceilings), because kernel time per token also fell. [CUPTI windows](../results/wave6-trace.jsonl), five depths pooled, µs per prompt token:
+
+| Width | Wall | Kernel | H2D | Copy API outside device | Other |
+|---|---:|---:|---:|---:|---:|
+| 512 | 1,702.6 | 353.9 | 894.8 | 409.2 | 44.7 |
+| 1024 | 1,023.8 | 292.5 | 504.0 | 196.0 | 31.3 |
+
+Kernel/H2D overlap was still zero. H2D ran at 17.8 and 17.1 GB/s. At 1024, transfers are 49% of the wall, the copy API gap 19% and kernels 29%; named attention, scoring and selection kernels total 6.3%. The pinned trace was skipped after its null timing result, so **why** staging failed to help is unmeasured.
+
+### Numerical sensitivity
+
+A new width changes floating-point results. [Shared-history comparisons](../results/wave6-divergence.jsonl) against 512 (raw distributions, [script](../bench/width_divergence.py)):
+
+| Prompt | Width | Rows | Top-1 agrees | Mean / max KL | Mean / max TV |
+|---|---:|---:|---:|---:|---:|
+| 9,979 | 576 | 6 | 5 | .023 / .103 | .044 / .217 |
+| 9,979 | 768 | 128 | 127 | .0026 / .123 | .007 / .227 |
+| 9,979 | 1024 | 128 | 127 | .0030 / .109 | .009 / .214 |
+| 200,376 | 768 | 41 | 40 | .012 / .360 | .017 / .129 |
+| 200,376 | 1024 | 6 | 5 | .054 / .240 | .053 / .184 |
+
+On the same first six short rows 768 and 1024 averaged .026 and .019, like the small step to 576. This looks like general batch sensitivity, not a fault in one width. It does not show that the widths are equally good.
+
+The [short screens](../results/wave6-short.jsonl) overlapped a busy browser tab: use their transfers and logits, **not their times** (`timing_valid: false`).
+
+### Complete answers
+
+[Five full runs](../results/wave6-full.jsonl), 20,480 cap, order 512, 1024, 768, 1024, 512. All stopped naturally, without truncation, with 3/3 labeled codes in order.
+
+| Width | Prefill s | Generated | Committed tok/s | HTTP s | Reasoning / answer chars |
+|---|---:|---:|---:|---:|---:|
+| 512 | 340.81 | 13,651 | 65.58 | 549.04 | 22,909 / 19,221 |
+| 1024 | 205.34 | 8,542 | 65.83 | 335.16 | 8,788 / 19,386 |
+| 768 | 254.07 | 7,435 | 65.95 | 366.85 | 9,369 / 14,534 |
+| 1024 | 206.04 | 7,744 | 65.64 | 324.08 | 6,322 / 18,905 |
+| 512 | 340.38 | 12,387 | 65.99 | 528.16 | 21,966 / 16,927 |
+
+**Do not read the HTTP column as a speedup.** Wide answers are different and shorter. Swapping only the prefill time into the 12,387-token answer (`9bd0696d…`) gives an **estimated** 393 s versus 528 s. Decode speed did not change on full answers. Repeats at one width also diverge, consistent with the [known pool ties](archive/wave4.md#a-second-tie-changes-the-sampled-path).
+
+**Answer review against snapshot `00209ff`.** Every number in the three wide answers and the second 512 answer occurs in the prompt; the first 512 answer has two that do not (`0.204`, `360.9`). This tests presence, not meaning. Reading found:
+
+- One 1024 answer **reversed** a result: it said rebuilt probes had the worse mean KL, but `docs/tuning.md` says carried-forward state did. The other 1024 answer and the second 512 answer stated it correctly. That 512 answer has its own [known error](archive/decode.md#completed-200k-answers).
+- Both 512 answers noticed that the snapshot stops inside `kernels/fused2.cuh`. None of the three wide answers did.
+- Wide runs reasoned for 6–9K characters versus 22–23K. The two 512 runs share most of their path, so this is not five independent samples.
+
+One prompt and seed cannot separate a width effect from a different sampled path. Repeat across seeds and tasks before changing a default.
 
 ## Why weights move again
 
@@ -25,7 +99,7 @@ In each [profile](../results/wave4-trace.jsonl) five windows moved 81.468 GB acr
 
 ## Ranked experiments and conditional ceilings
 
-These are **sensitivity calculations**, not measured gains. Divide summed time by summed wall within each profile. Let `h = .4904/.4940` (H2D, no kernel overlap), `m = .2651/.2467` (copy API outside device). The intervals are disjoint. Removing fraction `f` with everything else fixed gives `1/(1-f)`. Do not sum competing optimizations or extrapolate five depth samples as an integral.
+These are the **pre-measurement sensitivity calculations**; see [measured results](#measured-results). Divide summed time by summed wall within each profile. Let `h = .4904/.4940` (H2D, no kernel overlap), `m = .2651/.2467` (copy API outside device). The intervals are disjoint. Removing fraction `f` with everything else fixed gives `1/(1-f)`. Do not sum competing optimizations or extrapolate five depth samples as an integral.
 
 1. **Amortize real transfers.** For a constant union and call count per graph, `r = 1−512/W`. Use `f = h r` or, optimistically, `(h+m) r`. Actual wider unions may grow, holes change, residual batches differ and queue costs need not scale. Measure the two ratios independently. From 338.20 s to 240 s requires removing 29.0%; 768 is marginal even under joint scaling. At 1024 the optimistic model would translate to only about 1.33× HTTP if decode stayed fixed.
 
@@ -44,7 +118,7 @@ These are **sensitivity calculations**, not measured gains. Divide summed time b
 
 ## Idle-host runbook
 
-Use a clean Bash environment in this worktree with the original verified weights and no other GPU, download or stress work. Wait for the entire NemoChonk sequence to finish. [Driver](../bench/wave6.sh) checks processes/service, runs `--plan` again before each invocation and refuses busy sessions. Check desktop load manually too. Run **serially**, stop on errors; a rejected width is a result, never shrink reserve, context or cache to force a fit.
+Use a clean Bash environment in this worktree with the original verified weights and no other GPU, download or stress work. [Driver](../bench/wave6.sh) checks processes/service, runs `--plan` again before each invocation and refuses busy sessions. Prefer [the queue](../bench/wave6_queue.sh), e.g. `bench/wave6_queue.sh "time 512 a1" "time 1024 b1"`: it waits for free VRAM and a quiet CPU, then records outside load. `WAVE6_SEED` overrides seed 43. Keep the text `ram-http` out of the launching shell's command line, or the idle check matches itself. Run **serially**, stop on errors; a rejected width is a result, never shrink reserve, context or cache to force a fit.
 
 ```bash
 pgrep -af 'fetch-nemochonk|nemochonk_eval|llama-server|ram-http'
