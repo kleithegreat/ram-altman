@@ -23,7 +23,7 @@ void ram_loan::revoke() {
     resident.clear();
     pools.clear();
     arena = nullptr;
-    start = end = used = 0;
+    start = end = used = limit = 0;
     stats.revoked++;
 }
 
@@ -34,14 +34,26 @@ void ram_loan::open() {
     arena = next;
     start = first;
     end = size / align * align;
-    used = 0;
+    used = start;
+    limit = end;
     stats.capacity = capacity();
     stats.opened++;
 }
 
+bool ram_loan::extend() {
+    // The last prompt batch can open the loan above a larger graph than decode needs.
+    const size_t first = GGML_PAD(next_extent + margin, align);
+    if (start < first + margin) return false;
+    used = first;
+    limit = start;
+    start = first;
+    stats.capacity = capacity();
+    return true;
+}
+
 ggml_tensor ram_loan::view(ggml_tensor slot, size_t offset) const {
     slot.buffer = arena;
-    slot.data = static_cast<char *>(ggml_backend_buffer_get_base(arena)) + start + offset;
+    slot.data = static_cast<char *>(ggml_backend_buffer_get_base(arena)) + offset;
     return slot;
 }
 
@@ -53,7 +65,7 @@ void ram_loan::save(const ggml_tensor & slot, const void * host) {
     if (!pool.spare.empty()) {
         offset = pool.spare.back();
         pool.spare.pop_back();
-    } else if (bytes <= capacity()-used) {
+    } else if (bytes <= limit-used || extend()) {
         // Pools split the loan by demand; once it is full, each size recycles its own slots.
         offset = used;
         used += bytes;

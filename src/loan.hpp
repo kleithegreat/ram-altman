@@ -37,13 +37,14 @@ struct ram_loan {
 
 private:
     ggml_backend_buffer_t arena = nullptr, next = nullptr;
-    size_t next_extent = 0, start = 0, end = 0, used = 0;
+    size_t next_extent = 0, start = 0, end = 0, used = 0, limit = 0;
     ggml_backend_t stream = nullptr;
     std::unordered_map<size_t, pool> pools; // by slice size
     std::unordered_map<const void *, std::list<entry>::iterator> resident;
     std::unordered_map<const void *, const void *> owners;
 
     void open();
+    bool extend();
     void save(const ggml_tensor & slot, const void * host);
     ggml_tensor view(ggml_tensor slot, size_t offset) const;
 };

@@ -16,8 +16,8 @@ int main() {
     ggml_tensor * two[2];
     auto type = ggml_backend_cpu_buffer_type();
     ggml_backend_buffer_ptr banks(ggml_backend_buft_alloc_buffer(type, 2*slots*stride));
-    ggml_backend_buffer_ptr arena(ggml_backend_buft_alloc_buffer(type, 96*mib));
-    ggml_backend_buffer_ptr other(ggml_backend_buft_alloc_buffer(type, 96*mib));
+    ggml_backend_buffer_ptr arena(ggml_backend_buft_alloc_buffer(type, 128*mib));
+    ggml_backend_buffer_ptr other(ggml_backend_buft_alloc_buffer(type, 128*mib));
     for (int b = 0; b < 2; ++b) {
         two[b] = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_I8, strides[b], 1, slots);
         auto * base = static_cast<char *>(ggml_backend_buffer_get_base(banks.get())) + b*slots*stride;
@@ -78,7 +78,7 @@ int main() {
             const auto before = syncs;
             // More was saved than fits, so slots were recycled.
             full += loan.stats.saved_bytes-opened_saves > loan.capacity();
-            graph(loan, arena.get(), 96*mib);
+            graph(loan, arena.get(), 128*mib);
             assert(!loan.capacity() && syncs > before);
             const auto saved = loan.stats.saved_bytes;
             for (int i = 0; i < 20; ++i) step();
@@ -99,6 +99,18 @@ int main() {
     assert(loan.stats.revoked == revoked+1 && !loan.capacity());
     step();
     check();
+
+    // A smaller graph later extends the loan downward without dropping entries.
+    graph(loan, arena.get(), 24*mib);
+    step();
+    const auto small = loan.capacity(), dropped = loan.stats.revoked;
+    graph(loan, arena.get(), 1*mib);
+    for (int i = 0; i < 2000; ++i) {
+        step();
+        if (i%100 == 0) graph(loan, arena.get(), 1*mib);
+    }
+    check();
+    assert(loan.capacity() == small + 23*mib && loan.stats.revoked == dropped);
 
     // Unsupported writes disable lending instead of risking stale contents.
     graph(loan, arena.get(), 2*mib);

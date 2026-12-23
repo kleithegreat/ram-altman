@@ -33,7 +33,7 @@
 1. **Startup width (opt-in).** `--auto-width` tries 4096 down to 256 and takes the first that keeps the expert-cache floor with dynamic-only placement; otherwise the profile is unchanged. The floor is 1,056 MiB, 544 with the loan, or 3,832 with `--decode`. It needs one slot, 12,800 MiB of available host RAM and no explicit `-b`/`-ub`, and enables `--server-fit`. Each option prints a `ram: decision` line.
 2. **Telemetry.** One compact record per request and phase: uncached tokens, width, prefill and decode time, expert hits and fill bytes, reads, faults, free VRAM and outside load. No token IDs or prompt text. Reuse existing counters; add no GPU synchronization. Measure the overhead with it on and off.
 3. **Phase loan (opt-in, done).** Safe across follow-ups, cancellation and rewinds. Two or more slots are untested.
-4. **Better use of the loan.** Compare FIFO against frequency-aware admission by replay, and weigh bank size against loan size for the same VRAM.
+4. **Better use of the loan (done for retention).** Next, weigh bank size against loan size for the same VRAM.
 5. **Learned costs.** Fit per-machine cost estimates from the records and use [offline cache replay](../bench/cache_replay.cpp) to score alternative policies without slowing live requests. Replay covers cache lookups only, **not** bulk prefill traffic. Keep it only if it beats the fixed rules.
 
 ## Measured · 22 December 2026
@@ -96,14 +96,29 @@ All 36 retrieval answers were correct. Every baseline session needed a repair tu
 
 ## The scratch loan
 
-[`src/loan.cpp`](../src/loan.cpp), opt-in `--scratch-loan`. It replaces the [Wave 5 hook](archive/wave5.md#live-eviction-experiment)'s separate allocation. The compute arena stays allocated; decode uses about 30 MiB of it. The idle remainder holds a FIFO of evicted expert slices, copied on the compute stream.
+**Retention, measured.** [Same settings and capped requests](../results/orchestrator-loan.jsonl) as the profile rule picks (50K: width 4096, 2,933–2,943 MiB cache; 200K: width 2048, 587–597 MiB, 221,184 positions), 2,048 draws, fresh servers, quiet desktop. All runs of each prompt returned the same text. FIFO/swap ran in mirrored order; the extended runs followed as a second batch with one swap control at 200K.
+
+| Prompt | Retention | Early decode tok/s | Sent over PCIe GB | Saved on device GB | HTTP s |
+|---|---|---:|---:|---:|---:|
+| 50K | FIFO | 90.98, 90.49 | 65.6 | 87.8 | 44.0, 44.3 |
+| 50K | swap | 92.47, 92.80 | 58.4 | 97.2 | 43.8, 43.7 |
+| 50K | swap, extended | 93.36, 82.23 | 58.4 | 97.2 | 43.5, 46.7 |
+| 200K | FIFO | 59.60, 59.63 | 161.1 | 189.7 | 175.2, 175.4 |
+| 200K | swap | 62.51, 62.57, 62.77 | 125.9 | 385.7 | 173.7, 173.6, 173.2 |
+| 200K | **swap, extended** | 65.55, 65.61 | 104.3 | 386.3 | 172.4, 172.6 |
+
+At 200K the extension grew the loan 1,842 → 2,212 MiB. At 50K it changed nothing. The profile tables and quality checks above used the FIFO; the loan does not change output. [Replay](archive/wave5.md#cache-replay-method) of captured routes predicted the direction: frequency-weighted order helped at 200K with a short half-life but hurt at 50K, so it was not adopted. A single larger bank would still send less (92 GB at 200K, simulated), without device copies.
+
+
+[`src/loan.cpp`](../src/loan.cpp), opt-in `--scratch-loan`. It replaces the [Wave 5 hook](archive/wave5.md#live-eviction-experiment)'s separate allocation. The compute arena stays allocated; decode uses about 30 MiB of it. The idle remainder holds evicted expert slices, copied on the compute stream. A restored slice swaps places with the bank's victim, so nothing is held twice; the least recently evicted slice goes first.
 
 - **No allocation or free**, so nothing can fail, and no other process can take the memory in between.
 - The server overrides `ggml_gallocr_alloc_graph` and measures how much of the arena each newly bound graph owns. If a graph reaches the loan, synchronize and drop every entry before its inputs are written. KV growth and total VRAM are unaffected.
 - Every expert-bank upload passes through the loan, so slot ownership stays known while no loan is open. An unexpected write shape turns lending off for good.
+- The last few-token prompt batch can bind a larger graph than decode does. Once the loan fills, it extends down to the current graph's edge without dropping entries.
 - It rejects staging and async MoE. The `uploads` counter still means logical fills; `ram: loan … sent=` is what crossed PCIe.
 
-**Parity.** All 512 full FP32 rows matched with the loan on and off (9,979-token prompt, width 1024, 840 MiB cache), while early decode went 41.29 → 54.87 tok/s. A [scripted session](../results/orchestrator-session.json) matched every token and top-10 probability over seven turns, covering reuse, a bulk tool result, cancellation during decode and prefill, and a rewind: 44.20 → 57.79 tok/s. The build runs a [randomized content test](../tests/loan.cpp) that overwrites the arena between uploads.
+**Parity.** All 512 full FP32 rows matched with the loan on and off (9,979-token prompt, width 1024, 840 MiB cache), while early decode went 41.29 → 54.87 tok/s (first FIFO version; later versions were checked with the session below). A [scripted session](../results/orchestrator-session.json) matched every token and top-10 probability over seven turns, covering reuse, a bulk tool result, cancellation during decode and prefill, and a rewind: 45.10 → 60.95 tok/s. The build runs a [randomized content test](../tests/loan.cpp) that overwrites the arena between uploads.
 
 ```bash
 nix build .#server-sparse -o build/server-sparse
