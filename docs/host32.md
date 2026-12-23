@@ -21,7 +21,7 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 
 ### Unexplained reset · 23 December 2026
 
-The desktop powered off instantly (owner's observation) about 00:10:22 local and booted again at 00:11:53. **Cause unknown.** The first was the first unclean end among the four retained boots, after 29.5 hours of uptime and most of a day of inference runs.
+The desktop powered off instantly (owner's observation) about 00:10:22 local and booted again at 00:11:53. **Cause unknown.** It came after 29.5 hours of uptime and most of a day of inference runs.
 
 - **Running:** `bench/profile_run.sh x131 medium 1024 -- --auto-width --scratch-loan --long -c 131072`, started seconds earlier (its log and load samples were never written to disk), with a browser open. `nix run .#chat` was started just before; its API checks did not run because of a wrong option. The planned width was 4,096 with 2,338 MiB of compute scratch and 1,280 MiB reserve. This combination had not been run before.
 - **Logs:** no shutdown sequence, Xid, machine check, out-of-memory, lockup or I/O error. A sudden reset can lose the last seconds of log, so this does not rule out any of them.
@@ -42,7 +42,19 @@ This breaks the association with a single model, width or 131K allocation. The o
 - `BUDGET=1 bench/agent_wave.sh nemochonk build/agents/180w/nemo-budget smoke`. NemoChonk UD-Q2_K_XL `230bd636`, patched `e251ff1f`, one 65,536 Q8_0 slot, width 4096, no PLE or speculation. Embedded template with thinking and reasoning preservation, temperature 1 / top-p 1 / top-k 40 / min-p .005, planned seed 42. Fresh server, OS cache retained. 26,442 MiB available at admission, pinned pool **off**. Expert budget 1,120 MiB, allocated 1,111.22. The server accepted an 8,051-token uncached request about nine seconds after startup. The log ends mid-write (168 zero bytes); no completed turn, template digest or prompt hash survived. Exact phase at reset unknown.
 - Synchronous telemetry: **352 samples**, 16:26:54.034–16:27:29.217. Enforced limit 180 W throughout. Peak draw 194.65 W at 16:27:27.413, maximum GPU temperature 47.97 °C. Last sample **139.40 W, 46.66 °C, 506 MiB free** (6 MiB short of the target reserve). No observed GPU thermal excursion or allocation failure. Neither a short power transient nor a system-side fault can be excluded.
 - At 16:27:00 `prepare_slab_obj_exts_hook, radix_tree_node: Failed to create slab extension vector!` was the last kernel message. [Linux 6.18.68 `mm/slub.c`](https://github.com/gregkh/linux/blob/v6.18.68/mm/slub.c#L2241-L2281) warns once and skips allocation tagging when profiling metadata cannot be allocated. This is not a DIMM error report or an OOM kill. No recorded Xid, machine check, panic or I/O error. The last journal entry predates the final GPU sample by five seconds.
-- **Next:** check the electrical supply given the room-light symptom, then the PSU and GPU power connections. If the power path checks out, isolate the mixed kit with the original Corsair pair at standard settings. No more load trials on the present setup; lowering the limit alone did not resolve the fault.
+- **Next:** see the follow-up below. No more load trials on the present setup; lowering the GPU limit alone did not resolve the fault.
+
+**Follow-up, no load applied.** The owner saw no light dimming at the fourth reset. In all four the PC shut off at once and restarted without the power button being touched.
+
+- **Off time is seconds.** Kernel start minus `systemd-analyze` firmware and loader time puts firmware entry about 4.5 s after the last GPU sample in the fourth reset, 6 s after the approximate time of the second and 7 s after the third run created its server log. The first is not bounded this tightly.
+- **Not an ordinary kernel panic:** `kernel.panic=0` and the oops, warn and lockup panics are off, so a panic would hang rather than reboot. systemd does not arm a watchdog.
+- **Sustained GPU overload is unlikely** at a sampled 195 W peak on a 650 W supply. Overcurrent protection usually latches off until mains power is cycled, which also fits poorly with an automatic restart; this was not checked for the C650. A brief power-good dropout, motherboard power delivery, or a CPU or memory-controller fault that resets the platform all still fit.
+- **CPU power is uncapped.** RAPL `long_term` and `short_term` both read 4,095 W. The 180 W cap covered only the GPU, and no run recorded CPU package power (`energy_uj` is root-only).
+- **Common phase:** all four came within about 35 s of a server launch, during loading or early prefill where the phase is known, when CPU, DRAM, PCIe and GPU load change together.
+- **Memory retraining, weak:** firmware took 49.8 s after the first reset, against 11.5–12.5 s on the later boots. Among the last 16 boots, the only others above 20 s followed the 21 December DIMM and timing changes.
+- **Correction:** the first reset was not the first unclean end in the journal. Boot `7e6ad57f…` stopped at 00:22:41 on 17 December with no shutdown sequence, on the original Corsair pair, with no inference found running. The next kernel started 99 s later. `last` lists others from March to October whose journals are gone. Hangs or manual power-offs would look the same, so the owner must say whether any were spontaneous.
+
+**Isolation order, one change at a time.** First run all four DIMMs at 2133 with stock voltage: same capacity and workload, BIOS change only. If resets persist, restore 3200 and set Intel's CPU power limits in the BIOS, then check or swap the supply and its GPU and CPU cables. Two of the 11 agent runs started on the afternoon of 23 December ended in a reset. At that rate, 15 clean runs have about a 5% chance of being luck, so one or two passes prove nothing. Log CPU package power alongside GPU telemetry in these trials.
 
 ## What the comparison can tell us
 
