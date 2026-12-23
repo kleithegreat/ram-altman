@@ -36,6 +36,13 @@ class AgentGate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "disagree"):
             agent.check_counts(response, 10000, 0)
 
+    def test_rewind_rejects_stale_correct_answer(self):
+        old = dict(finish_reason="stop", tool_calls=[], reasoning="",
+                   content=json.dumps(dict(owner="lyra-3158", build="norwood-8206", release="kestrel-1913")))
+        agent.advance("result", old)
+        with self.assertRaisesRegex(ValueError, "wrong joined"):
+            agent.advance("rewind", old)
+
     def test_session_with_reasoning_and_tool_only_output(self):
         requests = []
         def api(req, **kwargs):
@@ -58,10 +65,11 @@ class AgentGate(unittest.TestCase):
             return dict(finish_reason="stop" if i else "tool_calls", reasoning="previous thought",
                         content=["", answer, "taiga-6047"][i], tool_calls=[] if i else calls,
                         client=dict(elapsed_ms=900, first_output_ms=12, first_content_ms=None, output_gap_ms={}),
-                        server_timings=dict(cache_n=cache, prompt_n=8000+100*i-cache, predicted_ms=500, predicted_n=21),
+                        server_timings=dict(cache_n=cache, prompt_n=8000+100*i-cache, prompt_ms=300,
+                                            predicted_ms=500, predicted_n=21),
                         usage=dict(prompt_tokens=8000+100*i, completion_tokens=21, prompt_tokens_details=dict(cached_tokens=cache)))
 
-        args = SimpleNamespace(model="nemochonk", context=65536, tokens=8000, port=1234, seed=42, monitor=False)
+        args = SimpleNamespace(model="nemochonk", context=65536, tokens=8000, port=1234, seed=42, monitor=False, edit=False)
         record = {"turns": []}
         snap = dict(pid=1, start_ticks=1, read_bytes=0, major_faults=0, available_kib=100, swap_kib=0)
         with (patch.object(agent.harness, "wait_health", return_value=1),

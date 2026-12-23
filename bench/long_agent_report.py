@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Cross-check local long-agent records against server logs; emit compact JSONL."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+
+
+def report(path):
+    raw = (path / "record.json").read_bytes()
+    record = json.loads(raw)
+    log = (path / "server.log").read_bytes()
+    text = log.decode(errors="replace")
+
+    def check(ok, field):
+        if not ok:
+            raise ValueError(f"{path}: inconsistent {field}")
+
+    def number(pattern, cast=float, default=None):
+        match = re.search(pattern, text)
+        return cast(match[1]) if match else default
+
+    turns = record["turns"]
+    expected = ["lookup", "result", "follow"] + (["edit", "rewind"] if record.get("edit") else [])
+    releases = re.findall(r"stop processing: n_tokens = \d+, truncated = (\d+)", text)
+    if record["ok"]:
+        check([t["turn"] for t in turns] == expected, "turn order")
+        check(releases == ["0"] * len(turns), "slot releases")
+        check(number(r"llama_context: n_ctx\s+= (\d+)", int) == record["context"], "capacity")
+        check("K (q8_0)" in text and "V (q8_0)" in text, "KV")
+        check(record["model_file"] in text, "GGUF")
+    prompt = re.findall(r"prompt eval time\s*=\s*([\d.]+) ms / *(\d+) tokens", text)
+    decode = re.findall(r"\|\s+eval time\s*=\s*([\d.]+) ms / *(\d+) tokens", text)
+    if record["ok"]:
+        check(len(prompt) == len(decode) == len(turns), "timing count")
+    row = {k: record[k] for k in ("model", "ok", "target", "context", "started", "command", "monitor",
+                                 "fixture", "revision", "model_file", "template_sha256", "sampling",
+                                 "ready_s", "cache", "kv", "speculation", "ple", "failure") if k in record}
+    row.update(label=path.name, log_sha256=hashlib.sha256(log).hexdigest(),
+               record_sha256=hashlib.sha256(raw).hexdigest(), releases=releases,
+               width=number(r"llama_context: n_ubatch\s+= (\d+)", int),
+               pool_gib=number(r"pinned host pool of ([\d.]+) GiB"),
+               cache_mib=number(r"CUDA0 MoE cache size =\s*([\d.]+) MiB"),
+               compute_mib=number(r"CUDA0 compute buffer size =\s*([\d.]+) MiB"),
+               borrowed_slots=[int(x) for x in re.findall(r"borrow_create: CUDA0: moved .*?, (\d+) slots", text)],
+               small_hit_pct=number(r"ubatch <= 8: .*?hit rate = ([\d.]+)%"),
+               small_upload_mib=number(r"ubatch <= 8: .*?uploaded = ([\d.]+) MiB"),
+               wait_per_read_us=number(r"([\d.]+) us of waiting per read"), turns=[])
+    for i, turn in enumerate(turns):
+        t = turn["timings"]
+        n = t["predicted_n"] - 1
+        if record["ok"]:
+            check(turn["finish"] == ("tool_calls" if i == 0 else "stop"), "stop")
+            check(abs(float(prompt[i][0]) - t["prompt_ms"]) < .02 and int(prompt[i][1]) == t["prompt_n"], "prefill")
+            check(abs(float(decode[i][0]) - t["predicted_ms"]) < .02 and int(decode[i][1]) == n + 1, "decode")
+            if n > 0 and t["predicted_ms"] > 0:
+                check(abs(turn["committed_tps"] - 1000*n/t["predicted_ms"]) < 1e-6, "committed rate")
+            if i == 0:
+                check(not t["cache_n"] and abs(t["prompt_n"] - record["target"]) <= 128, "fresh input")
+            else:
+                check(t["cache_n"] >= .9 * turns[0]["timings"]["prompt_n"], "reuse")
+            if turn["turn"] == "edit":
+                check(turn["grade"]["cases"] == [True] * 11, "repair")
+        part = {k: turn[k] for k in ("turn", "finish", "prompt_sha256", "response_sha256", "read_bytes",
+                                    "major_faults", "swap_kib", "reasoning_chars", "content_chars", "grade", "load") if k in turn}
+        part.update({k: t[k] for k in ("prompt_n", "cache_n", "prompt_ms", "predicted_n", "predicted_ms")})
+        part.update({k: round(turn[k], 3) if turn[k] is not None else None
+                     for k in ("first_ms", "visible_ms", "http_ms", "committed_tps")})
+        part["gaps_ms"] = {k: round(v, 3) if v is not None else None for k, v in turn["gaps_ms"].items()}
+        row["turns"].append(part)
+    return row
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sessions", type=Path, nargs="+")
+    for path in parser.parse_args().sessions:
+        print(json.dumps(report(path), separators=(",", ":")))
