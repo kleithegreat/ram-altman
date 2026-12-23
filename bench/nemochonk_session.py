@@ -50,7 +50,7 @@ def main():
     rec = dict(label=a.label, server=os.path.realpath(a.server), args=a.args, env=a.env, steps=[])
 
     with (out / "server.log").open("w") as log:
-        proc = subprocess.Popen([str(a.server), "--port", str(a.port), "--verbosity", "4", *a.args], stdout=log, stderr=subprocess.STDOUT,
+        proc = subprocess.Popen([str(a.server), *a.args, "--port", str(a.port), "--verbosity", "4"], stdout=log, stderr=subprocess.STDOUT,
                                 env=dict(os.environ, **dict(e.split("=", 1) for e in a.env)))
 
         def ask(name, messages, check, **kw):

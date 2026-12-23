@@ -32,14 +32,14 @@ def main():
     ap.add_argument("--env", action="append", default=[], metavar="KEY=VALUE")
     ap.add_argument("--sample", action="store_true", help="recommended sampling (temperature 1, min-p 0.005) instead of greedy")
     ap.add_argument("--port", type=int, default=18093)
-    ap.add_argument("--cache", type=int, default=3000)
+    ap.add_argument("--cache", type=int, help="expert cache in MiB instead of the launcher's")
     ap.add_argument("args", nargs="*", help="extra server options after --")
     a = ap.parse_args()
 
     out = a.out / a.label
     out.mkdir(parents=True)
     env = dict(os.environ, MODEL=str(a.model), **dict(e.split("=", 1) for e in a.env))
-    cmd = [str(a.server), "--port", str(a.port), "--n-cpu-moe", "40", "--moe-cache-mib", str(a.cache), "--verbosity", "4", *a.args]
+    cmd = [str(a.server), *a.args, "--port", str(a.port), *(["--moe-cache-mib", str(a.cache)] if a.cache else []), "--verbosity", "4"]
     url = f"http://127.0.0.1:{a.port}"
     rows = []
     with (out / "server.log").open("w") as log, (out / "power.csv").open("w") as power:
