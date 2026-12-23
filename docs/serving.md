@@ -33,6 +33,17 @@ These [presets](../tools/start) run `.#server-sparse` with `--auto-width --scrat
 
 \* Run later on a quieter desktop with more free VRAM, so it is not a fair ranking against the 64K row. [Records](../results/orchestrator-context.jsonl).
 
+**64K stays the default for chat and agents.** Fair pairs, order 64/128/128/64, 1,024 draws, quiet desktop, width 4,096 on both. 128K used `-c 131072 -ctk q8_0 -ctv q8_0`:
+
+| Prompt tokens | Context | Expert cache MiB | Prefill s | Early decode tok/s | HTTP s |
+|---:|---:|---:|---:|---:|---:|
+| 9,979 | 65,536 F16 | 3,234 / 3,188 | 4.85 / 4.81 | 91.00 / 92.16 | 16.10 / 15.91 |
+| 9,979 | 131,072 Q8_0 | 2,167 / 2,112 | 4.91 / 4.90 | 81.39 / 81.95 | 17.48 / 17.39 |
+| 49,300 | 65,536 F16 | 3,188 | 21.24 / 21.25 | 91.96 / 93.97 | 32.38 / 32.16 |
+| 49,300 | 131,072 Q8_0 | 2,112 / 2,122 | 21.53 / 21.66 | 83.22 / 83.30 | 33.85 / 33.96 |
+
+Decode is about 11% slower at 128K. In [graded coding sessions](../results/orchestrator-context-agent.jsonl) with `--agent`, 64K passed 7/7 unfenced on the first attempt for seeds 42, 43 and 44. 128K needed a repair turn on both completed seeds: 7/7 but fenced, and 4/7. Both repairs passed 7/7. The 128K seed 44 session was lost to a [power-off](host32.md#unexplained-reset--23-december-2026). This is too small to prove lower quality, but enough not to switch. Use `nix run .#long -- -c 131072` when a session needs the room.
+
 `--max-context` searches in 8,192-position steps for the largest window that still allows 512-wide prefill. The result moves with free VRAM (270,336 with 8,654 MiB free), so match the client's context setting to the printed `ctx_per_slot`. It has been planned but **not run under load**. `--auto-width` picks the widest prefill batch that fits at startup, which can change wording; `--scratch-loan` does not change output. Both need one slot. `--auto-width` rejects explicit `-b`/`-ub`. Without the flags the profiles below are unchanged.
 
 ## Trying ISTA Q3_K_XL
