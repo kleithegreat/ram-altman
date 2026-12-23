@@ -1,5 +1,7 @@
 # NemoChonk-Nano-95B-A7B-Preview (`UD-Q2_K_XL`) — Gate 1 evaluation
 
+> **Later work:** the engine was tuned on 23 December and decodes about twice as fast. See [nemochonk-tuning.md](nemochonk-tuning.md) for current numbers and usage. This page describes the stock engine.
+
 Measured 22 December 2026 on the idle [32 GB DDR4-3200 / i5-11400 / RTX 3080 10 GB host](host32.md) (`magnitude-serve.service` inactive, 9,402 MiB free VRAM, 26 GiB available RAM, no concurrent workloads or memory stress tests).
 
 ## Provenance & configuration
@@ -64,6 +66,7 @@ Six serial fresh-server arms on [bench/math.txt](../bench/math.txt) then [bench/
 
 Transfer-vs-compute budget at `dyn-mmap-warm` (`32.37 tok/s` = **30.9 ms/tok**):
 - Actual PCIe upload traffic is **~193 MiB/tok (202 MB/tok)** → **~8.3 ms/tok** ideal H2D at 24.45 GB/s.
+  **Correction, 23 December:** the uploads came from pageable memory and took far longer than this ideal, about 1 ms per MoE layer when measured. They were the main cost, not a small part of it.
 - That leaves **~22.6 ms/tok** in compute, mmap page faults (~5.5 faults/tok), GDP (`r=3`), and sync overhead — meaning **there is real headroom (potentially 40–55 tok/s)** before hitting PCIe transfer limits!
 
 **Highest-leverage Gate 2 work (if pursuing NemoChonk over Qwen4):**

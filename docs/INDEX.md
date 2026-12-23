@@ -12,7 +12,8 @@ Start here for the current host state, active guides and a compact timeline of c
 | [serving.md](serving.md) | Persistent Qwen4 HTTP serving, memory planner, placement flags and live checks |
 | [host32.md](host32.md) | 32 GB DDR4-3200 mixed-DIMM hardware boundary, triage rule and post-shutdown baselines |
 | [research.md](research.md) | Architecture analysis, upstream `llama.cpp` review, alternatives and NemoChonk Nano GGUF / zero-weight notes |
-| [nemochonk.md](nemochonk.md) | NemoChonk-Nano `UD-Q2_K_XL` Gate 1 results (32.4 tok/s warm, 6/6 math & code, 200K Q8_0 KV fit, direct-IO trap) |
+| [nemochonk-tuning.md](nemochonk-tuning.md) | NemoChonk speed work: 32 → 64 tok/s decode, 1,000 tok/s prefill, how to run it, what did not help |
+| [nemochonk.md](nemochonk.md) | NemoChonk-Nano `UD-Q2_K_XL` Gate 1 results on the stock engine (32.4 tok/s warm, 6/6 math & code, 200K Q8_0 KV fit, direct-IO trap) |
 
 ## Archived project history
 

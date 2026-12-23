@@ -1,35 +1,87 @@
-# NemoChonk decode tuning
+# NemoChonk speed tuning
 
-Overnight work on 23 December 2026: **32.6 → 62.6 committed tok/s** on the short greedy code arm of `UD-Q2_K_XL`, with the same 65,536 Q8_0 positions, 3,000 MiB expert cache and 1.1 GiB of free VRAM. Background and the first measurements are in the [Gate 1 evaluation](nemochonk.md).
+Overnight work on 23 December 2026, `UD-Q2_K_XL` on the [32 GB host](host32.md) at 65,536 Q8_0 positions with about 1 GiB of VRAM left free.
 
-The engine changes are one patch, [`nemochonk/engine.patch`](../nemochonk/engine.patch), on upstream `e251ff1f`. `.#server-nemochonk` applies it. `.#llama-upstream` stays stock as the control, and the Qwen4 stack is not touched.
+| | Before | After |
+|---|---:|---:|
+| Decode, short greedy code arm | 32.6 tok/s | **64.0 tok/s** (60.5 with the default pool) |
+| Decode, complete graded code answer | 32.4 tok/s | **64.0 tok/s** |
+| Prefill, 50K-token prompt | not measured (157 tok/s at 8K) | **1,001 tok/s**, 50 s |
+| Short follow-up or new question, time in prefill | 3 to 8 s once a pool holds the memory | **0.4 to 0.6 s** |
 
-## Where the time went
+The engine changes are one patch, [`nemochonk/engine.patch`](../nemochonk/engine.patch), on upstream `e251ff1f`. `.#server-nemochonk` applies it. `.#llama-upstream` stays stock as the control, and the Qwen4 stack is not touched. [Gate 1](nemochonk.md) has the model, the settings and the first measurements.
 
-At the start a token took about 31 ms. The [Gate 1 budget](nemochonk.md#gate-2-verdict-conditional-go-only-if-you-want-nemochonks-quality200k-fit) assumed 8.3 ms of uploads at full PCIe speed. The uploads came from pageable memory and took about 1 ms per MoE layer, 29 ms per token, while the GPU waited.
+## Running it
+
+```sh
+nix run .#server-nemochonk                          # 65,536 positions, 4096-token prompt batches
+nix run .#server-nemochonk -- --long                # 204,800 positions
+nix run .#server-nemochonk -- --host-pool 26624     # about 5% faster, leaves little memory for the desktop
+nix run .#server-nemochonk -- --host-pool off       # no pinned memory
+```
+
+The launcher's own options must come before any llama-server option. By default the server **pins the available memory minus 4 GiB** (24 to 25 GiB on an idle desktop) and keeps it until it stops. Pinned memory cannot be swapped out. About 2.5 to 3 GiB stayed available during the runs, so stop the server before heavy desktop work or give it a smaller pool. Startup takes 17 to 24 s instead of 2 to 7. Generation also reads about 12 MB per token from the SSD, against 1 MB for the stock engine with a warm page cache.
+
+## Decode steps
+
+A token first took about 31 ms. Uploads came from pageable memory and took about 1 ms per MoE layer in a run with a partly cold page cache, while the GPU waited.
 
 | Step | `code` tok/s | What it does |
 |---|---:|---|
 | Stock, page cache warm | 32.6 | host lookup, then uploads from the mapped file, then experts |
 | Early routing, async uploads | 28.4 to 30.9 | routes before attention and uploads on a second CUDA stream; pageable memory cancels the gain |
-| Pinned host pool, LRU | 45.7 to 47.4 | uploads run at 24 GB/s and really overlap attention |
+| Pinned host pool, LRU | 45.7 to 47.4 | uploads run at 24 GB/s and overlap attention |
 | Shared expert before the routed ones | 52.1 | more work for the GPU while uploads run |
-| Prefetch from an early run of the next router | 58.2 | two likely experts per layer travel before they are selected, reads from disk start one layer earlier |
+| Prefetch from an early run of the next router | 58.2 | two likely experts per layer travel before they are selected |
 | Warp-per-row IQ3 kernel, rank argsort | 62.6 | expert projections 76 → 34 µs, argsort 18 → 6 µs |
+| Even cache slots across layers, width 4096 | 64.0 | see [prompt batches](#prompt-batches) |
 
-All rows are single short runs of [`bench/nemochonk_ab.py`](../bench/nemochonk_ab.py): `math.txt` for 150 tokens, then `code.txt` for 500, greedy, fresh server each time. Raw records, including the variants that lost, are in [`results/nemochonk-ab.jsonl`](../results/nemochonk-ab.jsonl). The stock control depends on the page cache: 27.0 tok/s partly cold, 32.6 fully warm. The table uses the warm one.
-
-## How it works
+Each row is a single short run of [`bench/nemochonk_ab.py`](../bench/nemochonk_ab.py) (two for the pool sizes): `math.txt` for 150 tokens, then `code.txt` for 500, greedy, a fresh server each time and a 24,576 or 26,624 MiB pool. Differences of 1 tok/s are within the noise. All records, including the variants that lost, are in [`results/nemochonk-ab.jsonl`](../results/nemochonk-ab.jsonl). The stock control depends on the page cache: 27.0 tok/s partly cold, 32.6 fully warm. The table uses the warm run. The first 150 tokens after a start are slower (44 to 50 tok/s), because the pool starts with arbitrary experts.
 
 - **Early routing.** NemoChonk's router reads the hyper-connection streams before attention, so the selection does not depend on attention. The graph selects first, copies the IDs to the host and continues with attention and the shared expert. Missing experts are uploaded meanwhile, and the routed experts wait for them on an event.
 - **Host pool.** `LLAMA_MOE_CACHE_HOST_MIB` reserves pinned memory (`cudaMallocHost`) and fills it with 8 `O_DIRECT` readers. The open NVIDIA kernel module cannot pin the read-only file mapping in place. The pool cannot hold all 31.95 GiB, so the rest is read on demand and replaced by LRU.
 - **Prefetch.** The next MoE layer's router also runs on the current streams. This is only a guess: 71.5% of the real top 10 are in the guessed top 10 and 90% in the top 24. Two guessed experts per layer are uploaded early (`LLAMA_MOE_CACHE_PREFETCH`), and up to 24 are read from disk early (`LLAMA_MOE_CACHE_GUESS`). The real router still decides, so a wrong guess costs bandwidth and never changes the output.
 - **Kernels.** The stock IQ3 kernel gave one warp in four work for 768-column experts. The new one gives each warp a row. The argsort counts, for each router score, how many come before it.
 
-## Exactness
+## Prompt batches
 
-- The two kernels match the stock ones byte for byte on [synthetic projections and sorts](../bench/nemochonk_kernels.cpp). Equal scores may sort in a different order.
-- All async builds produce the same greedy text. It differs from stock greedy text, because moving nodes changes which operations upstream fuses. With `GGML_CUDA_DISABLE_FUSION=1` the stock and async graphs gave the same text.
+A wide batch touches most experts, so each one moves nearly the whole 32 GiB through the GPU whatever its width. Wider batches spread that cost. They need more compute scratch, but generation borrows the scratch back as expert slots.
+
+| Width | Compute buffer | Fixed cache | 8K prompt | 50K prompt | `code` decode |
+|---:|---:|---:|---:|---:|---:|
+| 256 | 1,447 MiB | 3,000 MiB | 157 tok/s | | 62.6 |
+| 2048 | 2,390 MiB | 2,050 MiB | 593 tok/s | 676 tok/s | 63.6 |
+| **4096** | 3,230 MiB | 1,270 MiB | | **991 and 1,001 tok/s** | **64.0** |
+
+Upstream lends the scratch to one group of layers. At width 2048 that gave some layers 24% of their experts and others 6%, and decode fell to 59.0 tok/s. The patch lends it to several groups and sizes the fixed cache for the expected loan (`LLAMA_MOE_CACHE_BORROW_MIB`), so every layer caches about 13%.
+
+`--long` uses width 2048, because 4096 needs 5.4 GiB of scratch at 204,800 positions. It starts, answers a short question and leaves 1,015 MiB of VRAM. **It has not been benchmarked**: the approval for the night covered 65,536 positions.
+
+Prompts under 32 tokens used to run some layers on the CPU, from file pages that the pool had pushed out of memory. They took 3 to 8 s. `GGML_OP_OFFLOAD_MIN_BATCH=6` keeps them on the GPU.
+
+## Checks
+
+**Exactness.** Greedy text of the packaged engine against stock, fusion off, on five prompts (1,050 tokens):
+
+- `math`, `code`, `sql` and `prose` are identical. `proof` differs.
+- Stock with only `GGML_OP_OFFLOAD_MIN_BATCH=6` gives the tuned `proof` text exactly. Stock computes parts of batches under 32 tokens on the CPU, which rounds differently from the GPU. The pool, prefetch, slot sizes and kernels changed nothing.
+- With fusion on, as it normally runs, tuned and stock greedy texts differ, because the new node order changes which operations upstream fuses. The tuned variants agreed with each other on `math` and `code`, except the unbalanced width-2048 trial.
+- The two kernels match the stock ones byte for byte on [synthetic projections and sorts](../bench/nemochonk_kernels.cpp). Equal router scores may sort in a different order.
+
+**Session.** [`bench/nemochonk_session.py`](../bench/nemochonk_session.py) on the packaged server, temperature 1, top-p 1, min-p 0.005, seed 42 ([records](../results/nemochonk-session.jsonl), last row):
+
+| Step | Result | Tokens | Decode | p95 gap |
+|---|---|---:|---:|---:|
+| `math.txt` | `7/22` | 975 | 64.1 tok/s | 22.9 ms |
+| `code.txt` | 3,616 / 3,616 cases | 7,173 | 64.0 tok/s | 21.0 ms |
+| 49,845-token prompt, three planted facts | all three recalled | 944 | 57.1 tok/s | 21.9 ms |
+| Follow-up on that context | correct, 0.4 s of prefill | 2,512 | 54.2 tok/s | 23.1 ms |
+| Cancel a stream, ask again | correct | 29 | 56.1 tok/s | 29.1 ms |
+| API smoke test with a tool call | 6 / 6 | | | |
+
+One seed per task is not a quality evaluation. The host stayed up through all runs at the stock 320 W limit, with sampled peaks up to 302 W.
+
+llama-server also applies its default **top-k 40**, because the launcher does not set top-k. The Gate 1 runs had it too. Pass `--top-k 0` for sampling without it.
 
 ## What did not help
 
@@ -38,3 +90,10 @@ All rows are single short runs of [`bench/nemochonk_ab.py`](../bench/nemochonk_a
 - Hits first, then misses, as two passes: 52.5 against 52.1 tok/s.
 - Three or four prefetched experts per layer: the same speed as two, with more traffic.
 - Keeping the whole first MoE layer in the pool: 62.3 against 62.6 tok/s.
+- Frequency-based pool eviction: within 2% of LRU in a [trace replay](../bench/nemochonk_pool_sim.cpp).
+
+`--backend-sampling` gave about 3% (64.0 against 62.3 tok/s, same greedy text). Upstream calls it experimental, so it is not a default.
+
+## Where the time goes now
+
+A [CUPTI profile](../bench/cupti_timeline.cpp) from before the slot changes shows 16.0 ms per token with instrumentation: 10.5 ms of kernels, 9.2 ms of uploads, 5.9 ms of overlap between them and 2.1 ms idle. About 5 ms are dense Q5_K and Q6_K products, which already run near the memory bandwidth. The rest is spread over many small operations. The idle time is mostly waiting for disk reads and the CPU step between tokens. Large further gains would need a smaller quant or speculation.
