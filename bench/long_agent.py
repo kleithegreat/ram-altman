@@ -86,7 +86,7 @@ def history(text):
             *repo_session.read_call("snapshot.txt", text, 0),
             repo_session.user("Use read_file once on the exact artifact path in the release manifest. "
                               "Then return only a JSON object with owner and build from the manifest "
-                              "and release from that artifact, all as strings.")]
+                              "and release from that artifact, all as strings. Raw JSON only, no Markdown fences.")]
 
 
 def fit(text, target, render):
@@ -166,13 +166,15 @@ def session(a, proc, record, save):
     if (props["total_slots"] != 1 or settings["n_ctx"] != a.context
             or settings["params"]["speculative.types"] != "none"):
         raise ValueError("wrong context, slots or speculation")
+    template = props.get("chat_template_tool_use") or props["chat_template"]
     record.update(build=props["build_info"], model_file=Path(props["model_path"]).name,
-                  template_sha256=digest(props.get("chat_template_tool_use") or props["chat_template"]))
+                  template_sha256=digest(template))
     if a.model == "cascade":
         from tools.cascade import PINS, TEMPLATE
         matches = [pin for q, pin in PINS.items() if record["model_file"] == f"Nemotron-Labs-Cascade-3-30B-A3B-{q}.gguf"]
-        if len(matches) != 1 or record["template_sha256"] != TEMPLATE:
+        if len(matches) != 1 or TEMPLATE not in (digest(template), digest(template + "\n")):
             raise ValueError("expected a pinned Cascade quant and template")
+        record["gguf_template_sha256"] = TEMPLATE
         record["revision"] = matches[0]["revision"]
     else:
         if record["model_file"] != "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf":
@@ -269,6 +271,8 @@ def main():
     ap.add_argument("--port", type=int, default=18094)
     ap.add_argument("--budget", action="store_true", help="use experimental NemoChonk admission")
     ap.add_argument("--host-pool", help="NemoChonk control: auto, off or fixed MiB")
+    ap.add_argument("--wide", action="store_true", help="test Cascade's wider agent profile")
+    ap.add_argument("--cache-mib", type=int, help="fixed Cascade GPU expert cache for paired comparisons")
     ap.add_argument("--monitor", action="store_true", help="sample outside CPU and memory every five seconds")
     ap.add_argument("--edit", action="store_true", help="branch to a sandboxed repair and a stale-value rewind")
     a = ap.parse_args()
@@ -276,6 +280,10 @@ def main():
         ap.error("incompatible profile or insufficient context")
     if a.host_pool and not re.fullmatch("auto|off|[1-9][0-9]*", a.host_pool):
         ap.error("invalid pool setting")
+    if (a.wide or a.cache_mib is not None) and a.model != "cascade":
+        ap.error("--wide and --cache-mib require Cascade")
+    if a.cache_mib is not None and a.cache_mib <= 0:
+        ap.error("expected a positive cache size")
     if any(k.startswith(("LLAMA_MOE_CACHE_", "LLAMA_ARG_")) or k == "GGML_OP_OFFLOAD_MIN_BATCH" for k in os.environ):
         ap.error("clear inherited server configuration before benchmarking")
     with socket.socket() as sock:
@@ -285,8 +293,12 @@ def main():
     options = ["--budget", str(a.context)] if a.budget else (["--long"] if a.context > 65536 else [])
     if a.host_pool:
         options.extend(["--host-pool", a.host_pool])
+    if a.wide:
+        options.append("--wide")
+    if a.cache_mib:
+        options.extend(["--cache-mib", str(a.cache_mib)])
     cmd = [str(server), *options, "--port", str(a.port), "--verbosity", "4"]
-    record = dict(ok=False, model=a.model, context=a.context, target=a.tokens, corpus=REV, fixture=3, edit=a.edit,
+    record = dict(ok=False, model=a.model, context=a.context, target=a.tokens, corpus=REV, fixture=4, edit=a.edit,
                   response_audit=True,
                   command=cmd, turns=[], kv="q8_0", speculation="none", ple=None, monitor=a.monitor,
                   cache="fresh server, OS cache retained", started=chat_bench.utc_now())

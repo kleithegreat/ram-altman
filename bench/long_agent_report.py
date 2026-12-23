@@ -37,7 +37,7 @@ def report(path):
     decode = re.findall(r"\|\s+eval time\s*=\s*([\d.]+) ms / *(\d+) tokens", text)
     if record["ok"]:
         check(len(prompt) == len(decode) == len(turns), "timing count")
-    row = {k: record[k] for k in ("model", "ok", "target", "context", "started", "command", "monitor",
+    row = {k: record[k] for k in ("model", "ok", "target", "context", "started", "command", "monitor", "gguf_template_sha256",
                                  "fixture", "revision", "model_file", "template_sha256", "sampling",
                                  "ready_s", "cache", "kv", "speculation", "ple", "failure") if k in record}
     row.update(label=path.name, log_sha256=hashlib.sha256(log).hexdigest(),

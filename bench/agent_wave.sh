@@ -24,6 +24,8 @@ for cell in "$@"; do
         *) echo "unknown cell: $cell" >&2; exit 2 ;;
     esac
     if [[ ${BUDGET:-0} == 1 ]]; then opts+=(--budget); fi
+    if [[ ${WIDE:-0} == 1 ]]; then opts+=(--wide); fi
+    if [[ -n ${CACHE_MIB:-} ]]; then opts+=(--cache-mib "$CACHE_MIB"); fi
     if [[ -n ${HOST_POOL:-} ]]; then opts+=(--host-pool "$HOST_POOL"); fi
     dest="$out/$cell"
     [[ ! -e "$dest" ]] || { echo "$dest exists" >&2; exit 2; }

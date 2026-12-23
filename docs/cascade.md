@@ -1,6 +1,6 @@
 # Nemotron Labs Cascade 3 30B A3B · agent-only intake
 
-**23 December 2026: header audit and stock launcher, no inference result yet.** Use the [single GPU queue](roadmap.md#next-wave-ownership-and-dependencies). The goal is successful edits, tool use and recovery after substantial repo histories, not general chat.
+**23 December 2026: two verified local weights and stock launcher.** Use the [single GPU queue](roadmap.md#next-wave-ownership-and-dependencies). The goal is successful edits, tool use and recovery after substantial repo histories, not general chat.
 
 ## What actually fits?
 
@@ -16,6 +16,10 @@ Community GGUFs exist. We read the first 8 MiB per file from [0xref/FiskQ](https
 | Q4_K_M | 23.03 | 21.26 | 1.76 | 35 Q5_0, 11 Q8_0 | 1,020.6 |
 
 Selected bytes are **calculated** as 6/128 of routed tensors before caching. These are not PCIe or disk measurements. Even the lightest candidate can touch more expert bytes per step than [NemoChonk's 638.9 MiB](nemochonk.md#full-file-local-zero-weight-audit). Do not assume “3B active” means faster decode.
+
+**Bring-up:** both FiskQ downloads passed whole-file SHA-256 and size checks and their on-disk directories reproduced the header records. [Two initial IQ4_NL checks](../results/cascade-bringup.jsonl) identified integration issues. `/props` returns the GGUF template minus its single final newline (10,666 bytes, `86775a35…`); the gate now verifies this exact transformation or an unchanged template. The first live tool call was correct and the join had all three correct values, but fenced JSON failed strict parsing. Fixture 4 explicitly requires raw JSON without fences for both models. The early checks overlapped staging; disregard their timings.
+
+**Why free VRAM can remain:** the stock control sets an explicit expert budget. Unused VRAM doesn't automatically become expert slots. `--wide` sets width 2048 and a 3072 MiB cache. IQ4_NL at 65,536 allocated 1,468.42 MiB model, 204.00 KV, 47.62 recurrent, 3,065.22 fixed expert cache and 944.72 compute. These sum to 5,729.98 MiB before other allocations. The 159 borrowed slots live **inside** compute. Use `--cache-mib N` to test a larger fixed cache with the same width. Measure free VRAM after filling context, output correctness, small-batch cache misses, traffic and turn time. The 15,834 MiB expert set still cannot fit. Cache growth may benefit generation more than large prompt batches.
 
 **Start with FiskQ-IQ4_NL** for page-cache headroom on the 32 GB host. Compare FiskQ-Q5_0 as the higher-precision control; try bartowski if the mixed types have poor kernels or tool/quality regressions. No winner until graded at depth. Estimate raw Q8_0 KV: 6 layers × K/V × 2 heads × 128 × 34/32 = 3,264 bytes/position, **204 MiB at 65,536**, **637.5 MiB at 204,800**. F16 would be 384 and 1,200 MiB. Add recurrent state, checkpoints, CUDA pools, compute, weights, expert cache and desktop reserve; these are not peak estimates.
 
