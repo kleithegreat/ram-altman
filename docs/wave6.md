@@ -1,6 +1,6 @@
 # Wave 6 · Qwen4 bulk prefill
 
-**Status: measured 22 December 2026.** Equal `-b/-ub 1024` cut warm 200K prefill **339.9 → 206.6 s (1.65×)** at the same 0 + 2,048 MiB experts and 768 MiB reserve. 768 gave 1.33×. Pinned staging did not help. 512 is the **benchmark control**, not a shipped default: `--long` still uses 128/128 and has not been timed here. Keep the profiles unchanged until the [seed comparison](#complete-answers) shows whether wider prefill changes reasoning. Start with plain eager memory: the Wave 5 FIFO first opens *after* prefill.
+**Status: measured 22 December 2026.** Equal `-b/-ub 1024` cut warm 200K prefill **339.9 → 206.6 s (1.65×)** at the same 0 + 2,048 MiB experts and 768 MiB reserve. 768 gave 1.33×. Pinned staging did not help. 512 is the **benchmark control**, not a shipped default: `--long` still uses 128/128 and has not been timed here. [Four seeds](#complete-answers) showed no consistent reasoning change; other tasks are untested. Width selection continues in [orchestrator.md](orchestrator.md). Start with plain eager memory: the Wave 5 FIFO first opens *after* prefill.
 
 ## Measured results
 
@@ -74,7 +74,17 @@ The [short screens](../results/wave6-short.jsonl) overlapped a busy browser tab:
 - Both 512 answers noticed that the snapshot stops inside `kernels/fused2.cuh`. None of the three wide answers did.
 - Wide runs reasoned for 6–9K characters versus 22–23K. The two 512 runs share most of their path, so this is not five independent samples.
 
-One prompt and seed cannot separate a width effect from a different sampled path. Repeat across seeds and tasks before changing a default.
+One prompt and seed cannot separate a width effect from a different sampled path, so [three more seeds](../results/wave6-seeds.jsonl) repeated 512 → 1024 with different codes. All six stopped naturally with 3/3 labeled codes.
+
+| Seed | Prefill s | Generated | Reasoning chars | Answer chars | HTTP s |
+|---|---:|---:|---:|---:|---:|
+| 44 | 342.5 → 206.3 | 7,983 → 17,525 | 7,935 → 38,562 | 19,653 → 23,585 | 464.0 → 470.1 |
+| 45 | 351.3 → 207.0 | 11,078 → 7,748 | 14,173 → 8,563 | 23,287 → 16,971 | 521.7 → 326.7 |
+| 46 | 348.9 → 209.2 | 10,850 → 5,461 | 23,116 → 3,152 | 14,898 → 15,769 | 525.4 → 292.9 |
+
+Reasoning was shorter at 1024 on three of the four seeds and nearly five times longer on seed 44, so there is **no consistent effect, and too little data to rule one out**. The missed cutoff does not separate the widths either: a text search found no such remark in any of these six answers, including the three at 512. Numbers absent from the prompt: `0.156` (seed 45, 1024), `0.057` (seed 46, 512), `10.3` and `91.2` (seed 46, 1024). These six answers were not reviewed claim by claim. The seed 45 and 46 runs at 512 had some outside load (p95 CPU 7–8%), so prefer the [mirrored timings](#uninstrumented-prefill).
+
+This is still one summarization task on one repository. Test other tasks before changing a default.
 
 ## Why weights move again
 
