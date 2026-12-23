@@ -1,7 +1,10 @@
 """Offline admission and telemetry checks; never invoke the GPU driver."""
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
+import time
 import unittest
+from unittest.mock import patch
 
 from bench import gpu_meter
 
@@ -47,3 +50,18 @@ class GPUAdmission(unittest.TestCase):
             gpu_meter.summary(samples + ["t, 30, 320, 41, 10240, 9000"], 180)
         with self.assertRaises(ValueError):
             gpu_meter.summary(samples + ["Xid"], 180)
+
+    def test_cpu_energy_wraps(self):
+        self.assertAlmostEqual(gpu_meter.cpu_watts(0, 6_500_000, .1, 10**9), 65)
+        self.assertAlmostEqual(gpu_meter.cpu_watts(10**9 - 999_999, 5_500_000, .1, 10**9), 65)
+
+    def test_cpu_log(self):
+        with TemporaryDirectory() as d:
+            (Path(d) / "max_energy_range_uj").write_text("1000000000\n")
+            (Path(d) / "energy_uj").write_text("5\n")
+            with patch.object(gpu_meter, "RAPL", Path(d)):
+                with gpu_meter.cpu_meter(Path(d) / "cpu.csv"):
+                    time.sleep(.35)
+                row = gpu_meter.cpu_summary((Path(d) / "cpu.csv").read_text().splitlines())
+        self.assertGreaterEqual(row["samples"], 1)
+        self.assertEqual(row["max_w"], 0)

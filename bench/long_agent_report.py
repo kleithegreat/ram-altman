@@ -56,6 +56,10 @@ def report(path):
         row["gpu"] = gpu_meter.summary(samples.decode().splitlines(), record["power_limit_w"])
         row["gpu"]["sha256"] = hashlib.sha256(samples).hexdigest()
         check(row["gpu"]["limit_w"] == record["power_limit_w"], "power limit")
+        if record.get("cpu_power"):
+            samples = (path / "cpu.csv").read_bytes()
+            row["cpu"] = gpu_meter.cpu_summary(samples.decode().splitlines())
+            row["cpu"]["sha256"] = hashlib.sha256(samples).hexdigest()
         row["policy"] = [line for line in text.splitlines() if line.startswith("ram: ")]
         if record["ok"]:
             check(any(line.startswith("ram: vram ") and line in record["policy"] for line in row["policy"]), "VRAM decision")

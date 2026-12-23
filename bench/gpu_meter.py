@@ -1,12 +1,51 @@
-"""Durable GPU observations for long-agent runs. See docs/long-agent.md."""
+"""Durable GPU and CPU power observations for long-agent runs. See docs/long-agent.md."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import math
 import os
+from pathlib import Path
 import subprocess
+from threading import Event
+import time
 
 FIELDS = "timestamp,power.draw.instant,enforced.power.limit,temperature.gpu,memory.total,memory.free"
 QUERY = ["nvidia-smi", f"--query-gpu={FIELDS}", "--format=csv,noheader,nounits"]
+
+RAPL = Path("/sys/class/powercap/intel-rapl:0")
+
+
+def cpu_energy():
+    return int((RAPL / "energy_uj").read_text())
+
+
+def cpu_watts(before, after, seconds, wrap):
+    return (after - before) % (wrap + 1) / 1e6 / seconds
+
+
+def cpu_summary(lines):
+    watts = [float(line.split(",")[1]) for line in lines]
+    return dict(samples=len(watts), max_w=max(watts), p99_w=sorted(watts)[int(.99*len(watts))], last_w=watts[-1])
+
+
+@contextmanager
+def cpu_meter(path):
+    """Log package power every 100 ms; energy_uj needs root to grant read access."""
+    wrap, energy, then, stop = int((RAPL / "max_energy_range_uj").read_text()), cpu_energy(), time.monotonic(), Event()
+
+    def watch(output, energy, then):
+        while not stop.wait(.1):
+            now, used = time.monotonic(), cpu_energy()
+            output.write(f"{time.time():.3f}, {cpu_watts(energy, used, now - then, wrap):.2f}\n")
+            energy, then = used, now
+
+    with open(path, "x", opener=lambda p, flags: os.open(p, flags | os.O_DSYNC, 0o600),
+              buffering=1) as output, ThreadPoolExecutor(max_workers=1) as pool:
+        watcher = pool.submit(watch, output, energy, then)
+        try:
+            yield
+        finally:
+            stop.set()
+            watcher.result()
 
 
 def sample(line, ceiling):

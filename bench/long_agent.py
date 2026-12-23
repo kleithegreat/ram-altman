@@ -2,6 +2,7 @@
 """Single-server tool and prefix reuse gate for the active engines. See docs/long-agent.md."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import hashlib
 import io
 import json
@@ -275,6 +276,7 @@ def main():
     ap.add_argument("--cache-mib", type=int, help="fixed Cascade GPU expert cache for paired comparisons")
     ap.add_argument("--monitor", action="store_true", help="sample outside CPU and memory every five seconds")
     ap.add_argument("--max-power-w", type=int, default=180, help="require this GPU power ceiling or lower")
+    ap.add_argument("--cpu-power", action="store_true", help="also log CPU package power")
     ap.add_argument("--edit", action="store_true", help="branch to a sandboxed repair and a stale-value rewind")
     a = ap.parse_args()
     if a.tokens + 3 * CAP + 1024 > a.context or ((a.budget or a.host_pool) and a.model != "nemochonk"):
@@ -300,7 +302,9 @@ def main():
         options.extend(["--cache-mib", str(a.cache_mib)])
     cmd = [str(server), *options, "--port", str(a.port), "--verbosity", "4"]
     limit = gpu_meter.check_limit(a.max_power_w)
-    record = dict(ok=False, model=a.model, context=a.context, target=a.tokens, corpus=REV, fixture=4, edit=a.edit,
+    if a.cpu_power:
+        gpu_meter.cpu_energy()
+    record = dict(ok=False, model=a.model, context=a.context, target=a.tokens, corpus=REV, fixture=4, edit=a.edit, cpu_power=a.cpu_power,
                   power_limit_w=limit,
                   response_audit=True,
                   command=cmd, turns=[], kv="q8_0", speculation="none", ple=None, monitor=a.monitor,
@@ -323,7 +327,8 @@ def main():
     save()
     log_path = a.out / "server.log"
     try:
-        with log_path.open("w") as log, gpu_meter.metered_server(cmd, log, a.out / "gpu.csv", limit) as proc:
+        cpu = gpu_meter.cpu_meter(a.out / "cpu.csv") if a.cpu_power else nullcontext()
+        with cpu, log_path.open("w") as log, gpu_meter.metered_server(cmd, log, a.out / "gpu.csv", limit) as proc:
             session(a, proc, record, save)
         log = log_path.read_text(errors="replace")
         record["policy"] = [line for line in log.splitlines() if line.startswith("ram: ") or "pinned host pool of" in line]
