@@ -5,16 +5,21 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <deque>
+#include <list>
 #include <unordered_map>
+#include <vector>
 
 struct ram_loan {
     struct entry {
         const void * host;
-        size_t offset, bytes;
+        size_t offset;
+    };
+    struct pool {
+        std::list<entry> lru;
+        std::vector<size_t> spare;
     };
     struct counters {
-        uint64_t opened, revoked, saved_bytes, restored_bytes, restored, sent_bytes;
+        uint64_t opened, revoked, saved_bytes, restored_bytes, restored, sent_bytes, capacity;
     };
 
     static constexpr size_t margin = 16 << 20, least = 64 << 20, align = 128;
@@ -32,10 +37,10 @@ struct ram_loan {
 
 private:
     ggml_backend_buffer_t arena = nullptr, next = nullptr;
-    size_t next_extent = 0, start = 0, end = 0, cursor = 0;
+    size_t next_extent = 0, start = 0, end = 0, used = 0;
     ggml_backend_t stream = nullptr;
-    std::deque<entry> fifo;
-    std::unordered_map<const void *, entry> resident;
+    std::unordered_map<size_t, pool> pools; // by slice size
+    std::unordered_map<const void *, std::list<entry>::iterator> resident;
     std::unordered_map<const void *, const void *> owners;
 
     void open();

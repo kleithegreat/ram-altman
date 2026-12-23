@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
+#include <iterator>
 
 ram_loan ram_scratch_loan;
 
@@ -19,10 +20,10 @@ void ram_loan::bind(ggml_backend_buffer_t buffer, size_t extent) {
 void ram_loan::revoke() {
     if (!arena) return;
     if (stream) ggml_backend_synchronize(stream);
-    fifo.clear();
     resident.clear();
+    pools.clear();
     arena = nullptr;
-    start = end = cursor = 0;
+    start = end = used = 0;
     stats.revoked++;
 }
 
@@ -33,7 +34,8 @@ void ram_loan::open() {
     arena = next;
     start = first;
     end = size / align * align;
-    cursor = 0;
+    used = 0;
+    stats.capacity = capacity();
     stats.opened++;
 }
 
@@ -45,19 +47,27 @@ ggml_tensor ram_loan::view(ggml_tensor slot, size_t offset) const {
 
 void ram_loan::save(const ggml_tensor & slot, const void * host) {
     if (resident.contains(host)) return;
-    const size_t bytes = GGML_PAD(slot.nb[2], align), room = capacity();
-    if (bytes > room) return;
-    // Offsets grow forever; an entry survives until the cursor laps it.
-    if (cursor%room + bytes > room) cursor += room - cursor%room;
-    while (!fifo.empty() && fifo.front().offset + room < cursor + bytes) {
-        resident.erase(fifo.front().host);
-        fifo.pop_front();
+    const size_t bytes = GGML_PAD(slot.nb[2], align);
+    auto & pool = pools[bytes];
+    size_t offset;
+    if (!pool.spare.empty()) {
+        offset = pool.spare.back();
+        pool.spare.pop_back();
+    } else if (bytes <= capacity()-used) {
+        // Pools split the loan by demand; once it is full, each size recycles its own slots.
+        offset = used;
+        used += bytes;
+    } else if (!pool.lru.empty()) {
+        offset = pool.lru.front().offset;
+        resident.erase(pool.lru.front().host);
+        pool.lru.pop_front();
+    } else {
+        return;
     }
-    auto dst = view(slot, cursor%room);
+    auto dst = view(slot, offset);
     ggml_backend_tensor_copy_async(stream, stream, const_cast<ggml_tensor *>(&slot), &dst);
-    fifo.push_back({host, cursor, bytes});
-    resident.emplace(host, fifo.back());
-    cursor += bytes;
+    pool.lru.push_back({host, offset});
+    resident.emplace(host, std::prev(pool.lru.end()));
     stats.saved_bytes += slot.nb[2];
 }
 
@@ -90,13 +100,23 @@ bool ram_loan::upload(ggml_backend_t backend, ggml_tensor * bank, const void * s
         const void * old = owner;
         owner = host+i;
         if (!arena || old == host+i) continue;
-        if (old) save(slot, old);
+        // Swap: take the wanted slice out first, so saving the victim cannot overwrite it.
         const auto it = resident.find(host+i);
-        if (it == resident.end()) continue;
+        const bool hit = it != resident.end();
+        auto & pool = pools[GGML_PAD(stride, align)];
+        size_t offset_in = 0;
+        if (hit) {
+            offset_in = it->second->offset;
+            pool.lru.erase(it->second);
+            resident.erase(it);
+        }
+        if (old) save(slot, old);
+        if (!hit) continue;
         flush(i);
         pending = i+stride;
-        auto from = view(slot, it->second.offset%capacity());
+        auto from = view(slot, offset_in);
         ggml_backend_tensor_copy_async(backend, backend, &from, &slot);
+        pool.spare.push_back(offset_in);
         stats.restored++;
         stats.restored_bytes += stride;
     }

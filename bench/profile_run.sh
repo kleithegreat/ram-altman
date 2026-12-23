@@ -25,6 +25,7 @@ if [[ -n ${PROBE:-} ]]; then
     preload="$root/probe/lib/probe.so"
     export RAM_PROBE_LOGITS="$root/$name/logits.bin"
 fi
+[[ -z ${ROUTES:-} ]] || export LLAMA_MOE_CACHE_TRACE="$root/$name/routes.bin"
 LD_PRELOAD="$preload" python3 -Bu bench/long_decode.py --server "$server" --out "$root/$name" --repo-dir "$(<"$root/snapshot.path")" \
     --host-layout "$root/layout.json" "${prompt[@]}" --tokens "$draws" --timeout 7200 -- "$@" >/dev/null
 grep '^ram: \(decision\|expert cache\|batch\|loan\)' "$root/$name/server.log" >&2

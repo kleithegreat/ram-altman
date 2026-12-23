@@ -316,8 +316,8 @@ int main(int argc, char ** argv) try {
                  stats.layers, stats.direct_bytes+stats.staged_bytes, ram_read_ahead.calls);
     if (std::getenv("RAM_SCRATCH_LOAN")) {
         const auto & l = ram_scratch_loan.stats;
-        std::fprintf(stderr, "ram: loan active=%d opened=%lu revoked=%lu saved=%lu restored=%lu sent=%lu bytes\n",
-                     int(ram_scratch_loan.enabled), l.opened, l.revoked, l.saved_bytes, l.restored_bytes, l.sent_bytes);
+        std::fprintf(stderr, "ram: loan active=%d opened=%lu revoked=%lu saved=%lu restored=%lu sent=%lu capacity=%lu bytes\n",
+                     int(ram_scratch_loan.enabled), l.opened, l.revoked, l.saved_bytes, l.restored_bytes, l.sent_bytes, l.capacity);
     }
     return rc;
 } catch (const std::exception & e) {
