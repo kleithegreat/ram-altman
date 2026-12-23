@@ -92,6 +92,18 @@ llama-server also applies its default **top-k 40**, because the launcher does no
 - Keeping the whole first MoE layer in the pool: 62.3 against 62.6 tok/s.
 - Frequency-based pool eviction: within 2% of LRU in a [trace replay](../bench/nemochonk_pool_sim.cpp).
 
+**N-gram speculation** (`--spec-type ngram-simple --spec-ngram-simple-size-m 128`) helps only when the answer copies its input. One run each, greedy:
+
+| Draft length | Rename a function and repeat the file, 777 tokens | `code.txt`, 1,100 tokens |
+|---:|---:|---:|
+| none | 56.4 tok/s | 60.6 tok/s |
+| 4 | 55.8 | |
+| 48 | 61.4 | |
+| 128 | **66.6** (590 of 768 drafted tokens accepted) | 56.0 (13 of 223 accepted) |
+| 256 | 60.3 | |
+
+The edit was the same text every time. The `code.txt` text differed. A wrong draft costs a full wide pass, so this is not a default.
+
 `--backend-sampling` gave about 3% (64.0 against 62.3 tok/s, same greedy text). Upstream calls it experimental, so it is not a default.
 
 ## Where the time goes now
