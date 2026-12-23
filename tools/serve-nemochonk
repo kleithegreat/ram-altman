@@ -21,7 +21,7 @@ while (( $# )); do
             ;;
         -h|--help)
             echo "ram-nemochonk [--quant UD-IQ2_XXS|UD-Q2_K_XL] [--direct-io|--no-direct-io] [--plan] [llama-server options]"
-            echo "Default model cache: \${XDG_CACHE_HOME:-\$HOME/.cache}/ram-altman/nemochonk/"
+            echo "Default model store: \$HOME/.magnitude/models/hub/models--unsloth--NemoChonk-Nano-95B-A7B-Preview-GGUF/"
             echo "Defaults: 127.0.0.1:18080, 65536 Q8_0 KV, b/ub 256, temp 1.0, top_p 1.0, min_p 0.005"
             echo "Default env: LLAMA_MOE_CACHE_IN_GRAPH=0"
             exec "$(dirname "$0")/llama-server" --help
@@ -33,9 +33,11 @@ while (( $# )); do
     shift
 done
 
-CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/ram-altman/nemochonk"
+# Same revision as tools/fetch-nemochonk.
+REV=230bd63684ec5070de38c6feecec8ce2767de429
+SNAPSHOT="$HOME/.magnitude/models/hub/models--unsloth--NemoChonk-Nano-95B-A7B-Preview-GGUF/snapshots/$REV"
 if [[ -z "${MODEL:-}" ]]; then
-    MODEL="$CACHE_DIR/NemoChonk-Nano-95B-A7B-Preview-$QUANT.gguf"
+    MODEL="$SNAPSHOT/NemoChonk-Nano-95B-A7B-Preview-$QUANT.gguf"
 fi
 if [[ ! -r "$MODEL" ]]; then
     echo "Model not found: $MODEL (run tools/fetch-nemochonk $QUANT or set MODEL)" >&2

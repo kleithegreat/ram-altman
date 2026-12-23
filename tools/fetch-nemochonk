@@ -5,7 +5,8 @@ set -euo pipefail
 REV=230bd63684ec5070de38c6feecec8ce2767de429
 REPO=unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF
 QUANT=${1:-}
-DEST=${2:-${XDG_CACHE_HOME:-$HOME/.cache}/ram-altman/nemochonk}
+DEST=${2:-}
+HUB=$HOME/.magnitude/models/hub/models--${REPO//\//--}
 
 case "$QUANT" in
     UD-IQ2_XXS)
@@ -24,8 +25,21 @@ case "$QUANT" in
         ;;
 esac
 
-mkdir -p "$DEST"
-TARGET="$DEST/$FILE"
+# Default to Magnitude's hub layout: blobs/lfs-sha256-<digest> plus a snapshot link.
+if [[ -n "$DEST" ]]; then
+    TARGET="$DEST/$FILE"
+    OUT="$TARGET"
+else
+    TARGET="$HUB/blobs/lfs-sha256-$SHA"
+    OUT="$HUB/snapshots/$REV/$FILE"
+fi
+mkdir -p "$(dirname "$TARGET")" "$(dirname "$OUT")"
+
+finish() {
+    [[ "$OUT" == "$TARGET" ]] || ln -sfn "../../blobs/${TARGET##*/}" "$OUT"
+    echo "$OUT"
+}
+
 PART="$TARGET.part"
 URL="https://huggingface.co/$REPO/resolve/$REV/$FILE"
 
@@ -33,7 +47,7 @@ if [[ -f "$TARGET" ]]; then
     actual_size=$(stat -c%s "$TARGET")
     if [[ "$actual_size" == "$SIZE" ]]; then
         echo "$SHA  $TARGET" | sha256sum -c - >&2
-        echo "$TARGET"
+        finish
         exit 0
     fi
 fi
@@ -48,4 +62,4 @@ fi
 echo "verifying sha256 for $FILE..." >&2
 echo "$SHA  $PART" | sha256sum -c - >&2
 mv "$PART" "$TARGET"
-echo "$TARGET"
+finish
