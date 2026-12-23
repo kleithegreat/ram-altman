@@ -7,13 +7,14 @@ Local Qwen4 chat and agent inference on the i5-11400, RTX 3080 10 GB and [32 GB 
 Use the existing Magnitude model cache or [set `MODEL` and `PLE`](docs/archive/runner.md#run). Only one inference process should use the GPU at a time.
 
 ```sh
-nix run .#server-sparse -- --plan --auto-width --scratch-loan               # check the VRAM budget
-nix run .#server-sparse -- --auto-width --scratch-loan                      # chat, 64K
-nix run .#server-sparse -- --auto-width --scratch-loan --agent              # coding agents, 64K
-nix run .#server-sparse -- --auto-width --scratch-loan --long -c 221184     # long documents, 221K
+nix run .#chat -- --plan # check the VRAM budget
+nix run .#chat           # 64K
+nix run .#agent          # coding agents, 64K
+nix run .#long           # long documents, 221K
+nix run .#max            # largest context that fits, slower
 ```
 
-The two opt-in flags give the [fastest measured prefill](docs/orchestrator.md) for one conversation at a time. Open [Llama Chat](http://127.0.0.1:18080/) or use model `qwen4` with OpenAI base URL `http://127.0.0.1:18080/v1` or Anthropic base URL `http://127.0.0.1:18080`. Run `python3 bench/serve_smoke.py` in another terminal to check the APIs and a tool round trip. For the pi harness use [this config](docs/serving.md#pi).
+These presets use the opt-in flags with the [fastest measured prefill](docs/orchestrator.md) for one conversation at a time. Open [Llama Chat](http://127.0.0.1:18080/) or use model `qwen4` with OpenAI base URL `http://127.0.0.1:18080/v1` or Anthropic base URL `http://127.0.0.1:18080`. Run `python3 bench/serve_smoke.py` in another terminal to check the APIs and a tool round trip. For the pi harness use [this config](docs/serving.md#pi).
 
 ## Current highlights
 

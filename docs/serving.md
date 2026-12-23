@@ -14,13 +14,23 @@ Wait for `listening on ...`, then visit <http://127.0.0.1:18080/>. Stop with Ctr
 The [measured](orchestrator.md) opt-in flags for one conversation at a time. Build once, then start one of these:
 
 ```sh
-nix build .#server-sparse --builders '' -o build/server-sparse
-build/server-sparse/bin/ram-server --auto-width --scratch-loan                       # chat, 64K
-build/server-sparse/bin/ram-server --auto-width --scratch-loan --agent               # coding agents, 64K
-build/server-sparse/bin/ram-server --auto-width --scratch-loan --long -c 221184      # long documents, 221K
+nix run .#chat    # 64K
+nix run .#agent   # coding agents, 64K
+nix run .#long    # long documents, 221K
+nix run .#max     # largest context that fits, slower
 ```
 
-Add `--plan` first to print the choice and exit. `--auto-width` picks the widest prefill batch that fits at startup, which can change wording; `--scratch-loan` does not change output. Both need one slot. `--auto-width` rejects explicit `-b`/`-ub`. Without the flags the profiles below are unchanged.
+These [presets](../tools/start) run `.#server-sparse` with `--auto-width --scratch-loan`; for a stable path use `nix build .#server-sparse -o build/server-sparse`. Extra options go after `--`: `nix run .#agent -- --plan` prints the choice and exits, and `-c` overrides the context.
+
+**Why not always use the maximum?** A bigger window takes VRAM from prefill width and the expert cache even when it is empty. Same 49,300-token prompt and 1,024 draws, single runs with a browser open (5–10% outside CPU), 23 December 2026:
+
+| Context | Width | Expert cache MiB | Prefill s | Early decode tok/s | HTTP s |
+|---:|---:|---:|---:|---:|---:|
+| 65,536 F16 (`--agent`) | 4,096 | 2,190 | 25.19 | 70.29 | 39.76 |
+| 221,184 Q8_0 | 1,024 | 819 | 54.64 | 52.30 | 74.22 |
+| 262,144 Q8_0 | 512 | 641 | 94.73 | 49.78 | 115.30 |
+
+`--max-context` searches in 8,192-position steps for the largest window that still allows 512-wide prefill. The result moves with free VRAM (270,336 with 8,654 MiB free), so match the client's context setting to the printed `ctx_per_slot`. It has been planned but **not run under load**. `--auto-width` picks the widest prefill batch that fits at startup, which can change wording; `--scratch-loan` does not change output. Both need one slot. `--auto-width` rejects explicit `-b`/`-ub`. Without the flags the profiles below are unchanged.
 
 ## Trying ISTA Q3_K_XL
 
