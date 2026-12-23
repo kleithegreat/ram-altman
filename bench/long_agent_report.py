@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 from long_agent import advance, check_counts, digest, BUG, CASES, HOLDOUT, grade
+from bench import gpu_meter
 
 
 def report(path):
@@ -50,6 +51,14 @@ def report(path):
                small_hit_pct=number(r"ubatch <= 8: .*?hit rate = ([\d.]+)%"),
                small_upload_mib=number(r"ubatch <= 8: .*?uploaded = ([\d.]+) MiB"),
                wait_per_read_us=number(r"([\d.]+) us of waiting per read"), turns=[])
+    if "power_limit_w" in record:
+        samples = (path / "gpu.csv").read_bytes()
+        row["gpu"] = gpu_meter.summary(samples.decode().splitlines(), record["power_limit_w"])
+        row["gpu"]["sha256"] = hashlib.sha256(samples).hexdigest()
+        check(row["gpu"]["limit_w"] == record["power_limit_w"], "power limit")
+        row["policy"] = [line for line in record.get("policy", []) if line.startswith("ram: ")]
+        if record["ok"]:
+            check(any(line.startswith("ram: vram ") and line in text for line in row["policy"]), "VRAM decision")
     for i, turn in enumerate(turns):
         t = turn["timings"]
         n = t["predicted_n"] - 1

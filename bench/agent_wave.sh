@@ -15,6 +15,7 @@ mkdir -p "$out"
 for cell in "$@"; do
     ctx=65536
     opts=()
+    if [[ ${TOOLS_ONLY:-0} != 1 ]]; then opts+=(--edit); fi
     case "$cell" in
         smoke) tokens=8000 ;;
         short) tokens=50000 ;;
@@ -33,20 +34,22 @@ for cell in "$@"; do
         echo "Magnitude is running" >&2
         exit 1
     fi
-    python3 -B bench/idle.py wait "${NEED_MIB:-9200}" --limit 120
+    python3 -B bench/idle.py wait "${NEED_MIB:-8700}" --limit 120
     echo "$engine $cell"
     python3 -Bu bench/long_agent.py "$engine" "$dest" --context "$ctx" --tokens "$tokens" \
-        --seed "${SEED:-42}" --monitor --edit "${opts[@]}"
+        --seed "${SEED:-42}" --max-power-w "${MAX_POWER_W:-180}" --monitor "${opts[@]}"
     python3 -B bench/long_agent_report.py "$dest" > "$dest/audit.json"
     python3 - "$dest/audit.json" <<'PY'
 import json, sys
 row = json.load(open(sys.argv[1]))
 turns = row["turns"]
-free = min(t["load"]["min_free_mib"] for t in turns)
+gpu = row["gpu"]
+free = min(gpu["min_free_mib"], min(t["load"]["min_free_mib"] for t in turns))
 ram = min(t["load"]["min_available_kib"] for t in turns) // 1024
 cpu = turns[0]["load"]["foreign_cpu_pct_p95"]
 print(f"min free {free} MiB VRAM, {ram} MiB RAM, outside CPU p95 {cpu}%, HTTP {sum(t['http_ms'] for t in turns)/1000:.2f}s")
-if not row["ok"] or free < 256 or ram < 1024 or cpu > 8:
+print(f"limit {gpu['limit_w']} W, sampled max {gpu['max_draw_w']} W, {gpu['max_temp_c']} C, {gpu['peak_used_mib']} MiB occupied")
+if not row["ok"] or free < 512 or gpu["peak_used_mib"] > 9728 or ram < 1024 or cpu > 8:
     sys.exit("review this session before continuing")
 PY
 done

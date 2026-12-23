@@ -1,6 +1,6 @@
 # NemoChonk speed tuning
 
-Overnight work on 23 December 2026, `UD-Q2_K_XL` on the [32 GB host](host32.md) at 65,536 Q8_0 positions with about 1 GiB of VRAM left free.
+Overnight work on 23 December 2026, `UD-Q2_K_XL` on the [32 GB host](host32.md) at 65,536 Q8_0 positions with about 1 GiB of VRAM left free. The current launcher [sizes the expert cache at startup](long-agent.md#vram-target) for 9.5 GiB total occupancy. The fixed budgets and stock-power results below are historical controls.
 
 | | Before | After |
 |---|---:|---:|

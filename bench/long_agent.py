@@ -17,7 +17,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from bench import harness, idle, repo_session
+from bench import gpu_meter, harness, idle, repo_session
 from bench.check_turns import CASES, HOLDOUT, grade
 from bench.serve_memory import delta, snapshot
 from tools import chat_bench
@@ -274,6 +274,7 @@ def main():
     ap.add_argument("--wide", action="store_true", help="test Cascade's wider agent profile")
     ap.add_argument("--cache-mib", type=int, help="fixed Cascade GPU expert cache for paired comparisons")
     ap.add_argument("--monitor", action="store_true", help="sample outside CPU and memory every five seconds")
+    ap.add_argument("--max-power-w", type=int, default=180, help="require this GPU power ceiling or lower")
     ap.add_argument("--edit", action="store_true", help="branch to a sandboxed repair and a stale-value rewind")
     a = ap.parse_args()
     if a.tokens + 3 * CAP + 1024 > a.context or ((a.budget or a.host_pool) and a.model != "nemochonk"):
@@ -298,32 +299,34 @@ def main():
     if a.cache_mib:
         options.extend(["--cache-mib", str(a.cache_mib)])
     cmd = [str(server), *options, "--port", str(a.port), "--verbosity", "4"]
+    limit = gpu_meter.check_limit(a.max_power_w)
     record = dict(ok=False, model=a.model, context=a.context, target=a.tokens, corpus=REV, fixture=4, edit=a.edit,
+                  power_limit_w=limit,
                   response_audit=True,
                   command=cmd, turns=[], kv="q8_0", speculation="none", ple=None, monitor=a.monitor,
                   cache="fresh server, OS cache retained", started=chat_bench.utc_now())
     a.out.mkdir(parents=True, exist_ok=False, mode=0o700)
 
     def save():
-        (a.out / "record.json").write_text(json.dumps(record) + "\n")
+        tmp = a.out / "record.tmp"
+        with tmp.open("w") as f:
+            print(json.dumps(record), file=f)
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(a.out / "record.json")
+        fd = os.open(a.out, os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     save()
     log_path = a.out / "server.log"
     try:
-        with log_path.open("w") as log:
-            proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
-            try:
-                session(a, proc, record, save)
-            finally:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=60)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-                    raise
+        with log_path.open("w") as log, gpu_meter.metered_server(cmd, log, a.out / "gpu.csv", limit) as proc:
+            session(a, proc, record, save)
         log = log_path.read_text(errors="replace")
-        record["policy"] = [line for line in log.splitlines() if "ram: " in line or "pinned host pool of" in line]
+        record["policy"] = [line for line in log.splitlines() if line.startswith("ram: ") or "pinned host pool of" in line]
         if re.findall(r"stop processing: n_tokens = \d+, truncated = (\d+)", log) != ["0"] * len(record["turns"]):
             raise ValueError("missing or truncated server turns")
         record["ok"] = True

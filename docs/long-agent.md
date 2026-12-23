@@ -6,13 +6,28 @@ This is a **tool and memory gate** with an optional graded edit. Unlike the earl
 
 **[Functional bring-up](../results/agent-functional.jsonl), 23 December.** No timing claims: the latter checks overlapped weight staging. NemoChonk fixed at 65,536, seed 42: the original and second fixtures leaked the held-out answer into the lookup reasoning. Fixture 3 passed the tool, join and recall; the first edit kept all predicted tokens instead of subtracting the first per turn (3/11). That run predates the retry. With `--budget` the host rule chose pool off (27,353 MiB available), and the five requests passed, including 11/11 on the first edit. The rewind reused 8,271 tokens and evaluated 14. Different edit trajectories are not evidence that disabling the pool improves quality.
 
+## VRAM target
+
+Both active launchers [size the expert cache](../tools/vram.sh) after acquiring the model lock. Aim for **9.5 GiB (9,728 MiB) total occupied** on the 10 GiB 3080. Count `total − free`, including driver reservations and the desktop. Leave at least 512 MiB in the projection. Subtract the profile's estimated non-cache cost from current free memory minus reserve; round the remaining cache down to 32 MiB. Scratch loans reuse compute memory. Don't count them twice.
+
+| Engine / slot | Prompt width | Estimated non-cache MiB |
+|---|---|---|
+| NemoChonk UD-Q2_K_XL 65,536 | 256 / 1024 / 2048 / 4096 | 5,440 / 5,888 / 6,400 / 7,296 |
+| NemoChonk UD-Q2_K_XL 204,800 | 2048 | 7,488 |
+| Cascade IQ4_NL 65,536 | 512 / 2048 | 3,136 / 3,200 |
+| Cascade adjustments | Q5_0 / 204,800 | add 512 each, cumulative |
+
+These are **estimates**, rounded up from earlier allocation and free-memory deltas with room for CUDA overhead. For example, a prior NemoChonk width-4096 session started at 9,336 MiB free and ended at 850 with 1,255 MiB cached (7,231 other); the long startup check used about 7,287 other. The Cascade adjustments allow for 0.40 GiB more non-routed weights and 433.5 MiB more KV respectively. Validate them at depth. The estimates assume standard profiles; custom upstream flags, different weights and desktop growth can invalidate them. No runtime resizing or hard VRAM limit.
+
+Below a projected 512 MiB NemoChonk / 1,024 MiB Cascade expert cache, launch fails rather than reducing context. Explicit `--moe-cache-mib N` or Cascade `--cache-mib N` controls must fit. Match actual cache sizes or record them as a variable. See the `ram: vram` decision and the measured `gpu` summary.
+
 ## Run one cell
 
 Read [host triage](host32.md#unexplained-reset--23-december-2026) first. Build outside timing, stop other servers and check that the GPU is idle. The runner starts and stops **one** server; never start a separate `nix run` alongside it. Both active packaged launchers take the same nonblocking lock. Raw upstream binaries and unrelated services do not use this lock.
 
 ```sh
 nix build .#server-nemochonk -o build/server-nemochonk --builders ''
-python3 bench/idle.py wait 9200
+python3 bench/idle.py wait 8700
 nix develop -c python3 bench/long_agent.py nemochonk build/nemo-tool-8k --context 65536 --tokens 8000 --monitor --edit
 ```
 
@@ -26,11 +41,13 @@ Use a new output directory per run. Review `record.json` and `server.log` before
 | 4 | 204800 | 100000 | First deeper run, inspect storage and reuse |
 | 5 | 204800 | 180000 | Sustained deep history, including tool return and unseen fact |
 
-For NemoChonk, repeat a passing cell with `--budget` to exercise [experimental startup admission](nemochonk-tuning.md#experimental-budget-admission). Same context, width and cache as fixed. On an idle host both pool decisions may be identical; that is a control, not evidence of a win. Use `--host-pool off` or a fixed MiB size as explicit controls. Record actual pool size. Compare `--monitor` on/off and repeat in reverse order before trusting small differences. Start with seed 42, then 43 and 44. Stop the ladder on a failed check.
+For NemoChonk, repeat a passing cell with `--budget` to exercise [experimental startup admission](nemochonk-tuning.md#experimental-budget-admission). Match context, width and cache. On an idle host both pool decisions may be identical; that is a control, not evidence of a win. Use `--host-pool off` or a fixed MiB size as explicit controls. Record actual pool size. Compare `--monitor` on/off and repeat in reverse order before trusting small differences. Start with seed 42, then 43 and 44. Stop the ladder on a failed check.
 
 Audit from the repository root: `nix develop -c python3 bench/long_agent_report.py build/nemo-tool-8k`. The reporter checks the raw response digests, regrades edits and verifies release counts, prefill and decode times against the server log. The server prints *all* predicted tokens on its eval line but the committed decode numerator excludes the first. `small_hit_pct` and `small_upload_mib` are shutdown counters across all small batches including startup, not per-request PCIe traffic. The full turn files under `build/` are temporary.
 
-For serial runs, `nix develop -c bench/agent_wave.sh nemochonk build/nemo-wave smoke short long deep full` selects rows 1–5 above. Supply one or more named cells. `SEED`, `BUDGET=1` and `HOST_POOL` select controls. Use `cascade` with `MODEL` for one verified quant, optionally `WIDE=1` and `CACHE_MIB` for placement experiments. The queue waits up to two minutes for an idle host per cell, requires a fresh directory, audits each session and stops on any failure, under 256 MiB sampled free GPU memory, under 1 GiB available host RAM, or over 8% outside CPU at p95 during import. These are review thresholds, not guaranteed reserves. `NEED_MIB` can adjust the 9,200 MiB startup gate; record the override and inspect actual headroom. Do not run parallel queues.
+For serial runs, `nix develop -c bench/agent_wave.sh nemochonk build/nemo-wave smoke short long deep full` selects rows 1–5 above. Supply one or more named cells. `SEED`, `BUDGET=1` and `HOST_POOL` select controls. Use `cascade` with `MODEL` for one verified quant, optionally `WIDE=1` and `CACHE_MIB` for placement experiments. `TOOLS_ONLY=1` stops after the three retrieval turns and cannot establish repair or rewind quality. The queue waits up to two minutes for an idle host per cell (default `NEED_MIB=8700`), requires a fresh directory, audits each session and stops on any failure, under 512 MiB sampled free GPU memory, over 9,728 MiB occupied, under 1 GiB available host RAM, or over 8% outside CPU at p95 during import. Do not run parallel queues.
+
+**Power:** `bench/long_agent.py` verifies the driver's enforced power limit before launch (default `--max-power-w 180`, queue `MAX_POWER_W`). It does not set it. Recheck after a reboot. The [meter](../bench/gpu_meter.py) writes `gpu.csv` synchronously every ~100 ms from before startup through shutdown, independent of `--monitor`. A lost meter, changed limit, bad reading or GPU temperature ≥90 °C stops the server. Instantaneous draw may exceed the enforced limit briefly. This is GPU telemetry, not wall draw or a transient detector. Keep capped runs separate from old stock measurements.
 
 ## Evidence contract
 

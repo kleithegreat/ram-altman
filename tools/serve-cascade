@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Unmeasured stock control, not the NemoChonk engine. See docs/cascade.md.
+# Stock engine. See docs/cascade.md.
 ctx=65536
 width=512
-cache=2048
+base=3136
 override=
 while (( $# )); do
     case "$1" in
         --long) ctx=204800 ;;
-        --wide) width=2048 cache=3072 ;;
+        --wide) width=2048 base=3200 ;;
         --cache-mib) override=${2:?expected a cache size in MiB}; shift ;;
         *) break ;;
     esac
@@ -17,6 +17,7 @@ while (( $# )); do
 done
 if [[ "${1:-}" == --help ]]; then
     echo "MODEL=/path/to/cascade.gguf ram-cascade [--long] [--wide] [--cache-mib N] [llama-server options]"
+    echo "Expert cache targets 9.5 GiB total VRAM including desktop; fixed controls must fit."
     exit 0
 fi
 if [[ ! -f "${MODEL:-}" || ! -r "$MODEL" ]]; then
@@ -24,11 +25,15 @@ if [[ ! -f "${MODEL:-}" || ! -r "$MODEL" ]]; then
     exit 1
 fi
 source "$(dirname "$0")/model-lock.sh"
+source "$(dirname "$0")/vram.sh"
+if [[ "$MODEL" != *-FiskQ-IQ4_NL.gguf ]]; then base=$((base + 512)); fi
+if (( ctx > 65536 )); then base=$((base + 512)); fi
+size_cache "$base" 1024 "$override" "$@"
 export LLAMA_MOE_CACHE_DIRECT_IO=0
 exec "$(dirname "$0")/llama-server" -m "$MODEL" \
     --alias cascade --host 127.0.0.1 --port 18080 --parallel 1 \
     -c "$ctx" -ctk q8_0 -ctv q8_0 -b "$width" -ub "$width" \
-    --n-cpu-moe 52 --moe-cache-mib "${override:-$cache}" --fit off \
+    --n-cpu-moe 52 "${CACHE_FLAGS[@]}" --fit off \
     --load-mode mmap --no-repack -ngl 99 -fa on -t 6 \
     --cache-ram 0 --no-cache-idle-slots --no-context-shift --jinja \
     --temp 1 --top-p 0.95 --top-k 0 --min-p 0 "$@"
