@@ -20,7 +20,7 @@
       ];
       compiledBackend = pkgs.stdenv.mkDerivation {
         name = "ggml-cuda-sm86-${llama.version}";
-        src = ./cuda;
+        src = ./engines/qwen4/cuda;
         nativeBuildInputs = [ pkgs.cmake pkgs.ninja cuda.cuda_nvcc ];
         NVCC_PREPEND_FLAGS = cudaFlags;
         cmakeFlags = [
@@ -41,25 +41,25 @@
         postPatch = ''
           cp -r ${llama.src}/ggml ggml-src
           chmod u+w ggml-src/src/ggml-cuda
-          cp ${./kernels/iq3.cuh} ggml-src/src/ggml-cuda/iq3.cuh
-          patch -F0 ggml-src/src/ggml-cuda/mmvq.cu < ${./kernels/mmvq.patch}
+          cp ${./engines/qwen4/kernels/iq3.cuh} ggml-src/src/ggml-cuda/iq3.cuh
+          patch -F0 ggml-src/src/ggml-cuda/mmvq.cu < ${./engines/qwen4/kernels/mmvq.patch}
           cmakeFlagsArray+=("-DGGML_SOURCE=$PWD/ggml-src")
         '' + pkgs.lib.optionalString (variant != "iq3") ''
-          cp ${./kernels/hc.cuh} ggml-src/src/ggml-cuda/hc.cuh
-          patch -F0 ggml-src/src/ggml-cuda/fusion.cu < ${./kernels/fusion.patch}
+          cp ${./engines/qwen4/kernels/hc.cuh} ggml-src/src/ggml-cuda/hc.cuh
+          patch -F0 ggml-src/src/ggml-cuda/fusion.cu < ${./engines/qwen4/kernels/fusion.patch}
         '' + pkgs.lib.optionalString (variant == "routed" || variant == "fused" || variant == "fused2") ''
-          cp ${./kernels/gate.cuh} ggml-src/src/ggml-cuda/gate.cuh
-          cp ${./kernels/routed.cuh} ggml-src/src/ggml-cuda/routed.cuh
-          cp ${./kernels/routed-types.cuh} ggml-src/src/ggml-cuda/routed-types.cuh
-          patch -F0 -p0 -d ggml-src/src/ggml-cuda < ${./kernels/routed.patch}
+          cp ${./engines/qwen4/kernels/gate.cuh} ggml-src/src/ggml-cuda/gate.cuh
+          cp ${./engines/qwen4/kernels/routed.cuh} ggml-src/src/ggml-cuda/routed.cuh
+          cp ${./engines/qwen4/kernels/routed-types.cuh} ggml-src/src/ggml-cuda/routed-types.cuh
+          patch -F0 -p0 -d ggml-src/src/ggml-cuda < ${./engines/qwen4/kernels/routed.patch}
         '' + pkgs.lib.optionalString (variant == "fused" || variant == "fused2") ''
-          cp ${./kernels/fused.cuh} ggml-src/src/ggml-cuda/fused.cuh
-          cp ${./kernels/fused-kernels.cuh} ggml-src/src/ggml-cuda/fused-kernels.cuh
-          patch -F0 ggml-src/src/ggml-cuda/fusion.cu < ${./kernels/fused.patch}
+          cp ${./engines/qwen4/kernels/fused.cuh} ggml-src/src/ggml-cuda/fused.cuh
+          cp ${./engines/qwen4/kernels/fused-kernels.cuh} ggml-src/src/ggml-cuda/fused-kernels.cuh
+          patch -F0 ggml-src/src/ggml-cuda/fusion.cu < ${./engines/qwen4/kernels/fused.patch}
         '' + pkgs.lib.optionalString (variant == "fused2") ''
-          cp ${./kernels/fused2.cuh} ggml-src/src/ggml-cuda/fused2.cuh
-          cp ${./kernels/fused2-kernels.cuh} ggml-src/src/ggml-cuda/fused2-kernels.cuh
-          patch -F0 ggml-src/src/ggml-cuda/fusion.cu < ${./kernels/fused2.patch}
+          cp ${./engines/qwen4/kernels/fused2.cuh} ggml-src/src/ggml-cuda/fused2.cuh
+          cp ${./engines/qwen4/kernels/fused2-kernels.cuh} ggml-src/src/ggml-cuda/fused2-kernels.cuh
+          patch -F0 ggml-src/src/ggml-cuda/fusion.cu < ${./engines/qwen4/kernels/fused2.patch}
         '';
       });
       # Replace the sandbox's link-only driver stub with the running NixOS driver.
@@ -82,14 +82,14 @@
       '';
       cpu = pkgs.runCommandCC "ram-cpu" { buildInputs = [ llama ]; } ''
         mkdir -p $out/bin
-        g++ -std=c++20 -O3 -march=rocketlake -fopenmp -I${./src} \
+        g++ -std=c++20 -O3 -march=rocketlake -fopenmp -I${./engines/qwen4/src} \
           -isystem ${llama.src}/ggml/src -DLLAMA_PLUGINS='"${llama}/bin"' \
           ${./bench/cpu.cpp} -lggml-base -o $out/bin/ram-cpu
         install -Dm644 ${llama.src}/LICENSE $out/share/licenses/ggml/LICENSE
       '';
       # Keep only the release and scheduling hooks from the pinned server context.
       slot = pkgs.runCommandCC "ram-slot" { buildInputs = [ llama ]; } ''
-        patch -F0 -o slot.cpp ${llama.src}/tools/server/server-context.cpp < ${./src/slot.patch}
+        patch -F0 -o slot.cpp ${llama.src}/tools/server/server-context.cpp < ${./engines/qwen4/src/slot.patch}
         g++ -std=c++17 -DNDEBUG -O2 -ffunction-sections -fdata-sections \
           -I${llama.src}/tools/server -I${llama.src}/tools/mtmd -I${llama.src}/common \
           -I${llama.src}/vendor -I${llama.src} -c slot.cpp -o slot.o
@@ -107,24 +107,24 @@
           flags+=(-DRAM_CUPTI -isystem ${cuda.cuda_cupti.include}/include
             -isystem ${cuda.cuda_cudart}/include -isystem ${cuda.cuda_crt}/include)
         ''}
-        g++ "''${flags[@]}" ${./src/prepare.cpp} -lggml-base -o $out/bin/prepare-dflash
+        g++ "''${flags[@]}" ${./engines/qwen4/src/prepare.cpp} -lggml-base -o $out/bin/prepare-dflash
         g++ "''${flags[@]}" -c \
           -isystem ${llama.src}/common -isystem ${llama.src}/vendor \
-          -DLLAMA_PLUGINS='"${llama}/bin"' ${./src}/main.cpp -o main.o
-        g++ "''${flags[@]}" -c -isystem ${llama.src}/ggml/src ${./src}/dot.cpp -o dot.o
+          -DLLAMA_PLUGINS='"${llama}/bin"' ${./engines/qwen4/src}/main.cpp -o main.o
+        g++ "''${flags[@]}" -c -isystem ${llama.src}/ggml/src ${./engines/qwen4/src}/dot.cpp -o dot.o
         # Interpose only the pinned mmap constructor; leave lazy PLE advice intact.
         substitute ${llama.src}/src/llama-mmap.cpp mmap.cpp \
           --replace-fail 'std::make_unique<impl>(file, prefetch, numa, lazy_ranges)' \
                          'std::make_unique<impl>(file, ram_prefetch(prefetch), numa, lazy_ranges)'
         echo 'extern size_t ram_prefetch(size_t);' > prefetch.h
         g++ "''${flags[@]}" -include cstddef -include prefetch.h -I${llama.src}/src -c mmap.cpp
-        patch -F0 -o graph.cpp ${llama.src}/src/models/qwen4exp.cpp < ${./src/dflash.patch}
-        g++ "''${flags[@]}" -include ${./src}/staging.hpp -I${llama.src}/src -I${llama.src}/src/models -c graph.cpp
+        patch -F0 -o graph.cpp ${llama.src}/src/models/qwen4exp.cpp < ${./engines/qwen4/src/dflash.patch}
+        g++ "''${flags[@]}" -include ${./engines/qwen4/src}/staging.hpp -I${llama.src}/src -I${llama.src}/src/models -c graph.cpp
         # Route expert uploads through src/staging.cpp; only the server also overrides lookup eligibility.
-        patch -F0 -o moecache.cpp ${llama.src}/src/llama-moe-cache.cpp < ${./src/moe.patch}
-        g++ "''${flags[@]}" -DNDEBUG -include ${./src}/staging.hpp -I${llama.src}/src -c moecache.cpp
-        g++ "''${flags[@]}" -isystem ${llama.src}/ggml/src -c ${./src}/staging.cpp -o staging.o
-        g++ "''${flags[@]}" -isystem ${llama.src}/ggml/src -c ${./src}/loan.cpp -o loan.o
+        patch -F0 -o moecache.cpp ${llama.src}/src/llama-moe-cache.cpp < ${./engines/qwen4/src/moe.patch}
+        g++ "''${flags[@]}" -DNDEBUG -include ${./engines/qwen4/src}/staging.hpp -I${llama.src}/src -c moecache.cpp
+        g++ "''${flags[@]}" -isystem ${llama.src}/ggml/src -c ${./engines/qwen4/src}/staging.cpp -o staging.o
+        g++ "''${flags[@]}" -isystem ${llama.src}/ggml/src -c ${./engines/qwen4/src}/loan.cpp -o loan.o
         echo '{ global: _ZN10llama_mmapC1E*; _ZN20llama_model_qwen4exp5graphC1E*; _ZN15llama_moe_cache4impl4copyE*; ggml_vec_dot_iq3_s_q8_K; local: *; };' > exports.map
         libs=(mmap.o graph.o moecache.o staging.o loan.o -Wl,--version-script=exports.map -lllama-common -lllama -lggml -lggml-base)
         ${pkgs.lib.optionalString profile ''
@@ -133,9 +133,9 @@
         g++ main.o "''${libs[@]}" -o $out/bin/ram
         g++ main.o dot.o "''${libs[@]}" -Wl,--export-dynamic-symbol=ggml_vec_dot_iq3_s_q8_K -o $out/bin/ram-vnni
         ${pkgs.lib.optionalString (!profile) ''
-          g++ "''${flags[@]}" -I${./src} -isystem ${llama.src}/ggml/src \
+          g++ "''${flags[@]}" -I${./engines/qwen4/src} -isystem ${llama.src}/ggml/src \
             ${./tests/async_moe.cpp} staging.o loan.o -lggml-base -o test-async
-          g++ "''${flags[@]}" -I${./src} -isystem ${llama.src}/ggml/src \
+          g++ "''${flags[@]}" -I${./engines/qwen4/src} -isystem ${llama.src}/ggml/src \
             ${./tests/loan.cpp} loan.o -lggml-base -o test-loan
           ./test-loan
           ./test-async 0
@@ -150,7 +150,7 @@
           grep -q 'RAM_ASYNC_DIRECT must be 0 or 1' err
           sed -i 's/local: /ggml_gallocr_alloc_graph; ggml_gallocr_reserve_n; _ZNK15llama_moe_cache12build_lookupE*; _ZN11server_slot7releaseEv; _ZN19server_context_impl10pre_decodeEv; local: /' exports.map
           g++ "''${flags[@]}" -isystem ${llama.src}/common -isystem ${llama.src}/vendor \
-            -DLLAMA_PLUGINS='"${llama}/bin"' ${./src}/server.cpp ${slot} -lllama-server-impl -lmtmd \
+            -DLLAMA_PLUGINS='"${llama}/bin"' ${./engines/qwen4/src}/server.cpp ${slot} -lllama-server-impl -lmtmd \
             -Wl,--export-dynamic-symbol=_ZN11server_slot7releaseEv,--export-dynamic-symbol=_ZN19server_context_impl10pre_decodeEv \
             -Wl,--export-dynamic-symbol=ggml_gallocr_alloc_graph,--export-dynamic-symbol=ggml_gallocr_reserve_n \
             "''${libs[@]}" -o $out/bin/ram-http
@@ -206,7 +206,7 @@
       trace = pkgs.runCommandCC "ram-http-trace" { buildInputs = [ llama ]; } ''
         mkdir -p $out/lib
         g++ -std=c++20 -Wall -Wextra -O2 -fPIC -shared -DRAM_CUPTI \
-          -isystem ${llama.src}/src -isystem ${llama.src}/ggml/src -isystem ${llama.src}/vendor -I${./src} \
+          -isystem ${llama.src}/src -isystem ${llama.src}/ggml/src -isystem ${llama.src}/vendor -I${./engines/qwen4/src} \
           -isystem ${cuda.cuda_cupti.include}/include -isystem ${cuda.cuda_cudart}/include \
           -isystem ${cuda.cuda_crt}/include -L${cuda.cuda_cupti.lib}/lib \
           ${./bench}/http_probe.cpp -lllama -lggml-base -lcupti -o $out/lib/trace.so
@@ -275,7 +275,7 @@
       # Expert pool, early routing, prefetch and kernels. See docs/nemochonk-tuning.md.
       llamaNemochonk = llamaUpstream.overrideAttrs (_: {
         name = "llama-nemochonk";
-        patches = [ ./nemochonk/engine.patch ];
+        patches = [ ./engines/nemochonk/engine.patch ];
         postPatch = "cp -r --no-preserve=mode ${uiNemochonk} ui/apps/chat/dist";
       });
       serverNemochonk = pkgs.runCommand "ram-nemochonk" {
@@ -296,8 +296,8 @@
         backend-sparse = mkBackend ((tunedBackend "fused2").overrideAttrs (old: {
           name = "ggml-cuda-sm86-sparse-${llama.version}";
           postPatch = old.postPatch + ''
-            cp ${./kernels/pooled.cuh} ggml-src/src/ggml-cuda/pooled.cuh
-            patch -F0 -p0 -d ggml-src/src/ggml-cuda < ${./kernels/sparse-vec.patch}
+            cp ${./engines/qwen4/kernels/pooled.cuh} ggml-src/src/ggml-cuda/pooled.cuh
+            patch -F0 -p0 -d ggml-src/src/ggml-cuda < ${./engines/qwen4/kernels/sparse-vec.patch}
           '';
         }));
         server = mkServer backend;
@@ -315,6 +315,7 @@
         '');
         meta = { inherit description; };
       }) {
+        qwen4 = "Qwen4 server, 64K context (same as chat)";
         chat = "Qwen4 server, 64K context";
         agent = "Qwen4 server for coding agents, 64K context";
         long = "Qwen4 server for long documents, 221K context";

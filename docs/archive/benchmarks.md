@@ -58,7 +58,7 @@ Set `MODEL` to the first shard. CPUID exposed AVX2, FMA, BMI2, AVX-512 F/BW/DQ/V
 | Gate, width 2048 | 20.54 | 22.25 | 42.41 |
 | Down, width 512 | 18.75 | 20.17 | 38.86 |
 
-`src/iq3.hpp` gathers 16 IQ3_S codewords from GGML's grid, applies sign masks to signed activation bytes and uses 512-bit `vpdpbusd` before rescaling. GGML's Q8_K quantizer uses the symmetric range −127…127. The kernel depends on this contract. No checkpoint repacking or further weight quantization. Verified `vpgatherdd` and `vpdpbusd` with `objdump`. `ram-vnni` exports just the dot symbol to the dynamic backend; the first call prints a diagnostic. Other quant types and tiled paths bypass it. Revalidate this ABI on any backend update.
+`engines/qwen4/src/iq3.hpp` gathers 16 IQ3_S codewords from GGML's grid, applies sign masks to signed activation bytes and uses 512-bit `vpdpbusd` before rescaling. GGML's Q8_K quantizer uses the symmetric range −127…127. The kernel depends on this contract. No checkpoint repacking or further weight quantization. Verified `vpgatherdd` and `vpdpbusd` with `objdump`. `ram-vnni` exports just the dot symbol to the dynamic backend; the first call prints a diagnostic. Other quant types and tiled paths bypass it. Revalidate this ABI on any backend update.
 
 **Numerical checks.** For every row (655,360 in total), all three paths were compared to GGML weight dequantization and a double-precision dot with the same quantized activation. Maximum error divided by the sum of absolute products was below 4e−8 (limit 1e−6). For `What is 127 + 36? Answer with just the number.` plus LF, greedy, effort off, all paths returned `163`. Comparing next-token distributions:
 

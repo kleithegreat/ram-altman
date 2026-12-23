@@ -1,6 +1,6 @@
 # Local Qwen4 serving
 
-Use one process for the browser, API and agent tools. The [native entry point](../src/server.cpp) links the pinned llama.cpp **server implementation** and the same mmap and MoE hooks as the [reference runner](../src/main.cpp). Model, context and expert cache stay alive between turns. No per-request child process. The Nix package includes the SM86 plugin; run from the repo on the NVIDIA host. Start with **IQ3_XXS and F16** for chat. [Measured results](#hardware-results) favor it over Q3_K_XL for speed.
+Use one process for the browser, API and agent tools. The [native entry point](../engines/qwen4/src/server.cpp) links the pinned llama.cpp **server implementation** and the same mmap and MoE hooks as the [reference runner](../engines/qwen4/src/main.cpp). Model, context and expert cache stay alive between turns. No per-request child process. The Nix package includes the SM86 plugin; run from the repo on the NVIDIA host. Start with **IQ3_XXS and F16** for chat. [Measured results](#hardware-results) favor it over Q3_K_XL for speed.
 
 ```sh
 nix run .#server -- --plan
@@ -14,7 +14,7 @@ Wait for `listening on ...`, then visit <http://127.0.0.1:18080/>. Stop with Ctr
 The [measured](orchestrator.md) opt-in flags for one conversation at a time. Build once, then start one of these:
 
 ```sh
-nix run .#chat    # 64K
+nix run .#qwen4   # 64K, same as .#chat
 nix run .#agent   # coding agents, 64K
 nix run .#long    # long documents, 221K
 nix run .#max     # largest context that fits, slower

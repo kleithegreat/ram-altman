@@ -22,7 +22,7 @@ SAMPLING = dict(temperature=1.0, top_p=1.0, min_p=0.005, seed=42)
 
 def long_text(url, tokens):
     """Repository documents and source up to a token count, with a fact at three depths."""
-    files = sorted((ROOT / "docs").rglob("*.md")) + sorted((ROOT / "src").glob("*")) + sorted((ROOT / "bench").glob("*.py"))
+    files = sorted((ROOT / "docs").rglob("*.md")) + sorted((ROOT / "engines/qwen4/src").glob("*")) + sorted((ROOT / "bench").glob("*.py"))
     text = "\n\n".join(f"=== {f.relative_to(ROOT)} ===\n{f.read_text(errors='replace')}" for f in files if f.is_file())
     req = urllib.request.Request(url + "/tokenize", json.dumps(dict(content=text[:tokens * 6])).encode(), {"Content-Type": "application/json"})
     n = len(json.load(urllib.request.urlopen(req))["tokens"])

@@ -38,4 +38,4 @@ Historical logs live in `docs/archive/` so the active docs stay short and curren
 - **Raw dumps stay in `build/` and are temporary.** Delete `logits.bin`, CUPTI traces and server logs once their audited summaries and SHA-256 digests are committed under `results/`.
 - **Prune stale Nix symlinks in `build/`** after closing a wave so `nix-collect-garbage` can reclaim superseded `/nix/store` CUDA outputs.
 - **Keep `results/` flat and compact.** Only audited JSON/JSONL summaries belong in `results/`.
-- **Separate engine pins.** Qwen4 stays on nixpkgs `llama.cpp` `v1.1.1` with SM86 patches; experimental NemoChonk work uses a separate upstream `llama.cpp` input in `flake.nix`.
+- **Separate engine pins.** Qwen4 ([`engines/qwen4`](../engines/qwen4)) stays on nixpkgs `llama.cpp` `v1.1.1` with SM86 patches; NemoChonk ([`engines/nemochonk`](../engines/nemochonk)) patches a separate upstream `llama.cpp` input in `flake.nix`. Reports and commits before 23 December 2026 use the old top-level `src/`, `kernels/`, `cuda/` and `nemochonk/` paths.

@@ -16,7 +16,7 @@
 
 | Capability | Class | Earliest safe point | State today |
 |---|---|---|---|
-| Storage readahead | performance | every 16 decode gaps, with hysteresis | shipped, automatic ([staging](../src/staging.cpp)) |
+| Storage readahead | performance | every 16 decode gaps, with hysteresis | shipped, automatic ([staging](../engines/qwen4/src/staging.cpp)) |
 | Expert eviction | performance | every lookup, by decayed frequency and recency | upstream `llama-moe-cache` |
 | Static layers vs expert cache | performance on single-token decode; [routes differ on narrow batches](archive/wave4.md#placement) | startup | shipped, automatic |
 | Prefill width | numerical | startup | opt-in `--auto-width` |
@@ -96,7 +96,7 @@ All 36 retrieval answers were correct. Every baseline session needed a repair tu
 
 ## The scratch loan
 
-[`src/loan.cpp`](../src/loan.cpp), opt-in `--scratch-loan`. It replaces the [Wave 5 hook](archive/wave5.md#live-eviction-experiment)'s separate allocation. The compute arena stays allocated; decode uses about 30 MiB of it. The idle remainder holds evicted expert slices, copied on the compute stream. A restored slice swaps places with the bank's victim, so nothing is held twice; the least recently evicted slice goes first.
+[`engines/qwen4/src/loan.cpp`](../engines/qwen4/src/loan.cpp), opt-in `--scratch-loan`. It replaces the [Wave 5 hook](archive/wave5.md#live-eviction-experiment)'s separate allocation. The compute arena stays allocated; decode uses about 30 MiB of it. The idle remainder holds evicted expert slices, copied on the compute stream. A restored slice swaps places with the bank's victim, so nothing is held twice; the least recently evicted slice goes first.
 
 - **No allocation or free**, so nothing can fail, and no other process can take the memory in between.
 - The server overrides `ggml_gallocr_alloc_graph` and measures how much of the arena each newly bound graph owns. If a graph reaches the loan, synchronize and drop every entry before its inputs are written. KV growth and total VRAM are unaffected.

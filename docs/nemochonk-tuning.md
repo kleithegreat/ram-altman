@@ -9,7 +9,7 @@ Overnight work on 23 December 2026, `UD-Q2_K_XL` on the [32 GB host](host32.md) 
 | Prefill, 50K-token prompt | not measured (157 tok/s at 8K) | **1,001 tok/s**, 50 s |
 | Short follow-up or new question, time in prefill | 3 to 8 s once a pool holds the memory | **0.4 to 0.6 s** |
 
-The engine changes are one patch, [`nemochonk/engine.patch`](../nemochonk/engine.patch), on upstream `e251ff1f`. `.#server-nemochonk` applies it. `.#llama-upstream` stays stock as the control, and the Qwen4 stack is not touched. [Gate 1](nemochonk.md) has the model, the settings and the first measurements.
+The engine changes are one patch, [`engines/nemochonk/engine.patch`](../engines/nemochonk/engine.patch), on upstream `e251ff1f`. `.#server-nemochonk` applies it. `.#llama-upstream` stays stock as the control, and the Qwen4 stack is not touched. [Gate 1](nemochonk.md) has the model, the settings and the first measurements.
 
 ## Running it
 
