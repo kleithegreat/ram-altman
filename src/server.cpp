@@ -91,9 +91,10 @@ static void plan(common_params & p) {
         llm_add_n_cpu_ffn_overrides(40-layers, LLM_FFN_EXPS_REGEX, ov);
         ov.push_back({nullptr, nullptr});
     };
-    auto budget = [reserve](const common_memory_breakdown_row & row) {
+    int64_t pools = 0;
+    auto budget = [reserve, &pools](const common_memory_breakdown_row & row) {
         const int64_t fixed = row.model + row.context + row.compute;
-        return (row.free - fixed) / MiB - reserve;
+        return (row.free - fixed) / MiB - reserve - pools;
     };
 
     int layers = 0;
@@ -110,16 +111,18 @@ static void plan(common_params & p) {
         for (int width : {4096, 3072, 2048, 1536, 1024, 768, 512, 256}) {
             if (!host || width <= ubatch) break;
             p.n_batch = p.n_ubatch = width;
+            pools = width*96/1024; // CUDA's private pools grow with width and escape the fit measurement.
             place(0);
             row = measure(p);
             widened = budget(row) >= floor;
-            std::fprintf(stderr, "ram: decision width=%d compute=%zu available_for_experts=%ld floor=%ld %s\n",
-                         width, row.compute/MiB, budget(row), floor, widened ? "selected" : "rejected");
+            std::fprintf(stderr, "ram: decision width=%d compute=%zu pools=%ld available_for_experts=%ld floor=%ld %s\n",
+                         width, row.compute/MiB, pools, budget(row), floor, widened ? "selected" : "rejected");
             if (widened) break;
         }
         if (!widened) {
             p.n_batch = batch;
             p.n_ubatch = ubatch;
+            pools = 0;
         }
     }
     if (widened) {

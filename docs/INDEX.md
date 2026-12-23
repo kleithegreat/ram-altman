@@ -7,6 +7,7 @@ Start here for the current host state, active guides and a compact timeline of c
 | Document | Role |
 |---|---|
 | [roadmap.md](roadmap.md#resume-here) | Current priorities, measured baseline, Wave 6 prefill status and NemoChonk gate status |
+| [orchestrator.md](orchestrator.md) | Adaptive runtime: startup width, in-place scratch loan, 200K and 50K results, staged plan |
 | [wave6.md](wave6.md) | Qwen4 bulk prefill: 1.65× faster 200K prefill at width 1024, null pinned-upload result, open answer-quality check, idle-host commands |
 | [serving.md](serving.md) | Persistent Qwen4 HTTP serving, memory planner, placement flags and live checks |
 | [host32.md](host32.md) | 32 GB DDR4-3200 mixed-DIMM hardware boundary, triage rule and post-shutdown baselines |

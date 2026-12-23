@@ -9,8 +9,8 @@ root="$PWD/build/w6"
 server=${SERVER:-$root/server-auto/bin/ram-server}
 case $size in
     short) prompt=(--target-tokens 9100 --seed 42) ;;
-    medium) prompt=(--quote-chat-markers --target-tokens 50000 --chars-per-token 3.155368652422251 --seed 43) ;;
-    long) prompt=(--quote-chat-markers --target-tokens 200000 --chars-per-token 3.155368652422251 --seed 43) ;;
+    medium) prompt=(--quote-chat-markers --target-tokens 50000 --chars-per-token 3.155368652422251 --seed "${SEED:-43}") ;;
+    long) prompt=(--quote-chat-markers --target-tokens 200000 --chars-per-token 3.155368652422251 --seed "${SEED:-43}") ;;
     *) exit 2 ;;
 esac
 source tools/model-paths.sh

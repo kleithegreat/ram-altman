@@ -19,7 +19,7 @@ Open [Llama Chat](http://127.0.0.1:18080/) or use model `qwen4` with OpenAI base
 - **32 GB post-shutdown 200K baseline** ([docs/host32.md](docs/host32.md#post-shutdown-200k-controls)): `server-sparse --long` at 0 + 2,048 MiB, 221,184 Q8_0 positions — cold → warm **62.16 → 62.20 committed tok/s**, HTTP **577.48 → 549.11 s**, request reads **15.116 → 0.013 GB**.
 - **Wave 5 scratch-backed expert loan** ([docs/archive/wave5.md](docs/archive/wave5.md#complete-200k-answers)): releasing 875 MiB decode scratch and lending 768 MiB to an evictable FIFO improved matched 12,387-token 200K answers **66.46 → 71.72 committed tok/s (+7.92%)**, HTTP **524.05 → 510.97 s** (benchmark-only hook; keep plain sparse for production controls).
 - **Short F16 decode:** on the 32 GB host at 0 + 3,400 MiB, dynamic-only reached **93.55 committed tok/s** vs 75.47 with 6 static layers ([docs/host32.md](docs/host32.md#short-placement-and-transfer-protocol)). Historical 16 GB Wave 3 at 0 + 4,400 MiB reached **105.01 tok/s** ([docs/archive/decode.md](docs/archive/decode.md#wave-3-matcher-coverage)).
-- **Next:** Wave 6 answer checks for 1.65× faster 200K prefill at width 1024 and the gated NemoChonk Nano investigation ([docs/roadmap.md](docs/roadmap.md#resume-here)).
+- **Next:** [adaptive orchestration](docs/orchestrator.md) (200K prefill 933 → 140 s, opt-in) and the gated NemoChonk Nano investigation ([docs/roadmap.md](docs/roadmap.md#resume-here)).
 
 ## Guides and evidence
 
