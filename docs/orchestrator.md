@@ -1,5 +1,7 @@
 # Adaptive orchestration
 
+**Qwen4 reference, frozen 23 December.** This records the original implementation and uncompleted plans. Continue the [control and measurement work on NemoChonk](roadmap.md#adaptive-orchestration). The two engines have different memory managers.
+
 **Goal, adopted 22 December 2026:** one controller picks and coordinates optimizations for the hardware, desktop and request at hand, instead of a growing set of flags. Observe often, reconfigure rarely. Each new optimization should register as a capability the controller can manage.
 
 **Status:** startup width (`--auto-width`) and an in-place scratch loan (`--scratch-loan`) are implemented and opt-in. Telemetry and learned control are plans.

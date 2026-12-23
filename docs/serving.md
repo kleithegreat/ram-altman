@@ -1,5 +1,7 @@
 # Local Qwen4 serving
 
+**Retired.** Historical commands below require restoring the weights. From [ISTA `97be0ad8`](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/tree/97be0ad8caca2bdc547333da095d8551bc8019c2) the local snapshot used `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf` (`187f5736…`) and `ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf` (`537fac73…`). Supply `MODEL` and `PLE`; the BF16 vision projector is unnecessary for text. See the [frozen roadmap](qwen4-roadmap.md).
+
 Use one process for the browser, API and agent tools. The [native entry point](../engines/qwen4/src/server.cpp) links the pinned llama.cpp **server implementation** and the same mmap and MoE hooks as the [reference runner](../engines/qwen4/src/main.cpp). Model, context and expert cache stay alive between turns. No per-request child process. The Nix package includes the SM86 plugin; run from the repo on the NVIDIA host. Start with **IQ3_XXS and F16** for chat. [Measured results](#hardware-results) favor it over Q3_K_XL for speed.
 
 ```sh

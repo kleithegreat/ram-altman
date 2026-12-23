@@ -6,16 +6,17 @@ Start here for the current host state, active guides and a compact timeline of c
 
 | Document | Role |
 |---|---|
-| [roadmap.md](roadmap.md#resume-here) | Current priorities, measured baseline, Wave 6 prefill status and NemoChonk gate status |
-| [orchestrator.md](orchestrator.md) | Adaptive runtime: startup width, in-place scratch loan, 200K and 50K results, staged plan |
-| [wave6.md](wave6.md) | Qwen4 bulk prefill: 1.65× faster 200K prefill at width 1024, null pinned-upload result, open answer-quality check, idle-host commands |
-| [serving.md](serving.md) | Persistent Qwen4 HTTP serving, memory planner, placement flags and live checks |
+| [roadmap.md](roadmap.md#resume-here) | Priorities, adaptive orchestration, GPU queue and parallel preparation |
+| [long-agent.md](long-agent.md) | Shared deep tool-session workload, correctness and timing gates |
+| [cascade.md](cascade.md) | Cascade 3 agent-only intake, community quant audit and reuse decisions |
 | [host32.md](host32.md) | 32 GB DDR4-3200 mixed-DIMM hardware boundary, triage rule and post-shutdown baselines |
 | [research.md](research.md) | Architecture analysis, upstream `llama.cpp` review, alternatives and NemoChonk Nano GGUF / zero-weight notes |
 | [nemochonk-tuning.md](nemochonk-tuning.md) | NemoChonk speed work: 32 → 64 tok/s decode, 1,000 tok/s prefill, how to run it, what did not help |
 | [nemochonk.md](nemochonk.md) | NemoChonk-Nano `UD-Q2_K_XL` Gate 1 results on the stock engine (32.4 tok/s warm, 6/6 math & code, 200K Q8_0 KV fit, direct-IO trap) |
 
 ## Archived project history
+
+**Qwen4 retired 23 December 2026.** [Frozen roadmap](qwen4-roadmap.md), [serving and restoration](serving.md), [adaptive runtime](orchestrator.md) and [Wave 6 prefill](wave6.md) remain at stable paths. The engine, checks and results are retained; local GGUFs were removed.
 
 Historical logs live in `docs/archive/` so the active docs stay short and current. Numbers on the original 16 GB host remain valid controls but are not direct speed comparisons against the 32 GB mixed-DIMM setup.
 
