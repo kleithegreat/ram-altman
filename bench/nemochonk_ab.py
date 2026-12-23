@@ -30,6 +30,7 @@ def main():
     ap.add_argument("--out", type=Path, default=ROOT / "build/nemo")
     ap.add_argument("--tasks", default="math:150,code:500", help="name:max_tokens, prompts from bench/NAME.txt")
     ap.add_argument("--env", action="append", default=[], metavar="KEY=VALUE")
+    ap.add_argument("--sample", action="store_true", help="recommended sampling (temperature 1, min-p 0.005) instead of greedy")
     ap.add_argument("--port", type=int, default=18093)
     ap.add_argument("--cache", type=int, default=3000)
     ap.add_argument("args", nargs="*", help="extra server options after --")
@@ -51,7 +52,8 @@ def main():
                 task, limit = spec.split(":")
                 before = harness.proc_io_mem(proc.pid)
                 r = harness.stream_chat(url, dict(messages=[dict(role="user", content=(ROOT / f"bench/{task}.txt").read_text())],
-                                                  temperature=0, seed=42, max_tokens=int(limit)))
+                                                  seed=42, max_tokens=int(limit),
+                                                  **(dict(temperature=1.0, top_p=1.0, min_p=0.005) if a.sample else dict(temperature=0))))
                 after = harness.proc_io_mem(proc.pid)
                 text = r["reasoning"] + "\0" + r["content"]
                 (out / f"{task}-{len(rows)}.txt").write_text(text)

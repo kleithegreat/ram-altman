@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Summarize a CUPTI_TIMELINE CSV: per-stream busy time, overlap, idle and top kernels for the last part of a run."""
 import collections
-import subprocess
+import re
 import sys
 
 path, n_tok_window = sys.argv[1], float(sys.argv[2]) if len(sys.argv) > 2 else 2.0  # seconds before the end
@@ -37,6 +37,25 @@ for a, b, s, k, n, name in rows:
     agg[key][0] += b - a
     agg[key][1] += 1
 top = sorted(agg.items(), key=lambda x: -x[1][0])[:28]
-names = subprocess.run(["c++filt"] + [t[0] for t in top], text=True, capture_output=True).stdout.splitlines() if False else [t[0] for t in top]
-for (key, (t, c)), name in zip(top, names):
-    print(f"{t/1e6/toks:7.3f} ms/token {c/toks:7.1f} calls {t/1e3/c:8.2f} us  {name[:150]}")
+for key, (t, c) in top:
+    print(f"{t/1e6/toks:7.3f} ms/token {c/toks:7.1f} calls {t/1e3/c:8.2f} us  {key[:150]}")
+
+
+def short(r):
+    if r[3] != "K":
+        return f"{r[3]}{'big' if r[4] > 65536 else 'small'}"
+    m = re.match(r"_Z\d+([a-zA-Z_0-9]+?)(I|P|RK|$)", r[5])
+    return m[1] if m else r[5][:30]
+
+
+# idle time by the work before and after it
+gaps, last, prev = collections.defaultdict(lambda: [0, 0]), rows[0][1], rows[0]
+for r in rows[1:]:
+    if r[0] > last:
+        g = gaps[short(prev), short(r)]
+        g[0] += r[0] - last
+        g[1] += 1
+    if r[1] > last:
+        last, prev = r[1], r
+for (a, b), (t, c) in sorted(gaps.items(), key=lambda x: -x[1][0])[:10]:
+    print(f"idle {t/1e6/toks:6.3f} ms/token {c/toks:6.1f}x {t/1e3/c:7.1f} us  {a} -> {b}")
