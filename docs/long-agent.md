@@ -13,11 +13,11 @@ Both active launchers [size the expert cache](../tools/vram.sh) after acquiring 
 | Engine / slot | Prompt width | Estimated non-cache MiB |
 |---|---|---|
 | NemoChonk UD-Q2_K_XL 65,536 | 256 / 1024 / 2048 / 4096 | 5,440 / 5,888 / 6,400 / 7,456 |
-| NemoChonk UD-Q2_K_XL 204,800 | 2048 | 7,488 |
+| NemoChonk UD-Q2_K_XL 204,800 | 2048 | 7,616 |
 | Cascade IQ4_NL 65,536 | 512 / 2048 | 3,136 / 3,200 |
 | Cascade adjustments | Q5_0 / 204,800 | add 512 each, cumulative |
 
-These are **estimates**, rounded up from earlier allocation and free-memory deltas with room for CUDA overhead. For example, a prior NemoChonk width-4096 session started at 9,336 MiB free and ended at 850 with 1,255 MiB cached (7,231 other); the long startup check used about 7,287 other. The Cascade adjustments allow for 0.40 GiB more non-routed weights and 433.5 MiB more KV respectively. Width 4096 was raised from 7,296 after [29 quiet launches](../results/reset-trials-unlock-off.jsonl) used 7,402–7,423 MiB besides the cache and left only 397–435 free. Validate them at depth. The estimates assume standard profiles; custom upstream flags, different weights and desktop growth can invalidate them. No runtime resizing or hard VRAM limit.
+These are **estimates**, rounded up from earlier allocation and free-memory deltas with room for CUDA overhead. For example, a prior NemoChonk width-4096 session started at 9,336 MiB free and ended at 850 with 1,255 MiB cached (7,231 other); the long startup check used about 7,287 other. The Cascade adjustments allow for 0.40 GiB more non-routed weights and 433.5 MiB more KV respectively. Width 4096 was raised from 7,296 after [29 quiet launches](../results/reset-trials-unlock-off.jsonl) used 7,402–7,423 MiB besides the cache and left only 397–435 free. The 204,800 profile was raised from 7,488 after a 50K session used 7,570 MiB and dipped to 465 free. Validate them at depth. The estimates assume standard profiles; custom upstream flags, different weights and desktop growth can invalidate them. No runtime resizing or hard VRAM limit.
 
 Below a projected 512 MiB NemoChonk / 1,024 MiB Cascade expert cache, launch fails rather than reducing context. Explicit `--moe-cache-mib N` or Cascade `--cache-mib N` controls must fit. Match actual cache sizes or record them as a variable. See the `ram: vram` decision and the measured `gpu` summary.
 
