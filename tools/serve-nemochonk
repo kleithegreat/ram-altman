@@ -4,6 +4,9 @@ set -euo pipefail
 QUANT=UD-Q2_K_XL
 DIRECT_IO=""
 HOST_POOL=auto
+WIDTH=2048
+CTX=65536
+KV_MIB=0
 EXTRA_FLAGS=()
 while (( $# )); do
     case "$1" in
@@ -21,16 +24,24 @@ while (( $# )); do
             HOST_POOL="$2"
             shift
             ;;
+        --width)
+            WIDTH="$2"
+            shift
+            ;;
+        --long)
+            CTX=204800
+            KV_MIB=800
+            ;;
         --plan)
             EXTRA_FLAGS+=(--fit on --verbosity 1)
             ;;
         -h|--help)
-            echo "ram-nemochonk [--quant UD-IQ2_XXS|UD-Q2_K_XL] [--host-pool auto|off|MIB] [--direct-io|--no-direct-io] [--plan] [llama-server options]"
+            echo "ram-nemochonk [--quant UD-IQ2_XXS|UD-Q2_K_XL] [--width 256|1024|2048|4096] [--long] [--host-pool auto|off|MIB] [--direct-io|--no-direct-io] [--plan] [llama-server options]"
             echo "Default model store: \$HOME/.magnitude/models/hub/models--unsloth--NemoChonk-Nano-95B-A7B-Preview-GGUF/"
-            echo "Defaults: 127.0.0.1:18080, 65536 Q8_0 KV, b/ub 256, temp 1.0, top_p 1.0, min_p 0.005"
-            echo "Default placement: --n-cpu-moe 40 --moe-cache-mib 3000 (use 2200 at -c 204800)"
+            echo "Defaults: 127.0.0.1:18080, 65536 Q8_0 KV (--long: 204800), b/ub 2048, temp 1.0, top_p 1.0, min_p 0.005"
+            echo "--width sets the prompt batch and an expert cache for the same VRAM; generation borrows the prompt scratch back"
             echo "Host pool: pinned memory for experts; auto takes the available memory minus 4 GiB, or none below 20 GiB"
-            echo "Default env: LLAMA_MOE_CACHE_IN_GRAPH=0, LLAMA_MOE_CACHE_ASYNC=1, LLAMA_MOE_CACHE_GUESS=24, LLAMA_MOE_CACHE_PREFETCH=2"
+            echo "Default env: LLAMA_MOE_CACHE_IN_GRAPH=0, LLAMA_MOE_CACHE_ASYNC=1, LLAMA_MOE_CACHE_GUESS=24, LLAMA_MOE_CACHE_PREFETCH=2, GGML_OP_OFFLOAD_MIN_BATCH=6"
             exec "$(dirname "$0")/llama-server" --help
             ;;
         *)
@@ -70,14 +81,23 @@ if [[ -z "$DIRECT_IO" && -z "${LLAMA_MOE_CACHE_HOST_MIB:-}" ]]; then
         *) export LLAMA_MOE_CACHE_HOST_MIB="$HOST_POOL" ;;
     esac
 fi
+case "$WIDTH" in # expert cache and the scratch that generation borrows, MiB
+    256)  CACHE_MIB=3000 BORROW_MIB=1265 ;;
+    1024) CACHE_MIB=2590 BORROW_MIB=1755 ;;
+    2048) CACHE_MIB=2050 BORROW_MIB=2120 ;;
+    4096) CACHE_MIB=1270 BORROW_MIB=3130 ;;
+    *) echo "--width must be 256, 1024, 2048 or 4096" >&2; exit 2 ;;
+esac
+export LLAMA_MOE_CACHE_BORROW_MIB="${LLAMA_MOE_CACHE_BORROW_MIB:-$BORROW_MIB}"
+export GGML_OP_OFFLOAD_MIN_BATCH="${GGML_OP_OFFLOAD_MIN_BATCH:-6}"
 export LLAMA_MOE_CACHE_ASYNC="${LLAMA_MOE_CACHE_ASYNC:-1}"
 export LLAMA_MOE_CACHE_GUESS="${LLAMA_MOE_CACHE_GUESS:-24}"
 export LLAMA_MOE_CACHE_PREFETCH="${LLAMA_MOE_CACHE_PREFETCH:-2}"
 
 exec "$(dirname "$0")/llama-server" -m "$MODEL" \
     --alias nemochonk --host 127.0.0.1 --port 18080 --parallel 1 \
-    -c 65536 -ctk q8_0 -ctv q8_0 -b 256 -ub 256 \
-    --n-cpu-moe 40 --moe-cache-mib 3000 \
+    -c "$CTX" -ctk q8_0 -ctv q8_0 -b "$WIDTH" -ub "$WIDTH" \
+    --n-cpu-moe 40 --moe-cache-mib $((CACHE_MIB - KV_MIB)) \
     --load-mode mmap --no-repack -ngl 99 -fa on -t 6 \
     --cache-ram 0 --no-cache-idle-slots --no-context-shift \
     --temp 1.0 --top-p 1.0 --min-p 0.005 \
