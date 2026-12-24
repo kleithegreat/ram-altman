@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Thu, 24 Dec 2026 14:40:22 -0500
+Subject: [PATCH] expert cache: rank pooled experts by decayed use
+
+The pool evicted the least recently used expert and gave each layer the same
+share. Rank by uses with a half-life of 128 tokens, a guess counting 0.4, and
+hold all experts of the first two layers, which vary the most.
+
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index f82e237..68881b0 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1444,7 +1444,7 @@ struct llama_moe_cache::impl {
+         order_pool = false;
+         finish_adoptions();
+         read_ahead->settle();
+-        pool->order(n_selected);
++        pool->restart(n_selected, n_expert_used);
+     }
+ 
+     // LLAMA_MOE_CACHE_TRACE: the selected experts of each slot lookup, for a simulator of the cache
+@@ -2112,7 +2112,8 @@ struct llama_moe_cache::impl {
+             LLAMA_LOG_WARN("%s: no host pool: %.2f GiB requested, %.2f GiB of memory available\n", __func__, size/1024.0/1024.0/1024.0, avail/1024.0/1024.0/1024.0);
+             return;
+         }
+-        if (p->init(ggml_backend_dev_host_buffer_type(ggml_backend_get_device(devices[id].backend)), (size_t) size)) {
++        const char * env_whole = getenv("LLAMA_MOE_CACHE_HOST_WHOLE");
++        if (p->init(ggml_backend_dev_host_buffer_type(ggml_backend_get_device(devices[id].backend)), (size_t) size, env_whole ? atoi(env_whole) : 2)) {
+             pool = std::move(p);
+         }
+ #else
+@@ -2150,7 +2151,7 @@ struct llama_moe_cache::impl {
+         settle_pool();
+         pool->tick++;
+         for (int32_t e : ids) {
+-            pool->touch(il, e);
++            pool->use(il, e, 1.0);
+         }
+         std::vector<moe_host_pool::job> js;
+         size_t bytes = 0;
+@@ -2211,9 +2212,11 @@ struct llama_moe_cache::impl {
+             const auto * sl = pool->find(il, e);
+             if (sl == nullptr) {
+                 pool->start(il, e, js);
++            }
++            pool->use(il, e, moe_host_pool::guess_use);
++            if (sl == nullptr) {
+                 continue;
+             }
+-            pool->touch(il, e);
+             if (!has_bank || n >= n_prefetch || (int32_t) (i % n_guess) >= n_expert_used || sl->left->load(std::memory_order_acquire) != 0) {
+                 continue;
+             }

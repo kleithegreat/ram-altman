@@ -85,6 +85,14 @@ All tool calls, joins, held-out recalls and rewinds passed. **Import is dominate
 
 All sessions passed every check, including 11/11 on the repair. Two choices avoid swapping at 131,072: a 512 MiB read-ahead ring (1 GiB imported in 84.5 s but swapped 500 to 600 MiB) and keeping the 22,528 MiB pool (21,504 decoded 3 to 5% slower).
 
+**At stock settings,** later the same day with the [ranked pool](nemochonk-tuning.md#ranking-the-pool): 320 W, no clock cap, 3200 MT/s memory. Labels `ranked-stock`. The host changed too, so do not credit the whole difference to the pool.
+
+| Prompt / slot | Import s | First reply tok/s | Later replies tok/s | Follow-up prefill s | Swap MiB |
+|---|---:|---:|---:|---:|---:|
+| 8,051 / 65,536 | 7.7 | 53 | 56–59 | 0.4–0.6 | 230 |
+| 50,041 / 65,536 | 29.5 | 48 | 51–54 | 0.4–0.5 | 270 |
+| 100,045 / 131,072 | 76.0 | 43 | 45–48 | 0.4–0.5 | 522 |
+
 An 8K session right after a package build took 9.1 s and tripped the outside-CPU gate at 28%; repeats took 7.5 s. The 8K session above exceeded that gate too (9.2%), without swapping.
 
 ## Evidence contract

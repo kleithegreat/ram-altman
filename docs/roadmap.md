@@ -23,9 +23,10 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 In priority order; the [optimization order](#optimization-order) and [adaptive orchestration](#adaptive-orchestration) sections hold the reasoning. Remove an item when its result is in `results/` and the relevant guide.
 
-1. **SSD reads during replies.** [Ten guesses instead of 24](nemochonk-tuning.md#decode-steps) halved them and sped up decode by up to 15%. What is left: keep wrong guesses from displacing experts in the pool by inserting them as the first to be evicted, and let the import's counts weigh in eviction during the reply. *Done when* a paired session decodes faster, or both are rejected.
+1. **More expert slots in memory.** The [ranked pool](nemochonk-tuning.md#ranking-the-pool) is done. A replay predicts about 10% faster replies for 10% more slots. Find RAM or VRAM for them: what the server maps besides the pool, the read-ahead ring during replies, and VRAM copies that the pool also holds. *Done when* a paired session decodes faster without swapping, or each source is rejected.
 2. **Smaller pool.** 21,504 instead of 22,528 MiB costs 3–5% of decode at 131,072. Measure the curve only if the desktop needs the RAM.
 3. **Adaptive orchestration.** Follow the [decision table](#adaptive-orchestration): log pool waits and borrowed slots per turn first, then shadow-score policies. *Done when* a policy beats the best fixed setting on held-out sessions, or is rejected.
+4. **Agent harness comparison,** requested by the owner on 24 December. Run the same realistic, graded coding tasks through Mistral's Vibe harness and Autolith against the local server. Same model settings, seeds and task budget for both. *Done when* completed tasks, wall time, turns, tokens and prefix reuse are compared over several tasks and seeds.
 
 ## Optimization order
 

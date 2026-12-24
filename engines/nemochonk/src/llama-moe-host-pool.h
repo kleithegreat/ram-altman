@@ -2,8 +2,8 @@
 
 // A pinned host tier behind the MoE cache for models close to the size of the RAM (Linux, LLAMA_MOE_CACHE_HOST_MIB).
 // A slot holds all the tensors of one expert. Misses are read with O_DIRECT by several threads.
-// Eviction is LRU over all the selected experts, also those that the device holds: dropping the copies of these saves
-// memory only if they are copied back when the device evicts them.
+// Evicts the expert with the fewest uses, decayed with a half-life of 128 tokens, also counting those that the device
+// holds: dropping the copies of these saves memory only if they are copied back when the device evicts them.
 
 #include "ggml-backend.h"
 #include "ggml-cpp.h"
@@ -11,12 +11,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <string>
 #include <thread>
 #include <vector>
@@ -29,6 +31,8 @@
 struct moe_host_pool {
     static constexpr size_t  page      = 4096;
     static constexpr int32_t n_threads = 8;
+    static constexpr double  half_life_tokens = 128.0;
+    static constexpr double  guess_use        = 0.4; // of a guess, in uses
 
     struct tensor {
         const uint8_t * data; // in the mapping
@@ -42,7 +46,7 @@ struct moe_host_pool {
     struct slot {
         uint8_t * base;
         int32_t   key  = -1;
-        int64_t   last = 0; // tick of the last use
+        int64_t   last = 0; // tick of the last use or guess
         std::atomic<int32_t> * left = nullptr; // parts still being read
     };
 
@@ -68,7 +72,9 @@ struct moe_host_pool {
     std::vector<ggml_backend_buffer_ptr> bufs;
     std::vector<int> fds;
     std::unique_ptr<std::atomic<int32_t>[]> left; // of all slots
-    int64_t tick = 0;
+    int64_t tick = 0; // lookups of all layers
+    double  half_life = 0; // ticks until a use counts half
+    std::vector<double> rank; // [n_layer*n_expert] log2 of the decayed uses, relative to the time: evict the lowest first
 
     size_t n_hit = 0, n_read = 0, bytes_read = 0;
     int64_t t_read = 0;
@@ -185,10 +191,13 @@ struct moe_host_pool {
         return true;
     }
 
-    void touch(int32_t il, int32_t e) {
-        const int32_t s = class_of[il] >= 0 ? slot_of[key(il, e)] : -1;
-        if (s >= 0) {
-            classes[class_of[il]].slots[s].last = tick;
+    // count n uses of expert e of layer il, a guess is less than one
+    void use(int32_t il, int32_t e, double n) {
+        const int32_t k   = key(il, e);
+        const double  now = tick/half_life;
+        rank[k] = now + std::log2(std::exp2(rank[k] - now) + n);
+        if (slot_of[k] >= 0) {
+            classes[class_of[il]].slots[slot_of[k]].last = tick;
         }
     }
 
@@ -202,7 +211,7 @@ struct moe_host_pool {
                 res = s;
                 break;
             }
-            if (sl.last != tick && sl.left->load(std::memory_order_acquire) == 0 && (res < 0 || sl.last < c.slots[res].last)) {
+            if (sl.last != tick && sl.left->load(std::memory_order_acquire) == 0 && (res < 0 || rank[sl.key] < rank[c.slots[res].key])) {
                 res = s;
             }
         }
@@ -230,34 +239,43 @@ struct moe_host_pool {
         }
     }
 
-    // evict the experts with the lowest score [n_layer*n_expert] first
-    void order(const std::vector<float> & score) {
-        for (auto & c : classes) {
-            std::vector<slot *> by_score;
-            for (slot & sl : c.slots) {
-                if (sl.key >= 0) {
-                    by_score.push_back(&sl);
-                }
-            }
-            std::stable_sort(by_score.begin(), by_score.end(), [&](const slot * a, const slot * b) { return score[a->key] < score[b->key]; });
-            for (slot * sl : by_score) {
-                sl->last = ++tick;
+    // start from the uses that were counted during an import [n_layer*n_expert], with a quarter of the weight of a long reply
+    void restart(const std::vector<float> & uses, int32_t n_expert_used) {
+        const double n_use = 0.25*n_expert_used*half_life_tokens/std::log(2.0);
+        for (size_t il = 0; il < tensors.size(); ++il) {
+            const float * u = &uses[il*n_expert];
+            const double sum = std::accumulate(u, u + n_expert, 0.0);
+            for (int32_t e = 0; e < n_expert; ++e) {
+                rank[key(il, e)] = sum > 0.0 ? tick/half_life + std::log2(u[e]/sum*n_use) : -INFINITY;
             }
         }
     }
 
-    // allocate up to size bytes and read the first experts of all layers
-    bool init(ggml_backend_buffer_type_t buft, size_t size) {
+    // allocate up to size bytes, for all experts of the first n_whole layers and an equal part of the others, and read the first experts
+    bool init(ggml_backend_buffer_type_t buft, size_t size, int32_t n_whole) {
         size_t total = 0;
+        std::vector<int32_t> pooled;
         for (size_t il = 0; il < tensors.size(); ++il) {
             if (class_of[il] >= 0) {
                 total += classes[class_of[il]].bytes*n_expert;
+                pooled.push_back((int32_t) il);
             }
+        }
+        rank.assign(slot_of.size(), -INFINITY);
+        half_life = half_life_tokens*pooled.size();
+        // the experts of the first layers follow the token and vary the most
+        size_t whole = 0;
+        auto is_whole = [&](const pool_class & c) { return n_whole > 0 && n_whole < (int32_t) pooled.size() && c.layers.back() < pooled[n_whole]; };
+        for (const auto & c : classes) {
+            whole += is_whole(c) ? c.bytes*c.layers.size()*n_expert : 0;
+        }
+        if (whole > size/4) {
+            n_whole = whole = 0;
         }
         const int64_t t0 = ggml_time_us();
         for (auto & c : classes) {
             const size_t n_max = c.layers.size()*n_expert;
-            const size_t n     = std::min<size_t>(n_max, (size_t) ((double) size/total*n_max));
+            const size_t n     = is_whole(c) ? n_max : std::min<size_t>(n_max, (size_t) ((double) (size - whole)/(total - whole)*n_max));
             const size_t chunk = 1024ull*1024*1024/c.bytes;
             for (size_t i = 0; i < n; i += chunk) {
                 const size_t m = std::min(chunk, n - i);

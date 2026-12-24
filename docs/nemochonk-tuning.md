@@ -71,8 +71,8 @@ A token first took about 31 ms. Uploads came from pageable memory and took about
 Each row is a single short run of [`engines/nemochonk/bench/ab.py`](../engines/nemochonk/bench/ab.py) (two for the pool sizes): `math.txt` for 150 tokens, then `code.txt` for 500, greedy, a fresh server each time and a 24,576 or 26,624 MiB pool. Differences of 1 tok/s are within the noise. All records, including the variants that lost, are in [`results/nemochonk-ab.jsonl`](../results/nemochonk-ab.jsonl). The stock control depends on the page cache: 27.0 tok/s partly cold, 32.6 fully warm. The table uses the warm run. The first 150 tokens after a start are slower (44 to 50 tok/s), because the pool starts with arbitrary experts.
 
 - **Early routing.** NemoChonk's router reads the hyper-connection streams before attention, so the selection does not depend on attention. The graph selects first, copies the IDs to the host and continues with attention and the shared expert. Missing experts are uploaded meanwhile, and the routed experts wait for them on an event.
-- **Host pool.** `LLAMA_MOE_CACHE_HOST_MIB` reserves pinned memory (`cudaMallocHost`) and fills it with 8 `O_DIRECT` readers. The open NVIDIA kernel module cannot pin the read-only file mapping in place. The pool cannot hold all 31.95 GiB, so the rest is read on demand and replaced by LRU.
-- **Prefetch.** The next MoE layer's router also runs on the current streams. This is only a guess: 71.5% of the real top 10 are in the guessed top 10 and 90% in the top 24. Two guessed experts per layer are uploaded early (`LLAMA_MOE_CACHE_PREFETCH`), and the top 10 are read from disk early (`LLAMA_MOE_CACHE_GUESS`). It was 24, tuned before the pool [followed the text](#the-pool-follows-the-text): the extra guesses covered more of the real experts but [doubled the SSD reads](../results/nemochonk-guess.jsonl) and pushed useful experts out of the pool. After an 8K prompt, 4, 8, 10, 12, 16, 24 and 32 guesses decode at 45.7, 46.4, 46.7, 46.5, 45.4, 42.9 and 39.5 tok/s. After 27K in the 204,800 slot, 24, 12 and 8 give 36.8, 42.4 and 42.8. The real router still decides, so a wrong guess costs bandwidth and never changes the output.
+- **Host pool.** `LLAMA_MOE_CACHE_HOST_MIB` reserves pinned memory (`cudaMallocHost`) and fills it with 8 `O_DIRECT` readers. The open NVIDIA kernel module cannot pin the read-only file mapping in place. The pool cannot hold all 31.95 GiB, so the rest is read on demand and [replaced by use](#ranking-the-pool).
+- **Prefetch.** The next MoE layer's router also runs on the current streams. This is only a guess: 71.5% of the real top 10 are in the guessed top 10 and 90% in the top 24. Two guessed experts per layer are uploaded early (`LLAMA_MOE_CACHE_PREFETCH`), and the top 8 are read from disk early (`LLAMA_MOE_CACHE_GUESS`). It was 24, tuned before the pool [followed the text](#the-pool-follows-the-text): the extra guesses covered more of the real experts but [doubled the SSD reads](../results/nemochonk-guess.jsonl) and pushed useful experts out of the pool. After an 8K prompt, 4, 8, 10, 12, 16, 24 and 32 guesses decode at 45.7, 46.4, 46.7, 46.5, 45.4, 42.9 and 39.5 tok/s. After 27K in the 204,800 slot, 24, 12 and 8 give 36.8, 42.4 and 42.8. With the [ranked pool](#ranking-the-pool), 8 and 10 are equal at 8K and 8 is slightly ahead at 27K. The real router still decides, so a wrong guess costs bandwidth and never changes the output.
 - **Kernels.** The stock IQ3 kernel gave one warp in four work for 768-column experts. The new one gives each warp a row. The argsort counts, for each router score, how many come before it.
 
 ## Prompt batches
@@ -187,6 +187,23 @@ The import itself needs a third less from the SSD (136 instead of 204 GiB at 98K
 
 This code overwrites weights in memory. A copy waits until the uploads that used the old data are done. A one-off build compared every pooled tensor with the file after seven imports, with one and two early uploads, a ring of four slots and four imports on one server: no difference. `LLAMA_MOE_CACHE_ADOPT=0` keeps the pool as it is.
 
+### Ranking the pool
+
+A trace of two replies (after 8K and 27K) showed where SSD time goes. The sweep of guesses fits **14.5 ms per token plus 1.31 ms per expert waited for and 0.36 ms per guessed read** to within 0.1 ms, so the SSD takes about a third of a reply. That makes policies cheap to compare offline; the replay's total reads were within 4% of the server's on both traces.
+
+- **Two whole layers.** Every layer had the same share of the pool, but the first MoE layer alone caused a third of the waits after 8K, and the second the most guessed reads. Their routing varies the most, and nothing can guess the first one. Patch `0011` keeps all 512 experts of both (`LLAMA_MOE_CACHE_HOST_WHOLE`, 0 turns it off). The pool keeps its size, so the other layers get slightly less.
+- **Rank by use.** Uses count with a half-life of 128 tokens instead of LRU, a guess counts 0.4, and an import starts the ranking with a quarter of a long reply's weight. On its own this only saves reads.
+
+| Greedy, 400 tokens (27K: 300) | LRU, 10 guesses | Ranked, 8 guesses |
+|---|---:|---:|
+| 8K / 65,536 | 50.3–50.5 tok/s, 4,328 reads | **52.0–52.3**, 3,379 reads |
+| 27K / 204,800 | 46.8 tok/s, 3,423 reads | **48.1** with 10 guesses, 3,045 reads |
+| 57K / 65,536 | 44.4 tok/s, 4,776 reads | **46.4**, 3,684 reads |
+
+[Greedy output is identical](../results/nemochonk-pool-ranking.jsonl). Imports take 0.1–0.4 s longer at 8K and 27K and the same at 57K. These runs used 320 W without a clock cap and 3200 MT/s memory, so compare them only with each other.
+
+The replay also says what would help more: **10% more slots would save 2 ms per token**, more than any policy tried. Reading only the likelier guesses, and not refreshing experts that VRAM holds, gained at most 0.2 ms.
+
 ### Overlapped uploads
 
 With read-ahead, an import still alternated between uploading and computing. [Profile](../results/nemochonk-overlap.jsonl) of a 57K import at 131,072/4096: 27.6 s of compute before the first upload of each layer (mostly attention), 10.1 s uploading up experts, 4.5 s of up products, 10.9 s uploading down experts.
@@ -296,7 +313,7 @@ llama-server also applies its default **top-k 40**, because the launcher does no
 - Hits first, then misses, as two passes: 52.5 against 52.1 tok/s.
 - Three or four prefetched experts per layer: the same speed as two, with more traffic.
 - Keeping the whole first MoE layer in the pool: 62.3 against 62.6 tok/s.
-- Frequency-based pool eviction: within 2% of LRU in a [trace replay](../engines/nemochonk/bench/pool_sim.cpp).
+- Frequency-based pool eviction on its own: within 2% of LRU in a [trace replay](../engines/nemochonk/bench/pool_sim.cpp).
 
 **N-gram speculation** (`--spec-type ngram-simple --spec-ngram-simple-size-m 128`) helps only when the answer copies its input. One run each, greedy:
 
