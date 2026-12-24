@@ -1,6 +1,6 @@
 # Abrupt resets · 23–24 December 2026
 
-Full log of the six resets and the trials that followed. [Current status and rules](../host32.md#abrupt-resets) are in the host guide.
+Full log of the eight resets and the trials that followed. [Current status and rules](../host32.md#abrupt-resets) are in the host guide.
 
 ## First two resets
 
@@ -78,3 +78,12 @@ This breaks the association with a single model, width or 131K allocation. The o
 - **Meaning:** no software setting tried so far prevents the resets. The unlock, the 320 W limit and the build may raise the risk, but none is required.
 
 **After it:** the owner plugged the PC directly into a wall outlet (before 03:41 on 24 December) and confirmed that the GPU already had two separate power cables. No larger supply is available. Runs from here on count towards the new outlet.
+
+## Eighth reset, on the wall outlet at stock settings · 24 December, 13:58
+
+- **Setup, chosen by the owner to test the outlet:** `gpu_unlock` off, **320 W, no clock cap**, memory set back to 3200 MT/s (not read with `dmidecode`; a copy test reached 35.9 GB/s, above the 34.1 GB/s peak of 2133). PC directly in a wall outlet.
+- **Before it:** [16 NemoChonk 8K launches](../../results/reset-trials-stock-24dec.jsonl) passed, 13:38 to 13:57, with sampled GPU peaks of 300 to 334 W. The last had 50% outside CPU.
+- **Running:** the first Cascade launch of the day, IQ4_NL, 65,536 positions, width 2048, automatic cache, 8K prompt. The owner was loading a web page. Reset 7 had no other load, so that is not required, but it may have contributed.
+- **End:** the last GPU sample is 13:58:39.3, about 5 s after the server had filled the GPU's memory, so at the start of the prompt. Firmware entry follows about 4 s later. Sampled draw peaked at 190 W and ended at 149 W, **far below what the 16 passing launches drew**. 932 MiB were free. No Xid, machine check, OOM kill or panic.
+- **Meaning:** a power strip was not the only cause. Neither high sustained draw nor one particular model or engine build explains it. It does not show whether 180 W, the clock cap or 2133 MT/s helped: they were removed together, and the roughly 150 clean launches with them can be luck at a low reset rate.
+- **Memory, weak:** firmware took 53 s on the next boot, against 12 to 16 s normally. It also took 39 to 50 s after resets 1 and 5, but 12 s after resets 3, 4, 6 and 7. Long times otherwise follow memory setting changes, so the board may be retraining the memory.

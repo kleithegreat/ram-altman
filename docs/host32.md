@@ -23,7 +23,7 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 
 ## Abrupt resets
 
-**GPU queue open again since 24 December, 04:00**, with the PC plugged directly into a wall outlet and the GPU clock capped at 1,440 MHz. The PC has reset seven times without any logged error, each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt. [Full log](archive/resets.md).
+**GPU queue closed since the eighth reset, 24 December, 13:58.** The PC has reset eight times without any logged error, each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt. [Full log](archive/resets.md). The wall outlet alone does not prevent it. The owner decides when and with which settings to resume.
 
 | | `gpu_unlock` | GPU limit | Memory | Other load | Result |
 |---|---|---|---|---|---|
@@ -35,6 +35,8 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 | [Trials](../results/reset-trials-180w-24dec.jsonl) and repeat runs, 24 December | off | 180 W | 2133 | mostly quiet | 30 launches completed |
 | Reset 7 | **off** | **180 W** | **2133** | **none** | reset |
 | Wall outlet and 1,440 MHz cap, 24 December | off | 180 W | 2133 | quiet, 30–50 s between runs | no reset in 35 prompts of 7K to 98K tokens and about 110 short launches, by 05:54 |
+| [Trials](../results/reset-trials-stock-24dec.jsonl), wall outlet, 24 December | off | 320 W, no clock cap | 3200 | mostly quiet | 16 launches completed |
+| Reset 8, wall outlet | off | 320 W, no clock cap | 3200 | browser | reset on the next launch |
 
 **No software setting prevents it.** Unlock off, 180 W and 2133 MT/s together make resets rarer at best. An instant restart with nothing logged fits a dip in power delivery during a sudden load change: the outlet, the supply (650 W; NVIDIA recommends 750 W), its cables or the board. The [room light once dimmed](archive/resets.md) around that time. The mixed memory kits remain possible.
 

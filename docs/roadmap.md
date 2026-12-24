@@ -17,7 +17,7 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 **Next:** the first open item under [Planned work](#planned-work).
 
-**GPU queue open, with care.** The host [reset twice](host32.md#abrupt-resets) on 24 December. Since the move to a wall outlet and a 1,440 MHz clock cap it has not. Set both limits after every boot; another reset stops the queue.
+**GPU queue closed.** The host [reset for the eighth time](host32.md#abrupt-resets) on 24 December at 13:58, on the wall outlet at stock limits with 3200 MT/s memory. Do not start model runs until the owner reopens the queue. The next work is Cascade: its first speed baseline was starting when the PC reset, so there is still none.
 
 ## Planned work
 
