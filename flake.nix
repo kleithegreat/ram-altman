@@ -22,17 +22,17 @@
 
       upstream = import ./nix/upstream.nix { inherit pkgs cuda cudaFlags; source = llama-upstream; };
       engines = [
-        (import ./engines/nemochonk/package.nix { inherit pkgs upstream; })
+        (import ./engines/nemochonk/package.nix { inherit pkgs upstream python-tests; })
         (import ./engines/qwen4/package.nix { inherit pkgs cuda cudaFlags python-tests; })
       ];
       collect = kind: lib.mergeAttrsList (map (engine: engine.${kind}) engines);
 
       # Offline tests import bench/, tools/ and engines/ from the repository root.
       python-tests = tests: pkgs.runCommand "ram-tests" {
-        nativeBuildInputs = [ pkgs.python3 ];
+        nativeBuildInputs = [ pkgs.python3 pkgs.util-linux ];
         src = lib.fileset.toSource {
           root = ./.;
-          fileset = lib.fileset.fileFilter (f: f.hasExt "py" || f.hasExt "sh" || f.hasExt "json") ./.;
+          fileset = lib.fileset.fileFilter (f: f.hasExt "py" || f.hasExt "sh" || f.hasExt "json" || f.name == "serve") ./.;
         };
       } ''
         cd $src

@@ -18,13 +18,13 @@ The engine is upstream `e251ff1f` plus two source files and a short patch series
 ```sh
 nix run .#nemochonk                          # 65,536 positions, 4096-token prompt batches
 nix run .#nemochonk -- --long                # 204,800 positions
-nix run .#nemochonk -- --host-pool 26624     # about 5% faster, leaves little memory for the desktop
+RAM_RESERVE_MIB=4096 nix run .#nemochonk     # leaves 2.3 GiB more RAM to the desktop, slower
 nix run .#nemochonk -- --host-pool off       # no pinned memory
 ```
 
 Open [Llama Chat](http://127.0.0.1:18080/) or use model `nemochonk` with the [same API addresses as Qwen4](archive/serving.md#clients). Both models use port 18080, so stop one before starting the other. The page is built from the pinned upstream source and embedded in the server. Serving it with `--path` was rejected: Nix dates every file 1970 and that route sends no cache rule, so a browser could keep one model's page after a switch. The GGUF lists a 1,048,576-position context; the limits here are what fits in VRAM.
 
-The launcher's own options must come before any llama-server option. By default the server **pins the available memory minus 4 GiB, at most 22 GiB** (20 GiB at 204,800 positions) and keeps it until it stops. Pinned memory cannot be swapped out. About 4 to 5.5 GB stayed available during the latest sessions, so stop the server before heavy desktop work. Startup takes 17 to 24 s instead of 2 to 7. Generation also reads about 12 MB per token from the SSD, against 1 MB for the stock engine with a warm page cache.
+The launcher's own options must come before any llama-server option. By default the server **pins what is available up to the [RAM target](#ram-target)**, about 22 to 23.5 GiB on an idle desktop, and keeps it until it stops. Pinned memory cannot be swapped out, so stop the server before heavy desktop work. Startup takes 17 to 24 s instead of 2 to 7. Generation also reads about 12 MB per token from the SSD, against 1 MB for the stock engine with a warm page cache.
 
 **A small pool is worse than none.** The pool takes memory from the page cache and misses go to the SSD. One short run each on 23 December, desktop in use, `math` for 100 tokens then `code` for 300, greedy:
 
@@ -37,11 +37,37 @@ The launcher's own options must come before any llama-server option. By default 
 
 Use `auto`, or `off` when the desktop needs the memory.
 
+### RAM target
+
+The launcher sizes the pool like the [VRAM target](long-agent.md#vram-target) sizes the cache: pool = available RAM − reserve − what the server uses besides the pool. The reserve is 1,792 MiB, which aims for **29.5 GiB in use** of the 31.2 GiB here. `RAM_RESERVE_MIB` changes it, `--host-pool N` fixes the pool instead. Below 16 GiB the pool stays off.
+
+| Slot | Server besides the pool, MiB |
+|---|---:|
+| 65,536 | 3,850 |
+| 131,072 | 4,100 |
+| 204,800 | 5,150 |
+
+These come from the sessions below plus room for 16 context checkpoints of 54 MiB. Those sessions made 4, and a long one can keep 32, which takes another 0.9 GiB out of the reserve. **The size is fixed at launch.** Programs opened later use the reserve, then the system swaps.
+
+Larger pools used to swap because of leftovers. Loading weights to the GPU left up to 2.7 GiB of the model file in memory. The kernel swapped programs out rather than drop those pages, since `vm.swappiness` is 180. Patch `0012` drops them before the pool is allocated.
+
+[One session each](../results/nemochonk-ram-target.jsonl), 24 December, 8,051-token prompt in the 65,536 slot at width 6144, seed 42, 320 W, 3200 MT/s:
+
+| Pool MiB | File pages dropped | Import s | First reply tok/s | Later replies tok/s | Swap MiB | Least RAM available MiB |
+|---:|---|---:|---:|---:|---:|---:|
+| 22,528 | no | 7.2 | 53 | 57–59 | 121 | 4,319 |
+| 22,528 | by a script | 7.2 | 53 | 57–60 | 0 | 3,880 |
+| 24,576 | by a script, late | 8.2 | 56 | 60–62 | 230 | 2,331 |
+| 25,600 | by a script, late | 7.3 | 58 | 61–63 | 223 | 1,340 |
+| 25,600 | patch `0012` | **6.7** | **58** | **61–63** | 0 | 1,118 |
+
+"Late" means that the script dropped the pages after the pool had already pushed programs out. 25,600 MiB leaves too little for a desktop, so the default stops earlier.
+
 ### Experimental budget admission
 
-`nix run .#nemochonk -- --budget 200000` budgets **all** positions, including template, history, tool results, reasoning and answer. It picks 65,536 positions (width 4096 up to 32,768 requested, 6144 above), 131,072 or 204,800 (both width 4096). Larger requests fail. Upstream fitting is disabled in this mode. This selects an existing profile at startup, not a continuous resize or a guarantee of available VRAM. `--plan` here starts the server with fitting on; it is not a dry run.
+`nix run .#nemochonk -- --budget 200000` budgets **all** positions, including template, history, tool results, reasoning and answer. It picks 65,536 positions (width 4096 up to 32,768 requested, 6144 above), 131,072 or 204,800 (both width 4096). With or without `--budget`, the launcher picks a narrower width when the desktop leaves too little VRAM: imports are slower, but the server starts. An explicit `--width` is never changed. Larger requests fail. Upstream fitting is disabled in this mode. This selects an existing profile at startup, not a continuous resize or a guarantee of available VRAM. `--plan` here starts the server with fitting on; it is not a dry run.
 
-For `--budget` with automatic pooling, require 21 GiB (21,504 MiB) `MemAvailable` at launch, which targets a 17 GiB pool after a 4 GiB allowance, up to 22,528 MiB (20,480 at 204,800 positions). Otherwise choose off. This was 27 GiB until [paired runs](../results/nemochonk-width-pool.jsonl) showed that a pool of that size beats none (below); smaller pools were not tested here. The allocator recalculates availability later and may allocate less; check the reported actual size. Explicit pool settings and the existing fixed profiles remain controls. See [orchestration](roadmap.md#adaptive-orchestration).
+The pool follows the [RAM target](#ram-target), as without `--budget`. [Paired runs](../results/nemochonk-width-pool.jsonl) showed that a 17 GiB pool beats none (below); smaller pools were not tested here. Check the reported actual size. Explicit pool settings and the existing fixed profiles remain controls. See [orchestration](roadmap.md#adaptive-orchestration).
 
 8,051-token agent prompt and two follow-ups, seed 42, 65,536 positions, width 4096, two launches each in mirrored order on 23 December. **`gpu_unlock` off, 2133 MT/s, 180 W**, so compare rows only with each other:
 
@@ -52,7 +78,7 @@ For `--budget` with automatic pooling, require 21 GiB (21,504 MiB) `MemAvailable
 | 20,480 MiB | 10.5 | 34–35 / 53 / 44 | 21.0–21.2 | 7.2–7.4 GB |
 | 22,528 MiB | 9.5 | 40 / 57–58 / 51 | 18.9–19.0 | 5.1–5.2 GB |
 
-All runs started with about 30 GB available, so the pool-off arm had the most page cache it could get. `auto` used to leave only 2.2–2.7 GB, and a [50K session was stopped](long-agent.md#50k-to-180k-sessions) by the host tool's low-memory guard. It now stops at 22,528 MiB, or 20,480 at 204,800 positions; larger pools were not timed against that.
+All runs started with about 30 GB available, so the pool-off arm had the most page cache it could get. `auto` used to leave only 2.2–2.7 GB, and a [50K session was stopped](long-agent.md#50k-to-180k-sessions) by the host tool's low-memory guard. The [RAM target](#ram-target) replaces that rule.
 
 ## Decode steps
 
@@ -106,7 +132,7 @@ At long context the compute buffer, not the cache, limited the width. An allocat
 
 **Exactness.** Greedy tokens and top-5 log-probabilities are identical to the previous package at 16K, 27K and 57K prompts, [at equal cache sizes](../results/nemochonk-slices.jsonl). The cache size itself used to change the numbers, because [short batches](#short-batches) ran partly on the CPU. Fix `--moe-cache-mib` when comparing with builds from before that change.
 
-**Swap.** At 204,800/4096 the host buffers are largest. With a 22,528 MiB pool about 1 GB of the server was swapped out during import and follow-ups took 1.7–3.2 s, so the automatic pool stops at 20,480 MiB there: 0.8 s and no swap. **Do not forbid swap for the server** (`MemorySwapMax=0`). It fixed the follow-ups in three sessions, then the kernel [killed the server](../results/nemochonk-slices.jsonl) at 100K with 3.9 GB of file cache still reclaimable: `vm.swappiness` is 180 here for zram, so reclaim went for memory that was not allowed to move.
+**Swap.** At 204,800/4096 the host buffers are largest. With a 22,528 MiB pool about 1 GB of the server was swapped out during import and follow-ups took 1.7–3.2 s, so the automatic pool stopped at 20,480 MiB there: 0.8 s and no swap. Since patch `0012` 22,528 MiB fits without swap ([RAM target](#ram-target)). **Do not forbid swap for the server** (`MemorySwapMax=0`). It fixed the follow-ups in three sessions, then the kernel [killed the server](../results/nemochonk-slices.jsonl) at 100K with 3.9 GB of file cache still reclaimable: `vm.swappiness` is 180 here for zram, so reclaim went for memory that was not allowed to move.
 
 **Width 6144 at 65,536** imports 50K in 54.6–54.8 s against 63.2, but 8K in 9.8 against 9.5, so only `--budget` above 32,768 selects it.
 

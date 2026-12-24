@@ -50,6 +50,7 @@ while (( $# )); do
             echo "Defaults: 127.0.0.1:18080, 65536 Q8_0 KV (--long: 204800), b/ub 4096 (--budget 32769..65536: 6144), temp 1.0, top_p 1.0, min_p 0.005"
             echo "Expert cache targets 9.5 GiB total VRAM including desktop; generation borrows the prompt scratch back"
             echo "Host pool: pinned memory for experts; auto takes the available memory minus 4 GiB, at most 22 GiB (20 GiB with --long), or none below 20 GiB; small pools (8192) are slower than off"
+            echo "Default pool: leaves RAM_RESERVE_MIB (1792) of system memory available, 29.5 GiB in use on a 32 GB host"
             echo "Default env: LLAMA_MOE_CACHE_IN_GRAPH=0, LLAMA_MOE_CACHE_ASYNC=1, LLAMA_MOE_CACHE_GUESS=8, LLAMA_MOE_CACHE_HOST_WHOLE=2, LLAMA_MOE_CACHE_PREFETCH=2, LLAMA_MOE_CACHE_READ_AHEAD_MIB=512 (204800 positions: 1024), GGML_OP_OFFLOAD_MIN_BATCH=6 (cache below 1152 MiB: 2)"
             exec "$(dirname "$0")/llama-server" --help
             ;;
@@ -103,41 +104,55 @@ if [[ -z "$DIRECT_IO" && -z "${LLAMA_MOE_CACHE_HOST_MIB:-}" ]]; then
     case "$HOST_POOL" in
         off) ;;
         auto)
+            # total RAM target: docs/nemochonk-tuning.md#ram-target
             available=$(awk '/^MemAvailable/ {print int($2/1024)}' /proc/meminfo)
-            threshold=20480
-            if [[ -n "$BUDGET" ]]; then threshold=21504; fi
-            if (( available >= threshold )); then
-                export LLAMA_MOE_CACHE_HOST_MIB=-4096
-                largest=22528 # without swapping: docs/nemochonk-tuning.md#scratch
-                if (( CTX == 204800 )); then largest=20480; fi
-                if (( available - 4096 > largest )); then LLAMA_MOE_CACHE_HOST_MIB=$largest; fi
-            fi
-            echo "ram: host available_mib=$available threshold_mib=$threshold pool_mib=${LLAMA_MOE_CACHE_HOST_MIB:-off}" >&2
+            keep=${RAM_RESERVE_MIB:-1792}
+            [[ "$keep" =~ ^[0-9]{1,5}$ ]] || { echo "RAM_RESERVE_MIB must be a number of MiB" >&2; exit 2; }
+            keep=$((10#$keep))
+            case "$CTX" in # what the server uses besides the pool with 16 context checkpoints, MiB
+                65536)  other=3850 ;;
+                131072) other=4100 ;;
+                *)      other=5150 ;;
+            esac
+            pool=$((available - keep - other))
+            if (( pool > 32768 )); then pool=32768; fi
+            if (( pool >= 16384 )); then export LLAMA_MOE_CACHE_HOST_MIB=$((pool / 256 * 256)); fi
+            echo "ram: host available_mib=$available reserve_mib=$keep other_mib=$other pool_mib=${LLAMA_MOE_CACHE_HOST_MIB:-off}" >&2
             ;;
         *) export LLAMA_MOE_CACHE_HOST_MIB="$HOST_POOL" ;;
     esac
 fi
 source "$(dirname "$0")/model-lock.sh"
 source "$(dirname "$0")/vram.sh"
+profile() { # estimated non-cache use and scratch loan of a prompt width, MiB
+    case "$CTX/$1" in
+        65536/256)   BASE_MIB=4864 BORROW_MIB=677 ;;
+        65536/1024)  BASE_MIB=5312 BORROW_MIB=1025 ;;
+        65536/2048)  BASE_MIB=5792 BORROW_MIB=1489 ;;
+        65536/4096)  BASE_MIB=6816 BORROW_MIB=2416 ;;
+        65536/6144)  BASE_MIB=7794 BORROW_MIB=3350 ;;
+        65536/8192)  BASE_MIB=8691 BORROW_MIB=4279 ;;
+        131072/3072) BASE_MIB=7056 BORROW_MIB=2103 ;;
+        131072/4096) BASE_MIB=7648 BORROW_MIB=2695 ;;
+        131072/6144) BASE_MIB=8838 BORROW_MIB=3883 ;;
+        204800/2048) BASE_MIB=7284 BORROW_MIB=2118 ;;
+        204800/3072) BASE_MIB=7852 BORROW_MIB=2674 ;;
+        204800/4096) BASE_MIB=8544 BORROW_MIB=3308 ;;
+        *) echo "Unknown profile $CTX/$1: 65536 takes width 256, 1024, 2048, 4096, 6144 or 8192; 131072 takes 3072, 4096 or 6144; 204800 takes 2048, 3072 or 4096" >&2; exit 2 ;;
+    esac
+}
 if [[ -z "$WIDTH" ]]; then
-    WIDTH=4096
-    if (( CTX == 65536 && ${BUDGET:-0} > 32768 )); then WIDTH=6144; fi # slower for short prompts
+    widths=(4096 3072) # the next one if the desktop leaves too little VRAM
+    if (( CTX == 65536 )); then widths=(4096 2048); fi
+    if (( CTX == 65536 && ${BUDGET:-0} > 32768 )); then widths=(6144 4096 2048); fi # 6144 is slower for short prompts
+    if (( CTX == 204800 )); then widths+=(2048); fi
+    for WIDTH in "${widths[@]}"; do
+        profile "$WIDTH"
+        if (size_cache "$BASE_MIB" 512 "" "$@") 2>/dev/null; then break; fi
+        echo "ram: width $WIDTH does not fit" >&2
+    done
 fi
-case "$CTX/$WIDTH" in # estimated non-cache use and scratch loan, MiB
-    65536/256)   BASE_MIB=4864 BORROW_MIB=677 ;;
-    65536/1024)  BASE_MIB=5312 BORROW_MIB=1025 ;;
-    65536/2048)  BASE_MIB=5792 BORROW_MIB=1489 ;;
-    65536/4096)  BASE_MIB=6816 BORROW_MIB=2416 ;;
-    65536/6144)  BASE_MIB=7794 BORROW_MIB=3350 ;;
-    65536/8192)  BASE_MIB=8691 BORROW_MIB=4279 ;;
-    131072/3072) BASE_MIB=7056 BORROW_MIB=2103 ;;
-    131072/4096) BASE_MIB=7648 BORROW_MIB=2695 ;;
-    131072/6144) BASE_MIB=8838 BORROW_MIB=3883 ;;
-    204800/2048) BASE_MIB=7284 BORROW_MIB=2118 ;;
-    204800/3072) BASE_MIB=7852 BORROW_MIB=2674 ;;
-    204800/4096) BASE_MIB=8512 BORROW_MIB=3308 ;;
-    *) echo "Unknown profile $CTX/$WIDTH: 65536 takes width 256, 1024, 2048, 4096, 6144 or 8192; 131072 takes 3072, 4096 or 6144; 204800 takes 2048, 3072 or 4096" >&2; exit 2 ;;
-esac
+profile "$WIDTH"
 # expert tensors per layer uploaded during the attention: the second takes one more copy
 # docs/nemochonk-tuning.md#overlapped-uploads
 OVERLAP=${LLAMA_MOE_CACHE_EARLY_UPLOAD:-}

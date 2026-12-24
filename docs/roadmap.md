@@ -8,12 +8,12 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 | NemoChonk now | Import | Decode | Follow-up starts in |
 |---|---:|---:|---:|
-| 50K prompt, 65,536 slot | 36 s | 43–48 tok/s | 0.4–0.5 s |
-| 100K prompt, 131,072 slot | 86 s | 38–41 tok/s | 0.4–0.6 s |
-| 100K prompt, 204,800 slot | 97 s | 35–39 tok/s | 0.4–0.5 s |
-| 180K prompt, 204,800 slot | 204 s | 30–31 tok/s | 0.4–0.6 s |
+| 50K prompt, 65,536 slot | 29 s | 50–55 tok/s | 0.4–0.5 s |
+| 100K prompt, 131,072 slot | 73 s | 45–49 tok/s | 0.4–0.5 s |
+| 100K prompt, 204,800 slot | 80 s | 44–48 tok/s | 0.4–0.5 s |
+| 180K prompt, 204,800 slot | 167 s | 38–39 tok/s | 0.4–0.5 s |
 
-[One session each](long-agent.md#50k-to-180k-sessions): UD-Q2_K_XL `230bd636…`, engine `e251ff1f` plus [our patches](../engines/nemochonk/README.md), embedded template, no PLE or speculation, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005, seed 42. Measured with `gpu_unlock` off, 2133 MT/s memory, a 180 W limit and a 1,440 MHz clock cap, so they are provisional: re-measure after a host setting changes.
+[One session each](long-agent.md#50k-to-180k-sessions): UD-Q2_K_XL `230bd636…`, engine `e251ff1f` plus [our patches](../engines/nemochonk/README.md), embedded template, no PLE or speculation, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005, seed 42. Measured with `gpu_unlock` off, 3200 MT/s memory, a 320 W limit and no clock cap; re-measure after a host setting changes.
 
 **Next:** the first open item under [Planned work](#planned-work).
 
@@ -23,8 +23,8 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 In priority order; the [optimization order](#optimization-order) and [adaptive orchestration](#adaptive-orchestration) sections hold the reasoning. Remove an item when its result is in `results/` and the relevant guide.
 
-1. **More expert slots in memory.** The [ranked pool](nemochonk-tuning.md#ranking-the-pool) is done. A replay predicts about 10% faster replies for 10% more slots. Find RAM or VRAM for them: what the server maps besides the pool, the read-ahead ring during replies, and VRAM copies that the pool also holds. *Done when* a paired session decodes faster without swapping, or each source is rejected.
-2. **Smaller pool.** 21,504 instead of 22,528 MiB costs 3–5% of decode at 131,072. Measure the curve only if the desktop needs the RAM.
+1. **Smaller experts: GSQ-RCO IQ2_S.** The [ISTA-DASLab build](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF) has 27.9 GiB of experts instead of 32.0. A replay at equal pool size predicts 11–14% faster replies before kernel differences. Needs the owner's go-ahead for the 34 GB download. *Done when* paired sessions and graded tasks compare it to UD-Q2_K_XL.
+2. **More expert slots in memory.** The [ranked pool](nemochonk-tuning.md#ranking-the-pool) and the [RAM target](nemochonk-tuning.md#ram-target) are done. Still open: the read-ahead ring during replies, and VRAM copies that the pool also holds. *Done when* a paired session decodes faster without swapping, or each source is rejected.
 3. **Adaptive orchestration.** Follow the [decision table](#adaptive-orchestration): log pool waits and borrowed slots per turn first, then shadow-score policies. *Done when* a policy beats the best fixed setting on held-out sessions, or is rejected.
 4. **Agent harness comparison,** requested by the owner on 24 December. Run the same realistic, graded coding tasks through Mistral's Vibe harness and Autolith against the local server. Same model settings, seeds and task budget for both. *Done when* completed tasks, wall time, turns, tokens and prefix reuse are compared over several tasks and seeds.
 

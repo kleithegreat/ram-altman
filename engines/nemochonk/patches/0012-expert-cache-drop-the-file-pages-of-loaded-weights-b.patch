@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Thu, 24 Dec 2026 15:19:55 -0500
+Subject: [PATCH] expert cache: drop the file pages of loaded weights before
+ the pool
+
+The weights on the device left up to 2.7 GiB of the model file in memory. The
+kernel swapped the server out instead of dropping them, so a larger pool did
+not fit.
+
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 68881b0..8fb1b7c 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -2093,7 +2093,6 @@ struct llama_moe_cache::impl {
+                     fd_of[map->addr] = fd;
+                 }
+                 const size_t offs = data - (const uint8_t *) map->addr;
+-                posix_fadvise(fd_of[map->addr], (off_t) offs, (off_t) ggml_nbytes(w), POSIX_FADV_DONTNEED);
+                 p->tensors[il].push_back({ data, w->nb[2], fd_of[map->addr], offs, offs % moe_host_pool::page, part });
+                 sizes.push_back(w->nb[2]);
+                 part += w->nb[2] + moe_host_pool::page;
+@@ -2106,6 +2105,13 @@ struct llama_moe_cache::impl {
+             p->classes[it->second].layers.push_back((int32_t) il);
+             p->class_of[il] = it->second;
+         }
++        // the weights on the device left their file pages in memory, the kernel would rather swap than drop them
++        for (const auto & m : mappings) {
++            if (fd_of.count(m.addr)) {
++                madvise(const_cast<void *>(m.addr), m.size, MADV_DONTNEED);
++                posix_fadvise(fd_of[m.addr], 0, 0, POSIX_FADV_DONTNEED);
++            }
++        }
+         const int64_t avail = (int64_t) llama_moe_cache_mem_available();
+         const int64_t size  = mib > 0 ? mib*1024*1024 : avail + mib*1024*1024;
+         if (size < 1024ll*1024*1024 || size > avail - 1024ll*1024*1024) {

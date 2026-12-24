@@ -1,5 +1,5 @@
 # The tuned NemoChonk engine: upstream llama.cpp + src/ + patches/. See README.md.
-{ pkgs, upstream }:
+{ pkgs, upstream, python-tests }:
 let
   inherit (pkgs) lib;
   # Llama Chat from the same revision; the server build embeds it.
@@ -35,5 +35,5 @@ in {
     program = lib.getExe server;
     meta.description = "NemoChonk server, 64K context (205K with --long)";
   };
-  checks.nemochonk-source = source;
+  checks = { nemochonk-source = source; nemochonk = python-tests "engines/nemochonk/dev"; };
 }

@@ -8,8 +8,8 @@ Upstream `llama.cpp` `e251ff1f` (pinned in [`flake.nix`](../../flake.nix)) plus 
 | `src/llama-moe-read-ahead.h` | Pinned ring that reads the next experts from the SSD while the GPU computes a wide prompt batch |
 | `patches/` | Edits to upstream files, one concern each, applied in name order. Each message says why it exists |
 | `package.nix` | `nemochonk-source` (patched tree), `server-nemochonk`, and the check that every patch applies without fuzz |
-| `serve`, `fetch` | Launcher with the VRAM profile table; verified model download |
-| `dev/` | Edit, build and validate a working tree |
+| `serve`, `fetch` | Launcher with the VRAM and RAM sizing; verified model download |
+| `dev/` | Edit, build and validate a working tree; offline tests of the launcher |
 | `bench/` | Decode A/B, graded session, kernel comparison and trace replays |
 
 ## How an expert reaches the GPU
@@ -17,7 +17,7 @@ Upstream `llama.cpp` `e251ff1f` (pinned in [`flake.nix`](../../flake.nix)) plus 
 1. Each layer's router selects experts **before** its attention runs (`0003`), and guesses the next layer's.
 2. The cache keeps used experts in fixed VRAM slots. During generation it also borrows the idle prompt scratch (`0004`).
 3. A missing expert comes from the host pool on a second stream while the attention computes (`0002`). Without a pool copy it is read from the SSD.
-4. Prompt batches of at least 1,024 tokens need more experts than fit, so they bypass the slots. Read-ahead (`0007`) keeps the SSD busy during compute, and the experts [upload during the attention](../../docs/nemochonk-tuning.md#overlapped-uploads) (`0009`). The host pool [takes over the experts that the text uses most](../../docs/nemochonk-tuning.md#the-pool-follows-the-text) (`0010`).
+4. Prompt batches of at least 1,024 tokens need more experts than fit, so they bypass the slots. Read-ahead (`0007`) keeps the SSD busy during compute, and the experts [upload during the attention](../../docs/nemochonk-tuning.md#overlapped-uploads) (`0009`). The host pool [takes over the experts that the text uses most](../../docs/nemochonk-tuning.md#the-pool-follows-the-text) (`0010`), and keeps experts [by decayed use](../../docs/nemochonk-tuning.md#ranking-the-pool) (`0011`). Loaded weights leave no file pages behind (`0012`), which makes room for it.
 5. Slicing (`0006`) and fixed regions for expert copies (`0005`) shrink the prompt scratch, which leaves more VRAM for slots.
 
 ## Changing it
