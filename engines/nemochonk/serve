@@ -128,17 +128,27 @@ case "$CTX/$WIDTH" in # estimated non-cache use and scratch loan, MiB
     65536/1024)  BASE_MIB=5312 BORROW_MIB=1025 ;;
     65536/2048)  BASE_MIB=5792 BORROW_MIB=1489 ;;
     65536/4096)  BASE_MIB=6816 BORROW_MIB=2416 ;;
-    65536/6144)  BASE_MIB=7664 BORROW_MIB=3220 ;;
-    65536/8192)  BASE_MIB=8640 BORROW_MIB=4228 ;;
+    65536/6144)  BASE_MIB=7794 BORROW_MIB=3350 ;;
+    65536/8192)  BASE_MIB=8691 BORROW_MIB=4279 ;;
     131072/3072) BASE_MIB=7056 BORROW_MIB=2103 ;;
     131072/4096) BASE_MIB=7648 BORROW_MIB=2695 ;;
-    131072/6144) BASE_MIB=8800 BORROW_MIB=3845 ;;
-    204800/2048) BASE_MIB=7040 BORROW_MIB=1874 ;;
-    204800/3072) BASE_MIB=7776 BORROW_MIB=2598 ;;
+    131072/6144) BASE_MIB=8838 BORROW_MIB=3883 ;;
+    204800/2048) BASE_MIB=7284 BORROW_MIB=2118 ;;
+    204800/3072) BASE_MIB=7852 BORROW_MIB=2674 ;;
     204800/4096) BASE_MIB=8512 BORROW_MIB=3308 ;;
     *) echo "Unknown profile $CTX/$WIDTH: 65536 takes width 256, 1024, 2048, 4096, 6144 or 8192; 131072 takes 3072, 4096 or 6144; 204800 takes 2048, 3072 or 4096" >&2; exit 2 ;;
 esac
+# expert tensors per layer uploaded during the attention: the second takes one more copy, which generation borrows
+# docs/nemochonk-tuning.md#overlapped-uploads
+OVERLAP=${LLAMA_MOE_CACHE_EARLY_UPLOAD:-}
+if [[ -z "$OVERLAP" ]]; then
+    OVERLAP=1
+    if (( WIDTH >= 1024 )) && (size_cache $((BASE_MIB + 660)) 512 "" "$@") 2>/dev/null; then OVERLAP=2; fi
+fi
+if (( OVERLAP > 1 )); then BASE_MIB=$((BASE_MIB + 660)) BORROW_MIB=$((BORROW_MIB + 660)); fi
 size_cache "$BASE_MIB" 512 "" "$@"
+export LLAMA_MOE_CACHE_EARLY_UPLOAD=$OVERLAP
+echo "ram: overlap=$OVERLAP borrow_mib=$BORROW_MIB" >&2
 if [[ -n "$BUDGET" ]]; then
     echo "ram: decision budget=$BUDGET context=$CTX width=$WIDTH cache_mib=$CACHE_MIB borrow_mib=$BORROW_MIB pool_mib=${LLAMA_MOE_CACHE_HOST_MIB:-off}" >&2
 fi

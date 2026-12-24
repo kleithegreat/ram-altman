@@ -9,7 +9,7 @@ Overnight work on 23 December 2026, `UD-Q2_K_XL` on the [32 GB host](host32.md) 
 | Prefill, 50K-token prompt | not measured (157 tok/s at 8K) | **1,001 tok/s**, 50 s |
 | Short follow-up or new question, time in prefill | 3 to 8 s once a pool holds the memory | **0.4 to 0.6 s** |
 
-Later work made long imports 30 to 40% faster: see [current sessions at 50K to 180K](long-agent.md#50k-to-180k-sessions), [scratch](#scratch) and [read-ahead](#read-ahead).
+Later work made long imports faster still: see [current sessions at 50K to 180K](long-agent.md#50k-to-180k-sessions), [scratch](#scratch), [read-ahead](#read-ahead) and [overlapped uploads](#overlapped-uploads).
 
 The engine is upstream `e251ff1f` plus two source files and a short patch series; [its README](../engines/nemochonk/README.md) explains the parts and how to change them. `.#server-nemochonk` builds it. `.#llama-upstream` stays stock as the control, and the Qwen4 stack is not touched. [Gate 1](archive/nemochonk-gate1.md) has the model, the settings and the first measurements.
 
@@ -94,8 +94,8 @@ That table predates the scratch savings below.
 At long context the compute buffer, not the cache, limited the width. An allocator trace of the prompt graph found three causes, and the patch removes each:
 
 - **Indexer scores.** One F32 per token and cell: 2 GiB at 131,072/4096. Score and pick the top 2,048 in slices of 512 tokens (`nemochonk.cpp`). The slices need a mask on the device: views of the host mask are uploaded again beside the full one. `ggml_floor` keeps 0 and −inf and, unlike a copy, runs in the uploaded memory.
-- **Selection mask.** As large as the mask itself. Build it and attend in slices of 2,048 tokens (`build_attn`).
-- **Holes.** A layer's freed up-expert copy (588 MiB) was too small for its down-expert copy (660 MiB). The allocator now gives large expert copies the size of the largest.
+- **Selection mask.** As large as the mask itself. Build it and attend in slices (`build_attn`): 2,048 tokens at first, 512 since the uploads [overlap](#overlapped-uploads).
+- **Holes.** A layer's freed up-expert copy (588 MiB) was too small for its down-expert copy (660 MiB), so both now take 660 MiB. Since the overlap they use fixed regions.
 
 | Slot / width | Before MiB | After MiB |
 |---|---:|---:|
@@ -128,6 +128,40 @@ Setting: 65,536 positions, width 4096, pool off, 1,024 MiB cache.
 Import used to alternate: wait for the GPU, read the missing experts, upload, compute. The SSD (3.3–3.5 GB/s measured directly) idled during compute and the GPU during reads. Consecutive wide batches need nearly the same experts in the same order, so [`llama-moe-read-ahead.h`](../engines/nemochonk/src/llama-moe-read-ahead.h) remembers which read followed which and reads up to 512 MiB ahead into pinned memory (`LLAMA_MOE_CACHE_READ_AHEAD_MIB`, 0 turns it off). Data is found by file offset, so a wrong guess only costs a read. Batches under 1,024 tokens use the old path: guessing for a 138-token follow-up doubled its time.
 
 A 57K import went from 70.3 to 54.1–54.6 s with identical tokens and log-probabilities; 256 MiB gave 57.5 and 1 GiB no gain over 512. In 50K to 180K sessions [74–87% of the reads finish before they are needed](../results/nemochonk-read-ahead.jsonl). A 100K import waits for reads 12 s at 131,072 and 24 s at 204,800 with its smaller pool; the rest is mostly uploads and compute. A stress test with 2 to 256 slots, random orders and failing reads compared 10,200 experts with the file without a mismatch.
+
+### Overlapped uploads
+
+With read-ahead, an import still alternated between uploading and computing. [Profile](../results/nemochonk-overlap.jsonl) of a 57K import at 131,072/4096: 27.6 s of compute before the first upload of each layer (mostly attention), 10.1 s uploading up experts, 4.5 s of up products, 10.9 s uploading down experts.
+
+Wide batches now do what single tokens already did: the router selects first, then the experts upload on a second stream while the attention runs (patch `0009`). The copies must therefore be allocated before the attention. `LLAMA_MOE_CACHE_EARLY_UPLOAD` says how many of a layer's two expert tensors do this; the launcher uses 2 when 660 MiB more scratch leaves a 512 MiB cache, otherwise 1.
+
+Fresh server per run, one run each, greedy, 180 W and a 1,440 MHz clock cap:
+
+| Prompt | Slot / width | Off | Up experts only | Both |
+|---|---|---:|---:|---:|
+| 57K | 65,536 / 4096 | 57.0 s | 47.5 s | 43.9 s |
+| 57K | 65,536 / 6144 | 53.4 s | 45.5 s | **40.5 s**, final 42.2 s |
+| 98K | 131,072 / 4096 | 107.0 s | 90.5 s | **83.8 s**, final 85.2 s |
+| 98K | 204,800 / 4096 | 108.6 s | **95.2 s**, final 96.8 s | does not fit |
+
+*Final* adds the scratch savings below, which cost 1 to 4%. Tokens and top-5 log-probabilities are identical to the run without overlap in every row, over 200 reply tokens (20 at 65,536/4096). Decode did not change.
+
+**Scratch.** The first version needed 284 to 944 MiB more. An allocator trace led to three changes, after which overlapping the up experts costs nothing at the default widths and both cost exactly one copy (660 MiB):
+
+- **Fixed regions for expert copies** (patch `0005`). They are live most of the time, so moving them only fragments the rest.
+- **The device mask is allocated first.** It lives until the last layer and used to split the buffer (1.6 GiB at 204,800).
+- **The recurrent convolution runs in slices written over its own input**, last slice first, instead of holding three full buffers (264 MiB each).
+
+| Slot / width | Before MiB | Up only | Both |
+|---|---:|---:|---:|
+| 65,536 / 4096 | 2,493 | 2,492 | 3,152 |
+| 65,536 / 6144 | 3,319 | 3,448 | 4,108 |
+| 131,072 / 4096 | 3,005 | 3,004 | 3,664 |
+| 204,800 / 4096 | 3,581 | 3,580 | 4,240 |
+
+Generation borrows the extra scratch back as expert slots. **Do not shrink the fixed cache below 512 MiB** to make room: at 224 MiB most layer groups got no slots, nothing was borrowed, and a 98K import took 216 s with 4.6 tok/s after it.
+
+**Width 3072 at 204,800** has room for both, but took 111 s against 95 s at width 4096 with the up experts only.
 
 ### Earlier width comparison
 

@@ -17,7 +17,7 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 **Next:** the first open item under [Planned work](#planned-work).
 
-**GPU queue stopped.** The host [reset twice](host32.md#abrupt-resets) on 24 December with `gpu_unlock` off, the second time at 180 W with no other load. Check the power side before more runs.
+**GPU queue open, with care.** The host [reset twice](host32.md#abrupt-resets) on 24 December. Since the move to a wall outlet and a 1,440 MHz clock cap it has not. Set both limits after every boot; another reset stops the queue.
 
 ## Planned work
 

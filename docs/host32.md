@@ -23,7 +23,7 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 
 ## Abrupt resets
 
-**GPU queue stopped since 24 December, 03:24, until the power side has been checked.** The PC has reset seven times without any logged error, each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt. [Full log](archive/resets.md).
+**GPU queue open again since 24 December, 04:00**, with the PC plugged directly into a wall outlet and the GPU clock capped at 1,440 MHz. The PC has reset seven times without any logged error, each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt. [Full log](archive/resets.md).
 
 | | `gpu_unlock` | GPU limit | Memory | Other load | Result |
 |---|---|---|---|---|---|
@@ -34,16 +34,18 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 | Reset 6 | off | 320 W | 2133 | CUDA build | reset |
 | [Trials](../results/reset-trials-180w-24dec.jsonl) and repeat runs, 24 December | off | 180 W | 2133 | mostly quiet | 30 launches completed |
 | Reset 7 | **off** | **180 W** | **2133** | **none** | reset |
+| Wall outlet and 1,440 MHz cap, 24 December | off | 180 W | 2133 | quiet, 30–50 s between runs | no reset in 35 prompts of 7K to 98K tokens and about 110 short launches, by 05:54 |
 
 **No software setting prevents it.** Unlock off, 180 W and 2133 MT/s together make resets rarer at best. An instant restart with nothing logged fits a dip in power delivery during a sudden load change: the outlet, the supply (650 W; NVIDIA recommends 750 W), its cables or the board. The [room light once dimmed](archive/resets.md) around that time. The mixed memory kits remain possible.
 
-**Next: hardware, one change at a time.** Done on 24 December: plugged directly into a wall outlet. Already in place: two separate GPU cables. Not available: a supply of 750 W or more. Still open: a lower GPU clock ceiling (`nvidia-smi -lgc`), which limits short peaks that the power limit does not; then only the original Corsair pair. After each change, repeat the 8K smoke session. At one reset in 60, about 180 clean launches are needed for 95% confidence, so a passing block of 30 proves little.
+**Next: hardware, one change at a time.** Done on 24 December: plugged directly into a wall outlet. Already in place: two separate GPU cables. Not available: a supply of 750 W or more. Also since then: a 1,440 MHz clock cap, which limits short peaks that the power limit does not (sampled peaks 143–193 W, 191–210 W before). Still open: only the original Corsair pair. After each change, repeat the 8K smoke session. At one reset in 60, about 180 clean launches are needed for 95% confidence, so a passing block of 30 proves little.
 
-**Before any GPU run**, keep the lowest-risk settings. The limit returns to 320 W at every boot. The first command must print nothing:
+**Before any GPU run**, keep the lowest-risk settings, and wait about 30 s between launches. The power limit returns to 320 W and the clock cap is lost at every boot. The first command must print nothing:
 
 ```sh
 journalctl -k -b | grep 'gpu_unlock: unlocked'
 nvidia-smi --query-gpu=enforced.power.limit --format=csv,noheader   # 180.00 W; set with sudo nvidia-smi -pl 180
+sudo nvidia-smi -lgc 210,1440   # clock cap; undo with -rgc
 sudo $(nix build --no-link --print-out-paths nixpkgs#dmidecode^out)/bin/dmidecode -t memory | grep 'Configured Memory Speed'   # 2133 MT/s
 ```
 
