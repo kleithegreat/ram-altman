@@ -1,6 +1,6 @@
 # Host: hardware, triage and resets
 
-Current state on 24 December: i5-11400, RTX 3080 10 GB, 32 GB mixed DDR4, NixOS. `gpu_unlock` is an opt-in GRUB entry and off by default. The GPU limit returns to the stock 320 W at every boot; `sudo nvidia-smi -pl 180` restores the limit used by every clean run without the unlock. Memory runs at 2133 MT/s (checked 24 December).
+Current state on 24 December: i5-11400, RTX 3080 10 GB, 32 GB mixed DDR4, NixOS. `gpu_unlock` is an opt-in GRUB entry and off by default. The GPU limit returns to the stock 320 W at every boot; `sudo nvidia-smi -pl 180` sets the limit used by every run except reset 6 since the fourth reset. Memory runs at 2133 MT/s (checked 24 December).
 
 ## Hardware change · 21 December 2026
 
@@ -23,20 +23,23 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 
 ## Abrupt resets
 
-**GPU runs only in the known clean setup below.** The PC has reset six times without any logged error, each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt. [Full log](archive/resets.md).
+**GPU queue stopped since 24 December, 03:24, until the power side has been checked.** The PC has reset seven times without any logged error, each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt. [Full log](archive/resets.md).
 
 | | `gpu_unlock` | GPU limit | Memory | Other load | Result |
 |---|---|---|---|---|---|
 | Resets 1–3 | on | 320 W | 3200 | light | reset |
 | Reset 4 | on | 180 W | 3200 | light | reset |
 | Reset 5 | on | 180 W | 2133 | light | 1 reset in 10 launches |
-| [Trials](../results/reset-trials-unlock-off.jsonl) and later sessions | off | 180 W | 2133 | quiet | no reset, 29 of 29 launches and every session up to 180K |
-| Reset 6 | **off** | 320 W | 2133 | CUDA build | reset |
-| [Repeat trials](../results/reset-trials-180w-24dec.jsonl), 24 December | off | 180 W | 2133 | quiet, one launch with 36% outside CPU | no reset, 11 of 11 launches |
+| [Trials](../results/reset-trials-unlock-off.jsonl) and later sessions, 23 December | off | 180 W | 2133 | quiet | no reset, 29 of 29 launches and every session up to 180K |
+| Reset 6 | off | 320 W | 2133 | CUDA build | reset |
+| [Trials](../results/reset-trials-180w-24dec.jsonl) and repeat runs, 24 December | off | 180 W | 2133 | mostly quiet | 30 launches completed |
+| Reset 7 | **off** | **180 W** | **2133** | **none** | reset |
 
-**The cause is open again.** Turning off the unlock is not enough by itself. The pattern fits a sudden load change that power delivery cannot follow, from the supply, its cables or the board; the mixed memory kits also remain possible. The unlock may raise the risk, and [another user](https://github.com/Zagitta/gpu-unlock/issues/407) reports resets that stopped without it.
+**No software setting prevents it.** Unlock off, 180 W and 2133 MT/s together make resets rarer at best. An instant restart with nothing logged fits a dip in power delivery during a sudden load change: the outlet, the supply (650 W; NVIDIA recommends 750 W), its cables or the board. The [room light once dimmed](archive/resets.md) around that time. The mixed memory kits remain possible.
 
-**Only known clean setup:** unlock off, 180 W limit, 2133 MT/s, no other heavy load. Before any GPU run, confirm all four; the limit returns to 320 W at every boot. The first command must print nothing:
+**Next: hardware, one change at a time.** Plug the PC directly into a wall outlet on another circuit; reseat the GPU power plugs and use two separate cables; try another supply of 750 W or more; then run only the original Corsair pair. After each change, repeat the 8K smoke session. At one reset in 60, about 180 clean launches are needed for 95% confidence, so a passing block of 30 proves little.
+
+**Before any GPU run**, keep the lowest-risk settings. The limit returns to 320 W at every boot. The first command must print nothing:
 
 ```sh
 journalctl -k -b | grep 'gpu_unlock: unlocked'
@@ -44,4 +47,4 @@ nvidia-smi --query-gpu=enforced.power.limit --format=csv,noheader   # 180.00 W; 
 sudo $(nix build --no-link --print-out-paths nixpkgs#dmidecode^out)/bin/dmidecode -t memory | grep 'Configured Memory Speed'   # 2133 MT/s
 ```
 
-Change one thing at a time, with about 30 repeats of the 8K smoke session after each. Do not build or compile during GPU runs. The unlock doubles FP16/BF16 products with FP32 accumulation (118.6 against 59.4 TFLOP/s) but showed no visible gain for NemoChonk.
+Do not build or compile during GPU runs. The unlock doubles FP16/BF16 products with FP32 accumulation (118.6 against 59.4 TFLOP/s) but showed no visible gain for NemoChonk.

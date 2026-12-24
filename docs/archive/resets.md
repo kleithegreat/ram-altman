@@ -68,3 +68,11 @@ This breaks the association with a single model, width or 131K allocation. The o
 - r02 was not quiet: other programs used 36% of the CPU during the import. The other ten stayed under 8% there.
 - Eight more launches followed without a reset: [seven with the settings of the sixth reset](../nemochonk-tuning.md#repeatability) and one buffer probe, all at 180 W with no build.
 - At one reset in ten, 11 clean launches happen about 31% of the time by chance, so this block alone says little. It shows the setup still works after the sixth reset; it does not separate the 320 W limit from the build.
+
+## Seventh reset, in the "clean" setup · 24 December, about 03:24
+
+- **Running:** the second of a series of repeat runs of the current package, 65,536 positions, width 4096, pool off, 1,024 MiB cache, `LLAMA_MOE_CACHE_ASYNC=0`. Unlock off, **180 W**, 2133 MT/s, no build. Launches followed each other after about a second, with no idle pause.
+- **End:** the server log was created at 03:24:20.8 and the next kernel started at 03:24:44.8 after about 16 s of firmware and loader. The reset therefore came within about 8 s of the launch, while the model was loading or the import was starting. The latest files are empty.
+- **No trace:** no Xid, machine check, PCIe error, OOM kill or panic. No hardware watchdog was armed, and `kernel.panic` is 0, so a panic would hang instead of rebooting. The PC restarted by itself.
+- **Before it:** 59 completed launches with the unlock off at 180 W: 29 on 23 December and 30 on 24 December, plus the longer sessions. So the rate is roughly one in 60 or lower, not zero.
+- **Meaning:** no software setting tried so far prevents the resets. The unlock, the 320 W limit and the build may raise the risk, but none is required.

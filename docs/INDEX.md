@@ -19,7 +19,7 @@ Numbers from the original 16 GB host (before 21 December) are valid controls but
 
 | Document | Date / Host | Key takeaway |
 |---|---|---|
-| [archive/resets.md](archive/resets.md) | Dec 23–24 · 32 GB | Full log of six abrupt resets, the last without `gpu_unlock`, and 29 clean launches at 180 W |
+| [archive/resets.md](archive/resets.md) | Dec 23–24 · 32 GB | Full log of seven abrupt resets; the last two without `gpu_unlock` |
 | [archive/nemochonk-gate1.md](archive/nemochonk-gate1.md) | Dec 23 · 32 GB | NemoChonk `UD-Q2_K_XL` on the stock engine: 32.4 tok/s warm, 6/6 math and code, 200K Q8_0 KV fits |
 | [archive/qwen4-roadmap.md](archive/qwen4-roadmap.md) | Dec 23 · 32 GB | Qwen4's final state, decisions and unfinished ideas |
 | [archive/serving.md](archive/serving.md) | Dec 19–23 | Serving and restoring Qwen4; API client setup |
