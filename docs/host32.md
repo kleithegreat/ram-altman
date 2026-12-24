@@ -37,7 +37,7 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 
 **No software setting prevents it.** Unlock off, 180 W and 2133 MT/s together make resets rarer at best. An instant restart with nothing logged fits a dip in power delivery during a sudden load change: the outlet, the supply (650 W; NVIDIA recommends 750 W), its cables or the board. The [room light once dimmed](archive/resets.md) around that time. The mixed memory kits remain possible.
 
-**Next: hardware, one change at a time.** Plug the PC directly into a wall outlet on another circuit; reseat the GPU power plugs and use two separate cables; try another supply of 750 W or more; then run only the original Corsair pair. After each change, repeat the 8K smoke session. At one reset in 60, about 180 clean launches are needed for 95% confidence, so a passing block of 30 proves little.
+**Next: hardware, one change at a time.** Done on 24 December: plugged directly into a wall outlet. Already in place: two separate GPU cables. Not available: a supply of 750 W or more. Still open: a lower GPU clock ceiling (`nvidia-smi -lgc`), which limits short peaks that the power limit does not; then only the original Corsair pair. After each change, repeat the 8K smoke session. At one reset in 60, about 180 clean launches are needed for 95% confidence, so a passing block of 30 proves little.
 
 **Before any GPU run**, keep the lowest-risk settings. The limit returns to 320 W at every boot. The first command must print nothing:
 

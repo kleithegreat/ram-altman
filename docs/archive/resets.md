@@ -76,3 +76,5 @@ This breaks the association with a single model, width or 131K allocation. The o
 - **No trace:** no Xid, machine check, PCIe error, OOM kill or panic. No hardware watchdog was armed, and `kernel.panic` is 0, so a panic would hang instead of rebooting. The PC restarted by itself.
 - **Before it:** 59 completed launches with the unlock off at 180 W: 29 on 23 December and 30 on 24 December, plus the longer sessions. So the rate is roughly one in 60 or lower, not zero.
 - **Meaning:** no software setting tried so far prevents the resets. The unlock, the 320 W limit and the build may raise the risk, but none is required.
+
+**After it:** the owner plugged the PC directly into a wall outlet (before 03:41 on 24 December) and confirmed that the GPU already had two separate power cables. No larger supply is available. Runs from here on count towards the new outlet.
