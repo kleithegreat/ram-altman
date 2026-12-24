@@ -4,13 +4,33 @@
 
 **23 December 2026.** Primary: make [NemoChonk Nano](nemochonk-tuning.md) fast and reliable at **occupied** long contexts, including follow-ups. Secondary: [Nemotron Labs Cascade 3 30B A3B](cascade.md) for agent workflows only. [Qwen4 is retired](qwen4-roadmap.md); its code, measurements, decisions and uncompleted ideas remain as references. No weight dependency on it for either active track.
 
-**GPU queue open only with `gpu_unlock` off.** [Five abrupt resets](host32.md#unexplained-reset--23-december-2026) all had it on; 29 of 29 repeat launches passed with it off at 2133 MT/s and 180 W. A normal boot turns it back on, so check `journalctl -k -b | grep 'gpu_unlock: unlocked'` is empty before each queue. Memory speed and power limit are still reduced: treat speeds measured now as provisional, not new baselines.
+**GPU queue open only with `gpu_unlock` off.** [Five abrupt resets](host32.md#unexplained-reset--23-december-2026) all had it on; 29 of 29 repeat launches passed with it off at 2133 MT/s and 180 W. The host configuration now makes it a separate boot entry, which takes effect once that configuration is rebuilt and booted, so still check `journalctl -k -b | grep 'gpu_unlock: unlocked'` is empty before each queue. Memory speed and power limit are still reduced: treat speeds measured now as provisional, not new baselines.
 
 **Host:** i5-11400, RTX 3080 10 GB, 32 GB DDR4-3200. Target [**9.5 GiB total VRAM**](long-agent.md#vram-target) including desktop and driver across both active engines. Stop other model servers including Magnitude, keep the desktop quiet and run **one model process at a time**, including startup and smoke tests. Never overlap timings with builds, downloads, other benchmarks or stress tests. Preserve failed runs for triage.
 
 **Baseline:** tuned NemoChonk `UD-Q2_K_XL`, `230bd636…`, patched `e251ff1f`, embedded template, no PLE, one 65,536 Q8_0 slot, width 4096, no speculation, temperature 1 / top-p 1 / top-k 40 / min-p .005 / seed 42. [Recorded session](nemochonk-tuning.md#checks): 49,845-token import at ~1,001 prompt tok/s, 57.1 committed tok/s answering and 54.2 on a cached follow-up, vs 64.0 on short code. The 131,072 and 204,800 profiles have only been measured with the unlock off at reduced memory speed and power. Cascade has no local inference baseline.
 
-**Next:** restore 3200 MT/s and then 320 W with the unlock still off, repeating the 8K trials after each, then re-measure the baseline. NemoChonk passed [50K, 100K and 180K tool sessions](long-agent.md#50k-to-180k-sessions). [Smaller scratch](nemochonk-tuning.md#scratch) let every slot use width 4096 or more, and [read-ahead](nemochonk-tuning.md#read-ahead) overlaps SSD reads with compute: 100K at 204,800 imports in 114 s (was 194) and 180K in 232 s (was 382). Import is now mostly expert uploads and compute in turn; next profile that split and whether uploads can overlap compute within the scratch. Trace why the [cache size changes logits](nemochonk-tuning.md#scratch). [Capped Cascade IQ4_NL](cascade.md#180-w-cache-comparison--23-december) passed retrieval at 3072 MiB but hit the token cap before calling the tool at 4864. Investigate divergence; compare Q5_0 at the passing fixed budget.
+**Next:** the first open item under [Planned work](#planned-work).
+
+## Planned work
+
+In priority order; the [optimization order](#optimization-order) and [adaptive orchestration](#adaptive-orchestration) sections hold the reasoning. Remove an item when its result is in `results/` and the relevant guide.
+
+1. **Overlap expert uploads with compute during import.** With [smaller scratch](nemochonk-tuning.md#scratch) and [read-ahead](nemochonk-tuning.md#read-ahead), 100K at 204,800 imports in 114 s and 180K in 232 s, now mostly uploads and compute in turn. First profile that split; then test whether uploads can overlap compute within the scratch. *Done when* the split is recorded and the overlap is either adopted with identical greedy output or rejected with numbers.
+2. **Pool size and width after read-ahead.** Imports wait only 12–24 s for reads at 100K, so a smaller pool may cost little and leave more RAM. Also measure width 6144 at 131,072, which the launcher refuses today for leaving under 512 MiB of cache. *Done when* each slot's default is backed by a paired run.
+3. **Trace why the [cache size changes logits](nemochonk-tuning.md#scratch).** The original engine does it too and turning fusion off does not remove it. *Done when* the responsible operation is named, and it is either fixed or documented as harmless.
+4. **Adaptive orchestration.** Follow the [decision table](#adaptive-orchestration): log pool waits and borrowed slots per turn first, then shadow-score policies. *Done when* a policy beats the best fixed setting on held-out sessions, or is rejected.
+5. **Cascade 3, agent work only.** [IQ4_NL](cascade.md#180-w-cache-comparison--23-december) passed retrieval at 3072 MiB but hit the token cap before calling the tool at 4864. Explain the divergence, then compare Q5_0 at the passing budget.
+6. **Sparse attention kernel for NemoChonk**, only if profiling in item 1 shows attention matters. Upstream's was [4% faster on import but not repeatable](nemochonk-tuning.md#scratch). Any new kernel is written by a GPT-6.3 Astra subagent.
+
+### Repository layout (proposed, not started)
+
+Independent of the list above; each step is its own commit.
+
+1. **Split `engine.patch`.** Move the two new headers (`llama-moe-host-pool.h`, `llama-moe-read-ahead.h`) to `engines/nemochonk/src/` as ordinary files. Turn the edits to upstream files into a short numbered series, one concern each: CUDA kernels, allocator and scheduler, expert cache, read-ahead hooks, NemoChonk graph. *Done when* the patched source tree is byte-identical to today's, which means no new GPU validation.
+2. **Track the development loop.** The build, export, parity, session and read-ahead stress scripts exist only in ignored `build/`. Move the useful ones to `engines/nemochonk/dev/` and add an engine README covering files, invariants and required checks.
+3. **Group by engine.** Move launchers, engine-specific benchmarks and tests beside their engine, keep only shared ones in `bench/` and `tools/`, and split `flake.nix` per engine. Qwen4 code moves but is not deleted; fix the links to it.
+4. **Separate state from history in the docs.** Keep the roadmap to current state and planned work, retire its finished preparation lanes, and update the README's old long-context claims.
 
 ## Optimization order
 
