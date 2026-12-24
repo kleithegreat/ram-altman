@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Wed, 23 Dec 2026 21:21:07 -0500
+Subject: [PATCH] nemochonk: slice wide prompt batches
+
+The full indexer score table and selection mask take 2 to 4 bytes per token
+and cell. One device copy of the mask serves every slice: the scheduler would
+upload each view of a host mask separately.
+
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 21967fd..1600b0a 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -3685,6 +3685,10 @@ ggml_tensor * llm_graph_context::build_attn(
+         ggml_tensor * top_k) const {
+     GGML_ASSERT(v_mla == nullptr);
+ 
++    // the selection mask of a wide batch is as large as the mask itself: with a mask on the device, build it and attend in slices
++    const int64_t slice = 2048;
++    const bool in_slices = top_k && mask && !cparams.training && n_tokens > slice && mask->ne[1] == n_tokens && !kq_b && !sinks;
++
+     if (top_k) {
+         mask = mask ? mask : inp->self_attn_mask.raw;
+         if (cparams.training) {
+@@ -3743,7 +3747,7 @@ ggml_tensor * llm_graph_context::build_attn(
+                 // finish selection before cpy_k so store + gather stay in one CPU split
+                 ggml_build_forward_expand(gf, kv_rows);
+                 ggml_build_forward_expand(gf, mask);
+-            } else {
++            } else if (!in_slices) {
+                 mask = build_top_k_mask(mask, top_k, il);
+             }
+         }
+@@ -3759,8 +3763,23 @@ ggml_tensor * llm_graph_context::build_attn(
+ 
+     auto * kq_mask = mask ? mask : inp->self_attn_mask.raw;
+ 
+-    ggml_tensor * cur = build_attn_mha(q, k, v, kq_mask, kv_rows, kq_b, nullptr, sinks, v_mla, 0, kq_scale, il,
+-            mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
++    ggml_tensor * cur = nullptr;
++    for (int64_t i = 0, n = in_slices ? slice : n_tokens; i < n_tokens; i += n) {
++        ggml_tensor * q_i = q;
++        ggml_tensor * m_i = kq_mask;
++        if (in_slices) {
++            const int64_t n_i = std::min(n, n_tokens - i);
++            q_i = ggml_view_3d(ctx0, q, q->ne[0], q->ne[1], n_i, q->nb[1], q->nb[2], i*q->nb[2]);
++            m_i = build_top_k_mask(ggml_view_2d(ctx0, kq_mask, kq_mask->ne[0], n_i, kq_mask->nb[1], i*kq_mask->nb[1]),
++                    ggml_view_2d(ctx0, top_k, top_k->ne[0], n_i, top_k->nb[1], i*top_k->nb[1]), il);
++        }
++        ggml_tensor * out = build_attn_mha(q_i, k, v, m_i, kv_rows, kq_b, nullptr, sinks, v_mla, 0, kq_scale, il,
++                mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
++        cur = cur ? ggml_concat(ctx0, cur, out, 1) : out;
++        if (in_slices) {
++            ggml_build_forward_expand(gf, cur);
++        }
++    }
+     cb(cur, "kqv_out", il);
+ 
+     if (inp->self_v_rot[il]) {
+diff --git a/src/models/models.h b/src/models/models.h
+index e9e6b50..365050c 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -1785,6 +1785,7 @@ struct llama_model_nemochonk : public llama_model_base {
+         ggml_tensor * build_moe(ggml_tensor * x, ggml_tensor * routed, int il, ggml_tensor * logits = nullptr, ggml_tensor * selected = nullptr);
+         // the cells picked by the indexer, nullptr while the whole cache fits in top_k
+         ggml_tensor * build_indexer_top_k(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
++        ggml_tensor * device_mask = nullptr; // one device copy for every layer and slice: the scheduler uploads views separately
+         ggml_tensor * build_gdp(llm_graph_input_rs * inp, ggml_tensor * x, int il);
+     };
+ };
+diff --git a/src/models/nemochonk.cpp b/src/models/nemochonk.cpp
+index 38cdd03..0a2b317 100644
+--- a/src/models/nemochonk.cpp
++++ b/src/models/nemochonk.cpp
+@@ -3,6 +3,8 @@
+ #include "llama-moe-cache.h"
+ #include "llama-memory-recurrent.h"
+ 
++#include <algorithm>
++
+ void llama_model_nemochonk::load_arch_hparams(llama_model_loader & ml) {
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,  hparams.f_norm_rms_eps);
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_EPS,      hparams.f_norm_eps);
+@@ -345,7 +347,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_mqa(llm_graph_input_mem_hybrid
+     auto * k = ggml_reshape_3d(ctx0, build_lora_mm(l.wk, x), n_embd_head_k, hparams.n_head_kv(il), n_tokens);
+     auto * v = ggml_reshape_3d(ctx0, build_lora_mm(l.wv, x), n_embd_head_v, hparams.n_head_kv(il), n_tokens);
+     auto * top_k = build_indexer_top_k(inp, x, il);
+-    return build_attn(inp->get_attn(), l.wo, nullptr, q, k, v, nullptr, nullptr, nullptr, 1.0f/sqrtf(n_embd_head_k), il, nullptr, top_k);
++    return build_attn(inp->get_attn(), l.wo, nullptr, q, k, v, nullptr, nullptr, nullptr, 1.0f/sqrtf(n_embd_head_k), il, device_mask, top_k);
+ }
+ 
+ ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tensor * routed, int il, ggml_tensor * logits, ggml_tensor * selected) {
+@@ -409,11 +411,34 @@ ggml_tensor * llama_model_nemochonk::graph::build_indexer_top_k(llm_graph_input_
+     auto * weights = ggml_scale(ctx0, build_lora_mm(l.indexer_proj, x), 1.0f/sqrtf(float(dim*heads)));
+     weights = ggml_reshape_4d(ctx0, weights, heads, tokens, 1, streams);
+ 
++    // score wide prompt batches in slices: the full table takes 4 bytes per token and cell
++    const int64_t slice = streams == 1 ? 512 : tokens;
+     auto * mask = attn->self_attn_mask.raw;
+-    auto * scores = ggml_lightning_indexer(ctx0, q, keys, weights,
+-            mask->type == GGML_TYPE_F16 ? mask : ggml_cast(ctx0, mask, GGML_TYPE_F16));
+-    cb(scores, "indexer_score", il);
+-    auto * indices = ggml_top_k(ctx0, scores, hparams.indexer_top_k);
++    if (mask->type != GGML_TYPE_F16) {
++        mask = ggml_cast(ctx0, mask, GGML_TYPE_F16);
++    } else if (tokens > slice) {
++        if (device_mask == nullptr) {
++            device_mask = ggml_floor(ctx0, mask); // keeps 0 and -inf, and unlike a copy runs in the uploaded memory
++        }
++        mask = device_mask;
++    }
++    ggml_tensor * indices = nullptr;
++    for (int64_t i = 0; i < tokens; i += slice) {
++        const int64_t n = std::min(slice, tokens - i);
++        auto * q_i = q;
++        auto * w_i = weights;
++        auto * m_i = mask;
++        if (n < tokens) {
++            q_i = ggml_view_3d(ctx0, q, dim, heads, n, q->nb[1], q->nb[2], i*q->nb[2]);
++            w_i = ggml_view_2d(ctx0, weights, heads, n, weights->nb[1], i*weights->nb[1]);
++            m_i = ggml_view_2d(ctx0, mask, mask->ne[0], n, mask->nb[1], i*mask->nb[1]);
++        }
++        auto * scores = ggml_lightning_indexer(ctx0, q_i, keys, w_i, m_i);
++        cb(scores, "indexer_score", il);
++        auto * top = ggml_top_k(ctx0, scores, hparams.indexer_top_k);
++        indices = indices ? ggml_concat(ctx0, indices, top, 1) : top;
++        ggml_build_forward_expand(gf, indices);
++    }
+     cb(indices, "indexer_top_k", il);
+     return indices;
+ }

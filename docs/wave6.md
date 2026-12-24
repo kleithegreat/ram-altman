@@ -131,7 +131,7 @@ These are the **pre-measurement sensitivity calculations**; see [measured result
 Use a clean Bash environment in this worktree with the original verified weights and no other GPU, download or stress work. [Driver](../bench/wave6.sh) checks processes/service, runs `--plan` again before each invocation and refuses busy sessions. Prefer [the queue](../bench/wave6_queue.sh), e.g. `bench/wave6_queue.sh "time 512 a1" "time 1024 b1"`: it waits for free VRAM and a quiet CPU, then records outside load. `WAVE6_SEED` overrides seed 43. Keep the text `ram-http` out of the launching shell's command line, or the idle check matches itself. Run **serially**, stop on errors; a rejected width is a result, never shrink reserve, context or cache to force a fit.
 
 ```bash
-pgrep -af 'fetch-nemochonk|nemochonk_eval|llama-server|ram-http'
+pgrep -af 'engines/nemochonk/|llama-server|ram-http'
 systemctl --user is-active magnitude-serve.service
 nvidia-smi
 bench/wave6.sh setup

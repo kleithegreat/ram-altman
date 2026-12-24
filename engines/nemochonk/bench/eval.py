@@ -11,10 +11,10 @@ import subprocess
 import sys
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from bench import harness
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[3]
 PLAN_RE = re.compile(r"moe_cache|moe cache|direct I/O|llama_kv_cache|buffer size|compute buffer|offloaded", re.I)
 CACHE_HIT_RE = re.compile(r"moe cache.*?(\d+(?:\.\d+)?)\s*%.*?(\d+(?:\.\d+)?)\s*(MiB|GiB|MB|GB)", re.I)
 

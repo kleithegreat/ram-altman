@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Serial agent sessions of build/server-nemochonk: sessions OUT_DIR CELL... See ../README.md.
+# Repair and rewind run unless TOOLS_ONLY=1. BUDGET=0 with WIDTH and HOST_POOL measures one explicit setting.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+out=${1:?usage: sessions OUT_DIR smoke|short|long|mid|deep|full...}
+shift
+export BUDGET=${BUDGET:-1} HOST_POOL=${HOST_POOL:-auto} CPU_POWER=${CPU_POWER:-1}
+healthy() {
+    if journalctl -k -b 0 --no-pager | grep -Ei 'Xid \(|machine check|hardware error|mce: \[|out of memory|gpu_unlock: unlocked'; then
+        echo "stopping: kernel error, OOM kill or active gpu_unlock in this boot" >&2
+        exit 1
+    fi
+}
+for cell in "$@"; do
+    healthy
+    echo "$(date +%T) $cell"
+    bench/agent_wave.sh nemochonk "$out" "$cell" | grep -v '^{'
+    python3 - "$out/$cell/audit.json" <<'P'
+import json, sys
+for t in json.load(open(sys.argv[1]))["turns"]:
+    print(f"  {t['turn']}: import {t['prompt_ms']/1000:.1f} s, {t['committed_tps']:.1f} tok/s, read {t['read_bytes']/1e9:.0f} GB, "
+          f"swap {t['swap_kib']//1024} MiB, {t['major_faults']} faults, {t['load']['min_available_kib']//1024} MiB RAM left")
+P
+    sync
+done
+healthy

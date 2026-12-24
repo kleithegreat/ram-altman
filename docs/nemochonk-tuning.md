@@ -9,7 +9,7 @@ Overnight work on 23 December 2026, `UD-Q2_K_XL` on the [32 GB host](host32.md) 
 | Prefill, 50K-token prompt | not measured (157 tok/s at 8K) | **1,001 tok/s**, 50 s |
 | Short follow-up or new question, time in prefill | 3 to 8 s once a pool holds the memory | **0.4 to 0.6 s** |
 
-The engine changes are one patch, [`engines/nemochonk/engine.patch`](../engines/nemochonk/engine.patch), on upstream `e251ff1f`. `.#server-nemochonk` applies it. `.#llama-upstream` stays stock as the control, and the Qwen4 stack is not touched. [Gate 1](nemochonk.md) has the model, the settings and the first measurements.
+The engine is upstream `e251ff1f` plus two source files and a short patch series; [its README](../engines/nemochonk/README.md) explains the parts and how to change them. `.#server-nemochonk` builds it. `.#llama-upstream` stays stock as the control, and the Qwen4 stack is not touched. [Gate 1](nemochonk.md) has the model, the settings and the first measurements.
 
 ## Running it
 
@@ -66,7 +66,7 @@ A token first took about 31 ms. Uploads came from pageable memory and took about
 | Warp-per-row IQ3 kernel, rank argsort | 62.6 | expert projections 76 → 34 µs, argsort 18 → 6 µs |
 | Even cache slots across layers, width 4096 | 64.0 | see [prompt batches](#prompt-batches) |
 
-Each row is a single short run of [`bench/nemochonk_ab.py`](../bench/nemochonk_ab.py) (two for the pool sizes): `math.txt` for 150 tokens, then `code.txt` for 500, greedy, a fresh server each time and a 24,576 or 26,624 MiB pool. Differences of 1 tok/s are within the noise. All records, including the variants that lost, are in [`results/nemochonk-ab.jsonl`](../results/nemochonk-ab.jsonl). The stock control depends on the page cache: 27.0 tok/s partly cold, 32.6 fully warm. The table uses the warm run. The first 150 tokens after a start are slower (44 to 50 tok/s), because the pool starts with arbitrary experts.
+Each row is a single short run of [`engines/nemochonk/bench/ab.py`](../engines/nemochonk/bench/ab.py) (two for the pool sizes): `math.txt` for 150 tokens, then `code.txt` for 500, greedy, a fresh server each time and a 24,576 or 26,624 MiB pool. Differences of 1 tok/s are within the noise. All records, including the variants that lost, are in [`results/nemochonk-ab.jsonl`](../results/nemochonk-ab.jsonl). The stock control depends on the page cache: 27.0 tok/s partly cold, 32.6 fully warm. The table uses the warm run. The first 150 tokens after a start are slower (44 to 50 tok/s), because the pool starts with arbitrary experts.
 
 - **Early routing.** NemoChonk's router reads the hyper-connection streams before attention, so the selection does not depend on attention. The graph selects first, copies the IDs to the host and continues with attention and the shared expert. Missing experts are uploaded meanwhile, and the routed experts wait for them on an event.
 - **Host pool.** `LLAMA_MOE_CACHE_HOST_MIB` reserves pinned memory (`cudaMallocHost`) and fills it with 8 `O_DIRECT` readers. The open NVIDIA kernel module cannot pin the read-only file mapping in place. The pool cannot hold all 31.95 GiB, so the rest is read on demand and replaced by LRU.
@@ -112,7 +112,7 @@ At long context the compute buffer, not the cache, limited the width. An allocat
 
 ### Read-ahead
 
-Import used to alternate: wait for the GPU, read the missing experts, upload, compute. The SSD (3.3–3.5 GB/s measured directly) idled during compute and the GPU during reads. Consecutive wide batches need nearly the same experts in the same order, so [the patch](../engines/nemochonk/engine.patch) (`llama-moe-read-ahead.h`) remembers which read followed which and reads up to 512 MiB ahead into pinned memory (`LLAMA_MOE_CACHE_READ_AHEAD_MIB`, 0 turns it off). Data is found by file offset, so a wrong guess only costs a read. Batches under 1,024 tokens use the old path: guessing for a 138-token follow-up doubled its time.
+Import used to alternate: wait for the GPU, read the missing experts, upload, compute. The SSD (3.3–3.5 GB/s measured directly) idled during compute and the GPU during reads. Consecutive wide batches need nearly the same experts in the same order, so [`llama-moe-read-ahead.h`](../engines/nemochonk/src/llama-moe-read-ahead.h) remembers which read followed which and reads up to 512 MiB ahead into pinned memory (`LLAMA_MOE_CACHE_READ_AHEAD_MIB`, 0 turns it off). Data is found by file offset, so a wrong guess only costs a read. Batches under 1,024 tokens use the old path: guessing for a 138-token follow-up doubled its time.
 
 A 57K import went from 70.3 to 54.1–54.6 s with identical tokens and log-probabilities; 256 MiB gave 57.5 and 1 GiB no gain over 512. In 50K to 180K sessions [74–87% of the reads finish before they are needed](../results/nemochonk-read-ahead.jsonl). A 100K import waits for reads 12 s at 131,072 and 24 s at 204,800 with its smaller pool; the rest is mostly uploads and compute. A stress test with 2 to 256 slots, random orders and failing reads compared 10,200 experts with the file without a mismatch.
 
@@ -138,9 +138,9 @@ Prompts under 32 tokens used to run some layers on the CPU, from file pages that
 - `math`, `code`, `sql` and `prose` are identical. `proof` differs.
 - Stock with only `GGML_OP_OFFLOAD_MIN_BATCH=6` gives the tuned `proof` text exactly. Stock computes parts of batches under 32 tokens on the CPU, which rounds differently from the GPU. The pool, prefetch, slot sizes and kernels changed nothing.
 - With fusion on, as it normally runs, tuned and stock greedy texts differ, because the new node order changes which operations upstream fuses. The tuned variants agreed with each other on `math` and `code`, except the unbalanced width-2048 trial.
-- The two kernels match the stock ones byte for byte on [synthetic projections and sorts](../bench/nemochonk_kernels.cpp). Equal router scores may sort in a different order.
+- The two kernels match the stock ones byte for byte on [synthetic projections and sorts](../engines/nemochonk/bench/kernels.cpp). Equal router scores may sort in a different order.
 
-**Session.** [`bench/nemochonk_session.py`](../bench/nemochonk_session.py) on the packaged server, temperature 1, top-p 1, min-p 0.005, seed 42 ([records](../results/nemochonk-session.jsonl), last row):
+**Session.** [`engines/nemochonk/bench/session.py`](../engines/nemochonk/bench/session.py) on the packaged server, temperature 1, top-p 1, min-p 0.005, seed 42 ([records](../results/nemochonk-session.jsonl), last row):
 
 | Step | Result | Tokens | Decode | p95 gap |
 |---|---|---:|---:|---:|
@@ -162,7 +162,7 @@ llama-server also applies its default **top-k 40**, because the launcher does no
 - Hits first, then misses, as two passes: 52.5 against 52.1 tok/s.
 - Three or four prefetched experts per layer: the same speed as two, with more traffic.
 - Keeping the whole first MoE layer in the pool: 62.3 against 62.6 tok/s.
-- Frequency-based pool eviction: within 2% of LRU in a [trace replay](../bench/nemochonk_pool_sim.cpp).
+- Frequency-based pool eviction: within 2% of LRU in a [trace replay](../engines/nemochonk/bench/pool_sim.cpp).
 
 **N-gram speculation** (`--spec-type ngram-simple --spec-ngram-simple-size-m 128`) helps only when the answer copies its input. One run each, greedy:
 

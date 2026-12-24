@@ -11,7 +11,7 @@ import sys
 import time
 import urllib.request
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 from bench import harness
 from bench.check_intervals import grade

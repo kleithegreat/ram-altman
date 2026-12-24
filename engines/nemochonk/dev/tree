@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Edit the engine as a Git tree: one commit per patch. See ../README.md.
+set -euo pipefail
+engine=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$engine/../.." && pwd)
+work=${NEMOCHONK_TREE:-$root/build/nemochonk}
+src=$work/src
+usage() { echo "usage: tree checkout | build [TARGET...] | export | check | snapshot NAME | test GGUF" >&2; exit 2; }
+
+upstream() { nix eval --raw "$root#llama-upstream.src"; }
+in_shell() { nix develop --builders '' "$root#llama-upstream" --command bash -euo pipefail -c "$1" tree "${@:2}"; }
+
+checkout() {
+    [[ ! -e $src ]] || { echo "$src exists; export or remove it first" >&2; exit 1; }
+    mkdir -p "$src"
+    cp -r "$(upstream)/." "$src"
+    chmod -R u+w "$src"
+    cd "$src"
+    git init -q
+    git config user.name nemochonk
+    git config user.email nemochonk@localhost
+    git config commit.gpgsign false
+    git add -Af . && git commit -qm "upstream llama.cpp" && git tag upstream
+    git am -q "$engine"/patches/*.patch
+    for file in "$engine"/src/*; do
+        ln -s "$file" "src/${file##*/}" # edits land in the repository directly
+        echo "/src/${file##*/}" >>.git/info/exclude
+    done
+    git log --oneline upstream..
+}
+
+build() {
+    # shellcheck disable=SC2016
+    in_shell 'work=$1; shift; mkdir -p "$work/out"; cd "$work/out"
+        [[ -f build.ninja ]] || cmake -G Ninja -DCMAKE_BUILD_TYPE=Release $cmakeFlags ../src >cmake.log
+        cmake --build . --parallel "${JOBS:-10}" --target "${@:-llama-server}"' "$work" "$@"
+}
+
+export_patches() {
+    cd "$src"
+    [[ -z $(git status --porcelain) ]] || { echo "commit first, e.g. git commit -a --fixup=COMMIT; see ../README.md" >&2; exit 1; }
+    git rebase -q --autosquash upstream
+    rm -f "$engine"/patches/*.patch
+    git format-patch -q -N --zero-commit --no-signature --no-stat --no-renames -o "$engine/patches" upstream
+    wc -l "$engine"/patches/*.patch
+}
+
+check() { # the tracked sources give exactly the tree that is being tested
+    local packaged
+    packaged=$(nix build --no-link --print-out-paths "$root#nemochonk-source")
+    diff -r --exclude=.git "$packaged" "$src" && echo "tree equals .#nemochonk-source"
+}
+
+snapshot() { # freeze the current build behind the real launcher
+    local dir=$work/snap/${1:?name}/bin
+    mkdir -p "$dir"
+    cp -a "$work"/out/bin/*.so* "$dir/"
+    cp "$work/out/bin/llama-server" "$dir/llama-server.bin"
+    cat >"$dir/llama-server" <<'S'
+#!/usr/bin/env bash
+here=$(dirname "$(realpath "$0")")
+LD_LIBRARY_PATH="$here:/run/opengl-driver/lib" exec "$here/llama-server.bin" "$@"
+S
+    cp "$root"/tools/{vram.sh,model-lock.sh} "$dir/"
+    cp "$engine/serve" "$dir/ram-nemochonk"
+    chmod +x "$dir"/{llama-server,ram-nemochonk}
+    echo "$dir/ram-nemochonk"
+}
+
+read_ahead_test() { # uses the GPU, about 600 MB of VRAM
+    local gguf=${1:?GGUF of at least 8 GB}
+    # shellcheck disable=SC2016
+    in_shell 'work=$1; g++ -std=c++17 -O1 -g -I"$work"/src/{src,include,ggml/include} "$2" \
+        -L"$work/out/bin" -lggml-base -lggml -lggml-cuda -Wl,-rpath,"$work/out/bin" -lpthread -o "$work/read_ahead_test"' \
+        "$work" "$engine/dev/read_ahead_test.cpp"
+    LD_LIBRARY_PATH=/run/opengl-driver/lib "$work/read_ahead_test" "$gguf"
+}
+
+command=${1:-}; shift || true
+case $command in
+    checkout|build|check|snapshot) "$command" "$@" ;;
+    export) export_patches ;;
+    test) read_ahead_test "$@" ;;
+    *) usage ;;
+esac

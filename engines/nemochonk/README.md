@@ -1,0 +1,51 @@
+# NemoChonk engine
+
+Upstream `llama.cpp` `e251ff1f` (pinned in [`flake.nix`](../../flake.nix)) plus the files here. [Settings, measurements and rejected ideas](../../docs/nemochonk-tuning.md) are in the guide; this page is for changing the engine.
+
+| Path | What it is |
+|---|---|
+| `src/llama-moe-host-pool.h` | Pinned RAM copy of recently used experts, filled by reader threads |
+| `src/llama-moe-read-ahead.h` | Pinned ring that reads the next experts from the SSD while the GPU computes a wide prompt batch |
+| `patches/` | Edits to upstream files, one concern each, applied in name order. Each message says why it exists |
+| `package.nix` | `nemochonk-source` (patched tree), `server-nemochonk`, and the check that every patch applies without fuzz |
+| `serve`, `fetch` | Launcher with the VRAM profile table; verified model download |
+| `dev/` | Edit, build and validate a working tree |
+| `bench/` | Decode A/B, graded session, kernel comparison and trace replays |
+
+## How an expert reaches the GPU
+
+1. Each layer's router selects experts **before** its attention runs (`0003`), and guesses the next layer's.
+2. The cache keeps used experts in fixed VRAM slots. During generation it also borrows the idle prompt scratch (`0004`).
+3. A missing expert comes from the host pool on a second stream while the attention computes (`0002`). Without a pool copy it is read from the SSD.
+4. Prompt batches of at least 1,024 tokens need more experts than fit, so they bypass the slots; read-ahead (`0007`) keeps the SSD busy during compute.
+5. Slicing (`0006`) and padded copies (`0005`) shrink the prompt scratch, which leaves more VRAM for slots.
+
+## Changing it
+
+```sh
+dev=engines/nemochonk/dev
+$dev/tree checkout              # build/nemochonk/src: upstream + one commit per patch; src/ is linked, not copied
+$dev/tree build                 # incremental; the first build takes about 10 minutes
+cd build/nemochonk/src
+git commit -a --fixup=':/slice wide prompt'   # or a new commit for a new concern
+cd -; $dev/tree export          # folds the fixups and rewrites patches/
+git add engines/nemochonk; $dev/tree check    # the packaged source equals what you tested
+```
+
+Edits to `src/*.h` land in this repository directly. `$dev/tree snapshot NAME` freezes a build behind the real launcher for comparisons.
+
+## Rules
+
+- **CUDA kernels** (`0001`, any `.cu` file) are written by GPT-6.3 Astra subagents only.
+- **Output must not change.** Compare builds at the same `--moe-cache-mib`, because [cache size alone changes logits](../../docs/nemochonk-tuning.md#scratch).
+- **One model process at a time**, and only with `gpu_unlock` off ([why](../../docs/host32.md)).
+- Changing buffer sizes means updating the profile table in `serve`: measure with `dev/buffers`.
+
+## Checks
+
+| After changing | Run |
+|---|---|
+| Anything | `nix flake check`; `dev/tree check` |
+| Any engine code | `dev/parity.py run SERVER OUT` for the old and new build, then `dev/parity.py compare` |
+| `llama-moe-read-ahead.h` | `dev/tree test GGUF`: compares uploaded experts with the file, including failing reads |
+| Scratch, pool, cache or launcher defaults | `nix build .#server-nemochonk -o build/server-nemochonk`, then `dev/sessions OUT smoke short mid deep full` |

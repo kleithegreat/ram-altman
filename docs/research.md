@@ -171,7 +171,7 @@ Contrary to the headline numbers circulated for **NemoChonk-Flash-422B** (37.3% 
 - Because dead counts are ragged per expert and total only ~2%, **lossless ragged compaction is low-leverage on Nano** (unlike Flash-422B). Removing substantially more weights (e.g., REAP-style 25% expert pruning) is *lossy*.
 - **Direct HTTP-range sample (rev `230bd636`, first 4 experts per layer, `ffn_down_exps.weight`):**
   - `UD-Q4_K_XL` (native `MXFP4`): `blk.3` **2,358 / 16,384 (14.392%)** dead `w2` columns (`[578, 526, 566, 688]`), `blk.4` **572 / 16,384 (3.491%)**, `blk.5` **1,075 / 16,384 (6.561%)**, `blk.34` **0 / 16,384 (0.0%)** — with **0.0% all-zero 32-element MXFP4 blocks** even on `blk.3`. This confirms HF #64's early-layer concentration and shows dead columns are scattered inside live blocks.
-  - `UD-Q2_K_XL` (`Q2_K` / `IQ3_S` / `IQ2_S`) and `UD-IQ2_XXS` (`IQ1_S` / `IQ2_S`): **0.0% zero-scale 256-element superblocks** and **0/64 dead block columns** across `blk.3`, `blk.4`, `blk.5` and `blk.37`. Reclaiming those ~2% dead neurons would require column-level compaction before quantization, not dropping zero GGUF superblocks. Full-file local verification uses `bench/inspect_nemochonk.py`.
+  - `UD-Q2_K_XL` (`Q2_K` / `IQ3_S` / `IQ2_S`) and `UD-IQ2_XXS` (`IQ1_S` / `IQ2_S`): **0.0% zero-scale 256-element superblocks** and **0/64 dead block columns** across `blk.3`, `blk.4`, `blk.5` and `blk.37`. Reclaiming those ~2% dead neurons would require column-level compaction before quantization, not dropping zero GGUF superblocks. Full-file local verification uses `engines/nemochonk/bench/inspect_gguf.py`.
 
 **Hardware & license notes:**
 

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Compute-buffer sizes for the profile table in ../serve: buffers SERVER CONTEXT/WIDTH...
+set -euo pipefail
+server=${1:?usage: buffers SERVER CONTEXT/WIDTH...}
+shift
+log=$(mktemp)
+pid=
+trap '[[ -z $pid ]] || kill "$pid" 2>/dev/null || true; rm -f "$log"' EXIT
+for profile in "$@"; do
+    context=${profile%/*} width=${profile#*/}
+    # the launcher only knows measured profiles, so override a small one
+    "$server" --host-pool off --width 2048 --moe-cache-mib 512 -c "$context" -b "$width" -ub "$width" --port 18094 --verbosity 4 >"$log" 2>&1 &
+    pid=$!
+    for _ in {1..200}; do
+        curl -fs localhost:18094/health >/dev/null 2>&1 && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep .3
+    done
+    echo "$profile: free $(nvidia-smi --query-gpu=memory.free --format=csv,noheader)" \
+        "$(grep -aoE '(CUDA0|CUDA_Host) compute buffer size =\s*[0-9.]+|allocating [0-9.]+ MiB on device 0' "$log" | tr '\n' ' ')"
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    pid=
+done

@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Wed, 23 Dec 2026 22:15:02 -0500
+Subject: [PATCH] expert cache: read ahead during prompt import
+
+Hooks for src/llama-moe-read-ahead.h, used by batches of at least 1024
+tokens with a host pool.
+
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 4f6a1f6..e17de44 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -3636,7 +3636,7 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+     }
+ 
+     if (lctx->moe_cache) {
+-        lctx->moe_cache->flush_uploads(backend);
++        lctx->moe_cache->flush_uploads(backend, ids->ne[1]);
+     }
+ 
+     return true;
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index a0b5211..a351be8 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -7,6 +7,7 @@
+ #include "llama-mmap.h"
+ #include "llama-model.h"
+ #include "llama-moe-host-pool.h"
++#include "llama-moe-read-ahead.h"
+ 
+ #include "ggml.h"
+ #include "ggml-cpp.h"
+@@ -1245,12 +1246,41 @@ struct llama_moe_cache::impl {
+     } hp;
+ 
+     std::unique_ptr<moe_cache_reader> reader;
++    std::unique_ptr<moe_read_ahead> read_ahead; // for the large batches, with a pool
+     std::vector<moe_cache_reader::range> uploads;
+     moe_cache_pins pins;
+     std::unique_ptr<moe_host_pool> pool;
+     std::vector<moe_cache_reader::range> uploads_pool; // from the pool, for large batches
+     std::vector<uint8_t> staging; // see read_upload
+ 
++    // uploads through the read-ahead, false if it cannot read them
++    bool upload_ahead(ggml_backend_t backend) {
++        if (!read_ahead || !read_ahead->ok) {
++            return false;
++        }
++        std::vector<moe_read_ahead::piece> pieces;
++        for (const auto & u : uploads) {
++            const auto * f = reader->find(u.src, u.size);
++            if (f == nullptr || f->align > 4096) {
++                return false;
++            }
++            const size_t es = u.dst->nb[2];
++            for (size_t done = 0; done < u.size; ) {
++                // the reads start at each expert, so that they do not depend on its neighbors
++                const size_t left  = std::min(u.size - done, es - (u.offs + done) % es);
++                const size_t offs  = (u.src - f->addr) + done;
++                const size_t skew  = offs & (f->align - 1);
++                const size_t n     = std::min(left, moe_read_ahead::slot_size - skew);
++                const size_t size  = GGML_PAD(skew + n, f->align);
++                const size_t start = offs - skew;
++                pieces.push_back({ { f->fd, start, size, std::min(size, f->size - start), f->align }, u.dst, u.offs + done, u.src + done, skew, n });
++                done += n;
++            }
++        }
++        read_ahead->upload(backend, pieces);
++        return true;
++    }
++
+     // LLAMA_MOE_CACHE_TRACE: the selected experts of each slot lookup, for a simulator of the cache
+     FILE * trace = nullptr;
+ 
+@@ -1780,6 +1810,15 @@ struct llama_moe_cache::impl {
+                     if (reader->stages.empty()) {
+                         reader.reset();
+                     }
++                    const char * env_ahead = getenv("LLAMA_MOE_CACHE_READ_AHEAD_MIB");
++                    const int32_t ahead_mib = env_ahead != nullptr ? atoi(env_ahead) : 0;
++                    if (reader && pool && cache_backends.size() == 1 && ahead_mib > 0) {
++                        read_ahead = std::make_unique<moe_read_ahead>();
++                        if (!read_ahead->init(ggml_backend_get_device(cache_backends[0]), (size_t) ahead_mib*1024*1024)) {
++                            LLAMA_LOG_WARN("%s: no read-ahead for the large batches\n", __func__);
++                            read_ahead.reset();
++                        }
++                    }
+                 }
+             }
+         }
+@@ -3463,6 +3502,10 @@ struct llama_moe_cache::impl {
+             LLAMA_LOG_INFO("llama_moe_cache: host pool: %zu experts from memory, %zu read (%.2f MiB), %.1f us of waiting per read, %zu prefetched (%.2f MiB)\n",
+                 pool->n_hit, pool->n_read, pool->bytes_read/1024.0/1024.0, (double) pool->t_read/std::max<size_t>(1, pool->n_read), n_prefetched, stats_prefetch/1024.0/1024.0);
+         }
++        if (read_ahead) {
++            LLAMA_LOG_INFO("llama_moe_cache: read-ahead: %.2f MiB uploaded, %zu reads done before use, %zu in progress, %zu not expected, %.2f s of waiting\n",
++                read_ahead->bytes/1024.0/1024.0, read_ahead->n_ahead, read_ahead->n_late, read_ahead->n_miss, read_ahead->t_wait/1e6);
++        }
+         if (reader) {
+             LLAMA_LOG_INFO("llama_moe_cache: direct I/O: %.2f MiB read%s\n", reader->bytes/1024.0/1024.0, reader->ok ? "" : ", disabled after a failed read");
+         }
+@@ -3782,13 +3825,16 @@ bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, s
+     return true;
+ }
+ 
+-void llama_moe_cache::flush_uploads(ggml_backend_t backend) {
++void llama_moe_cache::flush_uploads(ggml_backend_t backend, int64_t n_tokens) {
+     for (const auto & r : pimpl->uploads_pool) {
+         ggml_backend_tensor_set_async(backend, r.dst, r.src, r.offs, r.size);
+     }
+     pimpl->uploads_pool.clear();
+     if (!pimpl->uploads.empty()) {
+-        pimpl->reader->upload(backend, pimpl->uploads);
++        // narrow batches need other experts: their reads would teach and follow a wrong order
++        if (n_tokens < 1024 || !pimpl->upload_ahead(backend)) {
++            pimpl->reader->upload(backend, pimpl->uploads);
++        }
+         pimpl->uploads.clear();
+     }
+ }
+@@ -3868,6 +3914,9 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
+     if (pimpl->hp.buf) {
+         res[ggml_backend_buffer_get_type(pimpl->hp.buf.get())] += pimpl->hp.size;
+     }
++    if (pimpl->read_ahead) {
++        res[ggml_backend_buffer_get_type(pimpl->read_ahead->buf.get())] += ggml_backend_buffer_get_size(pimpl->read_ahead->buf.get());
++    }
+     if (pimpl->reader) {
+         for (const auto & [backend, st] : pimpl->reader->stages) {
+             res[ggml_backend_buffer_get_type(st.buf.get())] += ggml_backend_buffer_get_size(st.buf.get());
+diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
+index c058feb..334b85d 100644
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -105,7 +105,7 @@ public:
+     bool upload_experts(const ggml_tensor * w, ggml_tensor * dst, size_t offset, size_t size);
+ 
+     // issue the queued uploads, so that the reads of all of them are pipelined with their uploads
+-    void flush_uploads(ggml_backend_t backend);
++    void flush_uploads(ggml_backend_t backend, int64_t n_tokens);
+ 
+     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
+ 

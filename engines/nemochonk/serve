@@ -80,14 +80,14 @@ if [[ -n "$BUDGET" ]]; then
 fi
 if (( ! ${#EXTRA_FLAGS[@]} )); then EXTRA_FLAGS+=(--fit off); fi
 
-# Same revision as tools/fetch-nemochonk.
+# Same revision as engines/nemochonk/fetch.
 REV=230bd63684ec5070de38c6feecec8ce2767de429
 SNAPSHOT="$HOME/.magnitude/models/hub/models--unsloth--NemoChonk-Nano-95B-A7B-Preview-GGUF/snapshots/$REV"
 if [[ -z "${MODEL:-}" ]]; then
     MODEL="$SNAPSHOT/NemoChonk-Nano-95B-A7B-Preview-$QUANT.gguf"
 fi
 if [[ ! -r "$MODEL" ]]; then
-    echo "Model not found: $MODEL (run tools/fetch-nemochonk $QUANT or set MODEL)" >&2
+    echo "Model not found: $MODEL (run engines/nemochonk/fetch $QUANT or set MODEL)" >&2
     exit 1
 fi
 

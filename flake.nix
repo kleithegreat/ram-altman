@@ -221,78 +221,9 @@
         install -m755 ${./tools/serve} $out/bin/ram-server
         wrapProgram $out/bin/ram-server --set-default GGML_BACKEND_PATH ${plugin}/lib/ggml-cuda.so
       '';
-      # Separate upstream llama.cpp build (SM86 CUDA) for NemoChonk; leaves Qwen4 v1.1.1 untouched.
-      llamaUpstream = pkgs.stdenv.mkDerivation {
-        pname = "llama-cpp-upstream-sm86";
-        version = "e251ff1f";
-        src = llama-upstream;
-        nativeBuildInputs = [ pkgs.cmake pkgs.ninja cuda.cuda_nvcc pkgs.patchelf ];
-        NVCC_PREPEND_FLAGS = cudaFlags;
-        cmakeFlags = [
-          "-DBUILD_SHARED_LIBS=ON"
-          "-DGGML_CPU=ON"
-          "-DGGML_NATIVE=OFF"
-          "-DGGML_CCACHE=OFF"
-          "-DGGML_CUDA=ON"
-          "-DGGML_CUDA_GRAPHS=ON"
-          "-DGGML_CUDA_NCCL=OFF"
-          "-DCMAKE_CUDA_ARCHITECTURES=86-real"
-          "-DCMAKE_CUDA_RUNTIME_LIBRARY=Shared"
-          "-DCUDAToolkit_ROOT=${cuda.cuda_nvcc}"
-          "-DCMAKE_LIBRARY_PATH=${cuda.cuda_cudart}/lib;${cuda.libcublas.lib}/lib;${cuda.cuda_cudart}/lib/stubs"
-          "-DLLAMA_BUILD_TESTS=OFF"
-          "-DLLAMA_BUILD_EXAMPLES=OFF"
-          "-DLLAMA_BUILD_SERVER=ON"
-          "-DLLAMA_BUILD_TOOLS=ON"
-          "-DLLAMA_OPENSSL=OFF"
-          "-DLLAMA_CURL=OFF"
-        ];
-        buildPhase = "cmake --build . --parallel 6 --target llama-server llama-cli";
-        installPhase = ''
-          mkdir -p $out/bin $out/lib
-          cp -a bin/llama-server bin/llama-cli $out/bin/
-          cp -a bin/*.so* $out/lib/
-          for f in $out/bin/* $out/lib/*.so*; do
-            [ -f "$f" ] && [ ! -L "$f" ] || continue
-            rpath=$(patchelf --print-rpath "$f" 2>/dev/null | tr : '\n' | grep -v '/stubs$' | paste -sd: || true)
-            patchelf --set-rpath "$out/lib:/run/opengl-driver/lib:$rpath" "$f" 2>/dev/null || true
-          done
-          install -Dm644 $src/LICENSE $out/share/licenses/llama.cpp/LICENSE
-        '';
-      };
-      # Llama Chat from the same revision; the server build embeds it.
-      uiNemochonk = pkgs.stdenv.mkDerivation {
-        name = "llama-chat-e251ff1f";
-        src = "${llama-upstream}/ui";
-        sourceRoot = "ui/apps/chat";
-        nativeBuildInputs = [ pkgs.nodejs_latest pkgs.importNpmLock.linkNodeModulesHook ];
-        npmDeps = pkgs.importNpmLock.buildNodeModules {
-          npmRoot = "${llama-upstream}/ui/apps/chat";
-          nodejs = pkgs.nodejs_latest;
-        };
-        installPhase = "LLAMA_UI_OUT_DIR=$out npm run build --offline";
-      };
-      # Expert pool, early routing, prefetch and kernels. See docs/nemochonk-tuning.md.
-      llamaNemochonk = llamaUpstream.overrideAttrs (_: {
-        name = "llama-nemochonk";
-        patches = [ ./engines/nemochonk/engine.patch ];
-        postPatch = "cp -r --no-preserve=mode ${uiNemochonk} ui/apps/chat/dist";
-      });
-      mkUpstreamServer = name: engine: launcher: pkgs.runCommand "ram-${name}" {
-        nativeBuildInputs = [ pkgs.makeWrapper ];
-        meta.mainProgram = "ram-${name}";
-      } ''
-        mkdir -p $out/bin
-        ln -s ${engine}/bin/llama-server $out/bin/llama-server
-        ln -s ${engine}/bin/llama-cli $out/bin/llama-cli
-        wrapProgram $out/bin/llama-server --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib
-        wrapProgram $out/bin/llama-cli --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib
-        install -m755 ${launcher} $out/bin/ram-${name}
-        install -m644 ${./tools/vram.sh} $out/bin/vram.sh
-        substitute ${./tools/model-lock.sh} $out/bin/model-lock.sh --replace-fail 'flock -n' '${pkgs.util-linux}/bin/flock -n'
-      '';
-      serverNemochonk = mkUpstreamServer "nemochonk" llamaNemochonk ./tools/serve-nemochonk;
-      serverCascade = mkUpstreamServer "cascade" llamaUpstream ./tools/serve-cascade;
+      upstream = import ./nix/upstream.nix { inherit pkgs cuda cudaFlags; source = llama-upstream; };
+      nemochonk = import ./engines/nemochonk/package.nix { inherit pkgs upstream; };
+      serverCascade = upstream.mkServer "cascade" upstream.engine ./tools/serve-cascade;
     in {
       packages.${system} = rec {
         inherit hardware backend cpu probe trace scratch kv-growth cache-replay;
@@ -307,12 +238,11 @@
         server = mkServer backend;
         server-fused2 = mkServer backend-fused2;
         server-sparse = mkServer backend-sparse;
-        llama-upstream = llamaUpstream;
-        server-nemochonk = serverNemochonk;
+        llama-upstream = upstream.engine;
         server-cascade = serverCascade;
         default = runner;
         profile = mkRunner true;
-      };
+      } // nemochonk.packages;
       apps.${system} = builtins.mapAttrs (preset: description: {
         type = "app";
         program = toString (pkgs.writeShellScript "ram-${preset}" ''
@@ -332,12 +262,7 @@
           program = "${serverCascade}/bin/ram-cascade";
           meta.description = "Experimental Cascade 3 agent API on stock llama.cpp";
         };
-        nemochonk = {
-          type = "app";
-          program = "${serverNemochonk}/bin/ram-nemochonk";
-          meta.description = "NemoChonk server, 64K context (205K with --long)";
-        };
-      };
+      } // nemochonk.apps;
       checks.${system} = {
         inherit runner cpu scratch cache-replay probe;
         tools = pkgs.runCommand "ram-tests" {
@@ -350,7 +275,7 @@
           python3 -B -m unittest discover -s tests
           touch $out
         '';
-      };
+      } // nemochonk.checks;
       devShells.${system}.default = pkgs.mkShell {
         packages = with pkgs; [
           llama-cpp python3 ninja cmake fio bubblewrap

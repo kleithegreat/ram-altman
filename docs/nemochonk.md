@@ -14,7 +14,7 @@ Measured 22 December 2026 on the idle [32 GB DDR4-3200 / i5-11400 / RTX 3080 10 
 
 ## Full-file local zero-weight audit
 
-From `bench/inspect_nemochonk.py --scan-zeros` across all 28 MoE layers (recorded in [results/nemochonk-gate1.jsonl](../results/nemochonk-gate1.jsonl)):
+From `engines/nemochonk/bench/inspect_gguf.py --scan-zeros` across all 28 MoE layers (recorded in [results/nemochonk-gate1.jsonl](../results/nemochonk-gate1.jsonl)):
 
 - **Routed pool:** **31.95 GiB** (`32,712.0 MiB`), **638.9 MiB active/token** (10/512). Types: 27 `IQ3_XXS`, 16 `IQ3_S`, 8 `IQ2_S`, 3 `IQ2_XS`, 2 `Q2_K`.
 - **Dense (non-emb):** 2,764.0 MiB; `token_embd`: 528.0 MiB; `output`: 528.0 MiB.

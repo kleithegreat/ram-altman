@@ -3,7 +3,7 @@
 set -euo pipefail
 
 idle() {
-    if pgrep -af 'fetch-nemochonk|nemochonk_eval|llama-server|ram-http|stressapptest' ||
+    if pgrep -af 'engines/nemochonk/|llama-server|ram-http|stressapptest' ||
        systemctl --user is-active --quiet magnitude-serve.service; then
         echo "Wave 6 requires an idle host" >&2
         exit 1
