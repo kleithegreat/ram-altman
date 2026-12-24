@@ -12,13 +12,13 @@ Both active launchers [size the expert cache](../tools/vram.sh) after acquiring 
 
 | Engine / slot | Prompt width | Estimated non-cache MiB |
 |---|---|---|
-| NemoChonk UD-Q2_K_XL 65,536 | 256 / 1024 / 2048 / 4096 | 5,440 / 5,888 / 6,400 / 7,456 |
-| NemoChonk UD-Q2_K_XL 131,072 | 3072 / 4096 | 7,680 / 8,320 |
-| NemoChonk UD-Q2_K_XL 204,800 | 2048 | 7,616 |
+| NemoChonk UD-Q2_K_XL 65,536 | 256 / 1024 / 2048 / 4096 / 6144 / 8192 | 4,864 / 5,312 / 5,792 / 6,816 / 7,664 / 8,640 |
+| NemoChonk UD-Q2_K_XL 131,072 | 3072 / 4096 / 6144 | 7,056 / 7,648 / 8,800 |
+| NemoChonk UD-Q2_K_XL 204,800 | 2048 / 3072 / 4096 | 7,040 / 7,776 / 8,512 |
 | Cascade IQ4_NL 65,536 | 512 / 2048 | 3,136 / 3,200 |
 | Cascade adjustments | Q5_0 / 204,800 | add 512 each, cumulative |
 
-These are **estimates**, rounded up from earlier allocation and free-memory deltas with room for CUDA overhead. For example, a prior NemoChonk width-4096 session started at 9,336 MiB free and ended at 850 with 1,255 MiB cached (7,231 other); the long startup check used about 7,287 other. The Cascade adjustments allow for 0.40 GiB more non-routed weights and 433.5 MiB more KV respectively. Width 4096 was raised from 7,296 after [29 quiet launches](../results/reset-trials-unlock-off.jsonl) used 7,402–7,423 MiB besides the cache and left only 397–435 free. The 204,800 profile was raised from 7,488 after a 50K session used 7,570 MiB and dipped to 465 free. Validate them at depth. The estimates assume standard profiles; custom upstream flags, different weights and desktop growth can invalidate them. No runtime resizing or hard VRAM limit.
+These are **estimates**, rounded up from earlier allocation and free-memory deltas with room for CUDA overhead. For example, a prior NemoChonk width-4096 session started at 9,336 MiB free and ended at 850 with 1,255 MiB cached (7,231 other); the long startup check used about 7,287 other. The Cascade adjustments allow for 0.40 GiB more non-routed weights and 433.5 MiB more KV respectively. Width 4096 was raised from 7,296 after [29 quiet launches](../results/reset-trials-unlock-off.jsonl) used 7,402–7,423 MiB besides the cache and left only 397–435 free. The 204,800 profile was raised from 7,488 after a 50K session used 7,570 MiB and dipped to 465 free. All NemoChonk rows then fell with the [scratch savings](nemochonk-tuning.md#scratch), by the measured change in free memory; 65,536/8192 and 131,072/6144 still leave too little cache and are refused on a 9,625 MiB desktop. Validate them at depth. The estimates assume standard profiles; custom upstream flags, different weights and desktop growth can invalidate them. No runtime resizing or hard VRAM limit.
 
 Below a projected 512 MiB NemoChonk / 1,024 MiB Cascade expert cache, launch fails rather than reducing context. Explicit `--moe-cache-mib N` or Cascade `--cache-mib N` controls must fit. Match actual cache sizes or record them as a variable. See the `ram: vram` decision and the measured `gpu` summary.
 
@@ -63,7 +63,16 @@ For serial runs, `nix develop -c bench/agent_wave.sh nemochonk build/nemo-wave s
 
 All tool calls, joins, held-out recalls and rewinds passed. **Import is dominated by reads per batch**: about 9 GB per 2,048 tokens and 11 GB per 4,096, close to the 10 GB of experts that do not fit in the pool. Two repeats of the 50K import at 2048 took 92.3 and 92.4 s. An earlier 50K session with the automatic pool imported in 53.8 s but was killed after its first turn by Claude Code's low-memory guard, not by the engine or a host fault.
 
-Width 4096 cannot start at 204,800 positions: it asks for a 5,424 MiB compute buffer.
+**After the [scratch savings](nemochonk-tuning.md#scratch)**, same prompts, seed and host settings, `--budget` with the automatic 22,528 MiB pool, [one session each](../results/nemochonk-slices.jsonl):
+
+| Prompt / slot | Width | Import s | Before | SSD read GB | Decode tok/s | Follow-up prefill s | Repair |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 50,041 / 65,536 | 6144 | 54.8 | 63.2 | 100 | 37–49 | 0.3–0.5 | 11/11 |
+| 100,045 / 131,072 | 4096 | 135.8 | 154.4–155.3 | 247 | 33–41 | 0.3–0.5 | 11/11 |
+| 100,045 / 204,800 | 4096 | 136.4 | 194.0 | 250 | 34–40 | 0.9–1.0 | 11/11 |
+| 180,043 / 204,800 | 4096 | **275.3** | 382.1 | 432 | 28–31 | 0.8 | 11/11 |
+
+"Before" is the previous default width of the same slot. All tool calls, recalls, repairs and rewinds passed.
 
 ## Evidence contract
 

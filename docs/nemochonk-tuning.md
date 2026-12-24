@@ -37,9 +37,9 @@ Use `auto`, or `off` when the desktop needs the memory.
 
 ### Experimental budget admission
 
-`nix run .#nemochonk -- --budget 200000` budgets **all** positions, including template, history, tool results, reasoning and answer. Request 1–65,536 for width 4096, 65,537–131,072 for width 3072 or 131,073–204,800 for width 2048. Larger requests fail. Upstream fitting is disabled in this mode. This selects an existing profile at startup, not a continuous resize or a guarantee of available VRAM. `--plan` here starts the server with fitting on; it is not a dry run.
+`nix run .#nemochonk -- --budget 200000` budgets **all** positions, including template, history, tool results, reasoning and answer. It picks 65,536 positions (width 4096 up to 32,768 requested, 6144 above), 131,072 or 204,800 (both width 4096). Larger requests fail. Upstream fitting is disabled in this mode. This selects an existing profile at startup, not a continuous resize or a guarantee of available VRAM. `--plan` here starts the server with fitting on; it is not a dry run.
 
-For `--budget` with automatic pooling, require 21 GiB (21,504 MiB) `MemAvailable` at launch, which targets a 17 GiB pool after a 4 GiB allowance. Otherwise choose off. This was 27 GiB until [paired runs](../results/nemochonk-width-pool.jsonl) showed that a pool of that size beats none (below); smaller pools were not tested here. The allocator recalculates availability later and may allocate less; check the reported actual size. Explicit pool settings and the existing fixed profiles remain controls. See [orchestration](roadmap.md#adaptive-orchestration).
+For `--budget` with automatic pooling, require 21 GiB (21,504 MiB) `MemAvailable` at launch, which targets a 17 GiB pool after a 4 GiB allowance, up to 22,528 MiB. Otherwise choose off. This was 27 GiB until [paired runs](../results/nemochonk-width-pool.jsonl) showed that a pool of that size beats none (below); smaller pools were not tested here. The allocator recalculates availability later and may allocate less; check the reported actual size. Explicit pool settings and the existing fixed profiles remain controls. See [orchestration](roadmap.md#adaptive-orchestration).
 
 8,051-token agent prompt and two follow-ups, seed 42, 65,536 positions, width 4096, two launches each in mirrored order on 23 December. **`gpu_unlock` off, 2133 MT/s, 180 W**, so compare rows only with each other:
 
@@ -50,7 +50,7 @@ For `--budget` with automatic pooling, require 21 GiB (21,504 MiB) `MemAvailable
 | 20,480 MiB | 10.5 | 34–35 / 53 / 44 | 21.0–21.2 | 7.2–7.4 GB |
 | 22,528 MiB | 9.5 | 40 / 57–58 / 51 | 18.9–19.0 | 5.1–5.2 GB |
 
-All runs started with about 30 GB available, so the pool-off arm had the most page cache it could get. `auto` leaves only 2.2–2.7 GB, and a [50K session was stopped](long-agent.md#50k-to-180k-sessions) by the host tool's low-memory guard. `--host-pool 22528` is the better choice with a desktop in use.
+All runs started with about 30 GB available, so the pool-off arm had the most page cache it could get. `auto` used to leave only 2.2–2.7 GB, and a [50K session was stopped](long-agent.md#50k-to-180k-sessions) by the host tool's low-memory guard. It now stops at 22,528 MiB; larger pools were not timed against that.
 
 ## Decode steps
 
@@ -85,9 +85,34 @@ A wide batch touches most experts, so each one moves nearly the whole 32 GiB thr
 
 Upstream lends the scratch to one group of layers. At width 2048 that gave some layers 24% of their experts and others 6%, and decode fell to 59.0 tok/s. The patch lends it to several groups and sizes the fixed cache for the expected loan (`LLAMA_MOE_CACHE_BORROW_MIB`), so every layer caches about 13%.
 
-`--long` uses width 2048, because 4096 needs 5.4 GiB of scratch at 204,800 positions. It has since passed [50K, 100K and 180K sessions](long-agent.md#50k-to-180k-sessions).
+That table predates the scratch savings below.
 
-**131,072 positions, width 3072** (`--context 131072`, or `--budget` 65,537–131,072) imports a 100K prompt a fifth faster than `--long`. [Eight sessions](../results/nemochonk-131k.jsonl) and the 100K run from the [ladder](../results/agent-ladder-unlock-off.jsonl), same 100,045-token prompt, seed 42, 23 December, with `gpu_unlock` off, 2133 MT/s and a 180 W cap. Compare rows only with each other:
+### Scratch
+
+At long context the compute buffer, not the cache, limited the width. An allocator trace of the prompt graph found three causes, and the patch removes each:
+
+- **Indexer scores.** One F32 per token and cell: 2 GiB at 131,072/4096. Score and pick the top 2,048 in slices of 512 tokens (`nemochonk.cpp`). The slices need a mask on the device: views of the host mask are uploaded again beside the full one. `ggml_floor` keeps 0 and −inf and, unlike a copy, runs in the uploaded memory.
+- **Selection mask.** As large as the mask itself. Build it and attend in slices of 2,048 tokens (`build_attn`).
+- **Holes.** A layer's freed up-expert copy (588 MiB) was too small for its down-expert copy (660 MiB). The allocator now gives large expert copies the size of the largest.
+
+| Slot / width | Before MiB | After MiB |
+|---|---:|---:|
+| 65,536 / 4096 | 3,169 | 2,493 |
+| 131,072 / 4096 | 3,708 | 3,005 |
+| 204,800 / 2048 | 2,720 | 2,144 |
+| 204,800 / 4096 | 5,424, cannot start | **3,581** |
+
+**Exactness.** Greedy tokens and top-5 log-probabilities are identical to the previous package at 16K, 27K and 57K prompts, [at equal cache sizes](../results/nemochonk-slices.jsonl). The cache size itself changes the numbers: the *previous* package differs from itself between 764 and 1,650 MiB, from the first token (by 0.07), and each size repeats exactly. The cause is not traced; turning fusion off does not remove it. The freed memory enlarges the automatic cache, so default replies can change. Fix `--moe-cache-mib` when comparing builds.
+
+**Swap.** At 204,800/4096 about 1 GB of the server was swapped out during import and follow-ups took 1.7–3.2 s. With a pool, the launcher now runs the server in a user scope with `MemorySwapMax=0` when `systemd-run` works: 0.8–1.0 s, same import time. Under memory pressure other programs are swapped first, and an oversized pool can end in an out-of-memory kill instead of swapping.
+
+**Width 6144 at 65,536** imports 50K in 54.6–54.8 s against 63.2, but 8K in 9.8 against 9.5, so only `--budget` above 32,768 selects it.
+
+**Rejected: sparse attention.** Passing the 2,048-cell limit to upstream's sparse kernel made a 57K import 4% faster and did not speed up decode, but two runs differed by up to 0.19 in log-probability; dense attention repeats exactly.
+
+### Earlier width comparison
+
+Before those changes, width 3072 at 131,072 positions imported a 100K prompt a fifth faster than width 2048 at 204,800. [Eight sessions](../results/nemochonk-131k.jsonl) and the 100K run from the [ladder](../results/agent-ladder-unlock-off.jsonl), same 100,045-token prompt, seed 42, 23 December, with `gpu_unlock` off, 2133 MT/s and a 180 W cap. Compare rows only with each other:
 
 | Slot / width | Pool MiB | Runs | Import s | SSD read GB | Follow-up prefill s | Server swap |
 |---|---:|---:|---:|---:|---:|---|
@@ -96,7 +121,7 @@ Upstream lends the scratch to one group of layers. At width 2048 that gave some 
 | 131,072 / 4096 | 22,528 | 3 | 135.9–136.2 | 250 | 0.8–2.4, rewind 4.0 | up to 912 MiB |
 | 131,072 / 4096 | 20,480 | 1 | 149.2 | 303 | 0.8–0.9 | none |
 
-First-reply decode was 33–35 tok/s in every row except the 20,480 MiB pool (31.3). Width 4096 imports fastest, but part of the server is paged out during the import and follow-ups wait for it. A smaller pool avoids the swap and gives up most of the gain. Keep 3072 as the default and `--width 4096` as an explicit choice for one-shot long prompts. Repair passed 11/11 at both widths.
+First-reply decode was 33–35 tok/s in every row except the 20,480 MiB pool (31.3). Width 4096 imports fastest, but part of the server is paged out during the import and follow-ups wait for it. A smaller pool avoids the swap and gives up most of the gain. Repair passed 11/11 at both widths. With the smaller scratch, three runs at 131,072/4096 did not swap, and 4096 is now the default.
 
 Prompts under 32 tokens used to run some layers on the CPU, from file pages that the pool had pushed out of memory. They took 3 to 8 s. `GGML_OP_OFFLOAD_MIN_BATCH=6` keeps them on the GPU.
 

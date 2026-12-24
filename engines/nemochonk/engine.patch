@@ -1,3 +1,75 @@
+diff --git a/ggml/src/ggml-alloc.c b/ggml/src/ggml-alloc.c
+index 101eae6..fb13099 100644
+--- a/ggml/src/ggml-alloc.c
++++ b/ggml/src/ggml-alloc.c
+@@ -477,6 +477,7 @@ struct hash_node {
+     int buffer_id;
+     struct buffer_address addr;
+     bool allocated;
++    bool copy; // weight copy that the scheduler added
+ };
+ 
+ struct tensor_alloc {
+@@ -518,6 +519,8 @@ struct ggml_gallocr {
+ 
+     struct leaf_alloc * leaf_allocs; // [n_leafs]
+     int n_leafs;
++
++    size_t copy_max; // largest weight copy of the graph being allocated
+ };
+ 
+ static struct ggml_gallocr_buf_pool * ggml_gallocr_buf_pool_new(int n_bufs) {
+@@ -689,6 +692,12 @@ static void ggml_gallocr_free_extra_space(ggml_gallocr_t galloc, struct ggml_ten
+     }
+ }
+ 
++// large weight copies take the size of the largest one, so that each fits in the hole that the previous one leaves
++static size_t ggml_gallocr_node_size(ggml_gallocr_t galloc, struct ggml_tensor * node, int buffer_id) {
++    const size_t size = ggml_backend_buft_get_alloc_size(galloc->bufts[buffer_id], node);
++    return ggml_gallocr_hash_get(galloc, node)->copy && size < galloc->copy_max && size >= galloc->copy_max/2 ? galloc->copy_max : size;
++}
++
+ static void ggml_gallocr_allocate_node(ggml_gallocr_t galloc, struct ggml_tensor * node, int buffer_id) {
+     GGML_ASSERT(buffer_id >= 0);
+     struct hash_node * hn = ggml_gallocr_hash_get(galloc, node);
+@@ -748,8 +757,7 @@ static void ggml_gallocr_allocate_node(ggml_gallocr_t galloc, struct ggml_tensor
+         }
+         // allocate tensor from the buffer
+         struct ggml_dyn_tallocr * alloc = galloc->buf_tallocs[buffer_id];
+-        ggml_backend_buffer_type_t buft = galloc->bufts[buffer_id];
+-        size_t size = ggml_backend_buft_get_alloc_size(buft, node);
++        size_t size = ggml_gallocr_node_size(galloc, node, buffer_id);
+         hn->buffer_id = buffer_id;
+         hn->addr = ggml_dyn_tallocr_alloc(alloc, size, node);
+     }
+@@ -765,8 +773,7 @@ static void ggml_gallocr_free_node(ggml_gallocr_t galloc, struct ggml_tensor * n
+     struct hash_node * hn = ggml_gallocr_hash_get(galloc, node);
+     int buffer_id = hn->buffer_id;
+     struct ggml_dyn_tallocr * alloc = galloc->buf_tallocs[buffer_id];
+-    ggml_backend_buffer_type_t buft = galloc->bufts[buffer_id];
+-    size_t size = ggml_backend_buft_get_alloc_size(buft, node);
++    size_t size = ggml_gallocr_node_size(galloc, node, buffer_id);
+ 
+     AT_PRINTF("%s: freeing %s at {chunk=%d, offset=%zu} (%zu bytes) - n_free_blocks = %d\n",
+         __func__, node->name, hn->addr.chunk, hn->addr.offset, size, alloc->chunks[hn->addr.chunk]->n_free_blocks);
+@@ -787,6 +794,17 @@ static void ggml_gallocr_alloc_graph_impl(ggml_gallocr_t galloc, struct ggml_cgr
+     ggml_hash_set_reset(&galloc->hash_set);
+     memset(galloc->hash_values, 0, sizeof(struct hash_node) * galloc->hash_set.size);
+ 
++    // only the copies that the scheduler adds as nodes: the leafs are allocated for the whole graph
++    galloc->copy_max = 0;
++    for (int i = 0; i < graph->n_nodes; i++) {
++        struct ggml_tensor * node = graph->nodes[i];
++        if (node->op == GGML_OP_NONE && node->view_src == NULL && node->data == NULL && !(node->flags & GGML_TENSOR_FLAG_INPUT) && node->ne[2] > 1 && ggml_is_quantized(node->type)) {
++            const size_t size = ggml_backend_buft_get_alloc_size(galloc->bufts[get_node_buffer_id(node_buffer_ids, i)], node);
++            galloc->copy_max = MAX(galloc->copy_max, size);
++            ggml_gallocr_hash_get(galloc, node)->copy = true;
++        }
++    }
++
+     // allocate leafs
+     // these may be tensors that the application is not using in the graph, but may still want to allocate for other purposes
+     for (int i = 0; i < graph->n_leafs; i++) {
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
 index 2e7e0ed..bb1fc82 100644
 --- a/ggml/src/ggml-backend.cpp
@@ -165,6 +237,56 @@ index 53b40d6..4f6a1f6 100644
      auto & st = lctx->copy_experts;
  
      // the ids must be computed before the split starts, so only the first node of the split is considered
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 21967fd..1600b0a 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -3685,6 +3685,10 @@ ggml_tensor * llm_graph_context::build_attn(
+         ggml_tensor * top_k) const {
+     GGML_ASSERT(v_mla == nullptr);
+ 
++    // the selection mask of a wide batch is as large as the mask itself: with a mask on the device, build it and attend in slices
++    const int64_t slice = 2048;
++    const bool in_slices = top_k && mask && !cparams.training && n_tokens > slice && mask->ne[1] == n_tokens && !kq_b && !sinks;
++
+     if (top_k) {
+         mask = mask ? mask : inp->self_attn_mask.raw;
+         if (cparams.training) {
+@@ -3743,7 +3747,7 @@ ggml_tensor * llm_graph_context::build_attn(
+                 // finish selection before cpy_k so store + gather stay in one CPU split
+                 ggml_build_forward_expand(gf, kv_rows);
+                 ggml_build_forward_expand(gf, mask);
+-            } else {
++            } else if (!in_slices) {
+                 mask = build_top_k_mask(mask, top_k, il);
+             }
+         }
+@@ -3759,8 +3763,23 @@ ggml_tensor * llm_graph_context::build_attn(
+ 
+     auto * kq_mask = mask ? mask : inp->self_attn_mask.raw;
+ 
+-    ggml_tensor * cur = build_attn_mha(q, k, v, kq_mask, kv_rows, kq_b, nullptr, sinks, v_mla, 0, kq_scale, il,
+-            mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
++    ggml_tensor * cur = nullptr;
++    for (int64_t i = 0, n = in_slices ? slice : n_tokens; i < n_tokens; i += n) {
++        ggml_tensor * q_i = q;
++        ggml_tensor * m_i = kq_mask;
++        if (in_slices) {
++            const int64_t n_i = std::min(n, n_tokens - i);
++            q_i = ggml_view_3d(ctx0, q, q->ne[0], q->ne[1], n_i, q->nb[1], q->nb[2], i*q->nb[2]);
++            m_i = build_top_k_mask(ggml_view_2d(ctx0, kq_mask, kq_mask->ne[0], n_i, kq_mask->nb[1], i*kq_mask->nb[1]),
++                    ggml_view_2d(ctx0, top_k, top_k->ne[0], n_i, top_k->nb[1], i*top_k->nb[1]), il);
++        }
++        ggml_tensor * out = build_attn_mha(q_i, k, v, m_i, kv_rows, kq_b, nullptr, sinks, v_mla, 0, kq_scale, il,
++                mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
++        cur = cur ? ggml_concat(ctx0, cur, out, 1) : out;
++        if (in_slices) {
++            ggml_build_forward_expand(gf, cur);
++        }
++    }
+     cb(cur, "kqv_out", il);
+ 
+     if (inp->self_v_rot[il]) {
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
 index 20d6ce0..a0b5211 100644
 --- a/src/llama-moe-cache.cpp
@@ -1506,10 +1628,10 @@ index 0000000..875e579
 +    }
 +};
 diff --git a/src/models/models.h b/src/models/models.h
-index c65c221..e9e6b50 100644
+index c65c221..365050c 100644
 --- a/src/models/models.h
 +++ b/src/models/models.h
-@@ -1782,7 +1782,7 @@ struct llama_model_nemochonk : public llama_model_base {
+@@ -1782,9 +1782,10 @@ struct llama_model_nemochonk : public llama_model_base {
          ggml_tensor * build_trunk(llm_graph_input_mem_hybrid * inp);
          ggml_tensor * build_mtp(llm_graph_input_mem_hybrid * inp);
          ggml_tensor * build_mqa(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
@@ -1517,19 +1639,26 @@ index c65c221..e9e6b50 100644
 +        ggml_tensor * build_moe(ggml_tensor * x, ggml_tensor * routed, int il, ggml_tensor * logits = nullptr, ggml_tensor * selected = nullptr);
          // the cells picked by the indexer, nullptr while the whole cache fits in top_k
          ggml_tensor * build_indexer_top_k(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
++        ggml_tensor * device_mask = nullptr; // one device copy for every layer and slice: the scheduler uploads views separately
          ggml_tensor * build_gdp(llm_graph_input_rs * inp, ggml_tensor * x, int il);
+     };
+ };
 diff --git a/src/models/nemochonk.cpp b/src/models/nemochonk.cpp
-index 9734d25..38cdd03 100644
+index 9734d25..0a2b317 100644
 --- a/src/models/nemochonk.cpp
 +++ b/src/models/nemochonk.cpp
-@@ -1,5 +1,6 @@
+@@ -1,7 +1,10 @@
  #include "models.h"
  #include "llama-memory-hybrid-idx.h"
 +#include "llama-moe-cache.h"
  #include "llama-memory-recurrent.h"
  
++#include <algorithm>
++
  void llama_model_nemochonk::load_arch_hparams(llama_model_loader & ml) {
-@@ -255,6 +256,37 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,  hparams.f_norm_rms_eps);
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_EPS,      hparams.f_norm_eps);
+@@ -255,6 +258,37 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
          auto * shortcut = l.hc_moe_read ? read(l.hc_moe_read, l.ffn_pre_exp_norm, il) : nullptr;
          cb(cur, "attn_norm", il);
          ggml_build_forward_expand(gf, cur);
@@ -1567,7 +1696,7 @@ index 9734d25..38cdd03 100644
          if (hparams.is_recr(il)) {
              cur = build_gdp(inp->get_recr(), cur, il);
          } else {
-@@ -264,7 +296,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
+@@ -264,7 +298,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
          if (l.ffn_norm) {
              cur = read(l.hc_ffn_read, l.ffn_norm, il);
              if (shortcut) {
@@ -1576,8 +1705,12 @@ index 9734d25..38cdd03 100644
              } else {
                  cur = build_ffn(cur,
                          l.ffn_up,   nullptr,
-@@ -316,9 +348,24 @@ ggml_tensor * llama_model_nemochonk::graph::build_mqa(llm_graph_input_mem_hybrid
-     return build_attn(inp->get_attn(), l.wo, nullptr, q, k, v, nullptr, nullptr, nullptr, 1.0f/sqrtf(n_embd_head_k), il, nullptr, top_k);
+@@ -313,12 +347,27 @@ ggml_tensor * llama_model_nemochonk::graph::build_mqa(llm_graph_input_mem_hybrid
+     auto * k = ggml_reshape_3d(ctx0, build_lora_mm(l.wk, x), n_embd_head_k, hparams.n_head_kv(il), n_tokens);
+     auto * v = ggml_reshape_3d(ctx0, build_lora_mm(l.wv, x), n_embd_head_v, hparams.n_head_kv(il), n_tokens);
+     auto * top_k = build_indexer_top_k(inp, x, il);
+-    return build_attn(inp->get_attn(), l.wo, nullptr, q, k, v, nullptr, nullptr, nullptr, 1.0f/sqrtf(n_embd_head_k), il, nullptr, top_k);
++    return build_attn(inp->get_attn(), l.wo, nullptr, q, k, v, nullptr, nullptr, nullptr, 1.0f/sqrtf(n_embd_head_k), il, device_mask, top_k);
  }
  
 -ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tensor * routed, int il) {
@@ -1603,7 +1736,7 @@ index 9734d25..38cdd03 100644
      auto * latent = build_lora_mm(l.ffn_latent_down, routed);
      latent = build_moe_ffn(latent,
              l.ffn_gate_inp,
-@@ -330,14 +377,11 @@ ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tens
+@@ -330,14 +379,11 @@ ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tens
              LLM_FFN_RELU_SQR, hparams.expert_weights_norm,
              hparams.expert_weights_scale,
              (llama_expert_gating_func_type) hparams.expert_gating_func,
@@ -1622,3 +1755,42 @@ index 9734d25..38cdd03 100644
      return ggml_add(ctx0, shared, build_lora_mm(l.ffn_latent_up, latent));
  }
  
+@@ -365,11 +411,34 @@ ggml_tensor * llama_model_nemochonk::graph::build_indexer_top_k(llm_graph_input_
+     auto * weights = ggml_scale(ctx0, build_lora_mm(l.indexer_proj, x), 1.0f/sqrtf(float(dim*heads)));
+     weights = ggml_reshape_4d(ctx0, weights, heads, tokens, 1, streams);
+ 
++    // score wide prompt batches in slices: the full table takes 4 bytes per token and cell
++    const int64_t slice = streams == 1 ? 512 : tokens;
+     auto * mask = attn->self_attn_mask.raw;
+-    auto * scores = ggml_lightning_indexer(ctx0, q, keys, weights,
+-            mask->type == GGML_TYPE_F16 ? mask : ggml_cast(ctx0, mask, GGML_TYPE_F16));
+-    cb(scores, "indexer_score", il);
+-    auto * indices = ggml_top_k(ctx0, scores, hparams.indexer_top_k);
++    if (mask->type != GGML_TYPE_F16) {
++        mask = ggml_cast(ctx0, mask, GGML_TYPE_F16);
++    } else if (tokens > slice) {
++        if (device_mask == nullptr) {
++            device_mask = ggml_floor(ctx0, mask); // keeps 0 and -inf, and unlike a copy runs in the uploaded memory
++        }
++        mask = device_mask;
++    }
++    ggml_tensor * indices = nullptr;
++    for (int64_t i = 0; i < tokens; i += slice) {
++        const int64_t n = std::min(slice, tokens - i);
++        auto * q_i = q;
++        auto * w_i = weights;
++        auto * m_i = mask;
++        if (n < tokens) {
++            q_i = ggml_view_3d(ctx0, q, dim, heads, n, q->nb[1], q->nb[2], i*q->nb[2]);
++            w_i = ggml_view_2d(ctx0, weights, heads, n, weights->nb[1], i*weights->nb[1]);
++            m_i = ggml_view_2d(ctx0, mask, mask->ne[0], n, mask->nb[1], i*mask->nb[1]);
++        }
++        auto * scores = ggml_lightning_indexer(ctx0, q_i, keys, w_i, m_i);
++        cb(scores, "indexer_score", il);
++        auto * top = ggml_top_k(ctx0, scores, hparams.indexer_top_k);
++        indices = indices ? ggml_concat(ctx0, indices, top, 1) : top;
++        ggml_build_forward_expand(gf, indices);
++    }
+     cb(indices, "indexer_top_k", il);
+     return indices;
+ }

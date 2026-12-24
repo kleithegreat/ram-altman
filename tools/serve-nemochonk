@@ -43,13 +43,13 @@ while (( $# )); do
             EXTRA_FLAGS+=(--fit on --verbosity 1)
             ;;
         -h|--help)
-            echo "ram-nemochonk [--quant UD-IQ2_XXS|UD-Q2_K_XL] [--width 256|1024|2048|3072|4096] [--long|--context N|--budget N] [--host-pool auto|off|MIB] [--direct-io|--no-direct-io] [--plan] [llama-server options]"
+            echo "ram-nemochonk [--quant UD-IQ2_XXS|UD-Q2_K_XL] [--width 256|1024|2048|3072|4096|6144|8192] [--long|--context N|--budget N] [--host-pool auto|off|MIB] [--direct-io|--no-direct-io] [--plan] [llama-server options]"
             echo "--budget selects the smallest known profile for prompt + tools + output, with a conservative automatic pool (experimental)"
             echo "--plan starts the server with upstream fitting enabled; it is not a dry run"
             echo "Default model store: \$HOME/.magnitude/models/hub/models--unsloth--NemoChonk-Nano-95B-A7B-Preview-GGUF/"
-            echo "Defaults: 127.0.0.1:18080, 65536 Q8_0 KV (--long: 204800), b/ub 4096 (--context 131072: 3072, --long: 2048), temp 1.0, top_p 1.0, min_p 0.005"
+            echo "Defaults: 127.0.0.1:18080, 65536 Q8_0 KV (--long: 204800), b/ub 4096 (--budget 32769..65536: 6144), temp 1.0, top_p 1.0, min_p 0.005"
             echo "Expert cache targets 9.5 GiB total VRAM including desktop; generation borrows the prompt scratch back"
-            echo "Host pool: pinned memory for experts; auto takes the available memory minus 4 GiB, or none below 20 GiB; small pools (8192) are slower than off"
+            echo "Host pool: pinned memory for experts; auto takes the available memory minus 4 GiB, at most 22 GiB, or none below 20 GiB; small pools (8192) are slower than off"
             echo "Default env: LLAMA_MOE_CACHE_IN_GRAPH=0, LLAMA_MOE_CACHE_ASYNC=1, LLAMA_MOE_CACHE_GUESS=24, LLAMA_MOE_CACHE_PREFETCH=2, GGML_OP_OFFLOAD_MIN_BATCH=6"
             exec "$(dirname "$0")/llama-server" --help
             ;;
@@ -108,6 +108,7 @@ if [[ -z "$DIRECT_IO" && -z "${LLAMA_MOE_CACHE_HOST_MIB:-}" ]]; then
             if [[ -n "$BUDGET" ]]; then threshold=21504; fi
             if (( available >= threshold )); then
                 export LLAMA_MOE_CACHE_HOST_MIB=-4096
+                if (( available - 4096 > 22528 )); then LLAMA_MOE_CACHE_HOST_MIB=22528; fi # largest size without swapping
             fi
             echo "ram: host available_mib=$available threshold_mib=$threshold pool_mib=${LLAMA_MOE_CACHE_HOST_MIB:-off}" >&2
             ;;
@@ -117,21 +118,23 @@ fi
 source "$(dirname "$0")/model-lock.sh"
 source "$(dirname "$0")/vram.sh"
 if [[ -z "$WIDTH" ]]; then
-    case "$CTX" in
-        131072) WIDTH=3072 ;;
-        204800) WIDTH=2048 ;;
-        *) WIDTH=4096 ;;
-    esac
+    WIDTH=4096
+    if (( CTX == 65536 && ${BUDGET:-0} > 32768 )); then WIDTH=6144; fi # slower for short prompts
 fi
 case "$CTX/$WIDTH" in # estimated non-cache use and scratch loan, MiB
-    65536/256)   BASE_MIB=5440 BORROW_MIB=1265 ;;
-    65536/1024)  BASE_MIB=5888 BORROW_MIB=1755 ;;
-    65536/2048)  BASE_MIB=6400 BORROW_MIB=2120 ;;
-    65536/4096)  BASE_MIB=7456 BORROW_MIB=3070 ;;
-    131072/3072) BASE_MIB=7680 BORROW_MIB=2740 ;;
-    131072/4096) BASE_MIB=8320 BORROW_MIB=3400 ;;
-    204800/2048) BASE_MIB=7616 BORROW_MIB=2450 ;;
-    *) echo "Unknown profile $CTX/$WIDTH: 65536 takes width 256, 1024, 2048 or 4096; 131072 takes 3072 or 4096; 204800 takes 2048" >&2; exit 2 ;;
+    65536/256)   BASE_MIB=4864 BORROW_MIB=677 ;;
+    65536/1024)  BASE_MIB=5312 BORROW_MIB=1025 ;;
+    65536/2048)  BASE_MIB=5792 BORROW_MIB=1489 ;;
+    65536/4096)  BASE_MIB=6816 BORROW_MIB=2416 ;;
+    65536/6144)  BASE_MIB=7664 BORROW_MIB=3220 ;;
+    65536/8192)  BASE_MIB=8640 BORROW_MIB=4228 ;;
+    131072/3072) BASE_MIB=7056 BORROW_MIB=2103 ;;
+    131072/4096) BASE_MIB=7648 BORROW_MIB=2695 ;;
+    131072/6144) BASE_MIB=8800 BORROW_MIB=3845 ;;
+    204800/2048) BASE_MIB=7040 BORROW_MIB=1874 ;;
+    204800/3072) BASE_MIB=7776 BORROW_MIB=2598 ;;
+    204800/4096) BASE_MIB=8512 BORROW_MIB=3308 ;;
+    *) echo "Unknown profile $CTX/$WIDTH: 65536 takes width 256, 1024, 2048, 4096, 6144 or 8192; 131072 takes 3072, 4096 or 6144; 204800 takes 2048, 3072 or 4096" >&2; exit 2 ;;
 esac
 size_cache "$BASE_MIB" 512 "" "$@"
 if [[ -n "$BUDGET" ]]; then
@@ -143,7 +146,12 @@ export LLAMA_MOE_CACHE_ASYNC="${LLAMA_MOE_CACHE_ASYNC:-1}"
 export LLAMA_MOE_CACHE_GUESS="${LLAMA_MOE_CACHE_GUESS:-24}"
 export LLAMA_MOE_CACHE_PREFETCH="${LLAMA_MOE_CACHE_PREFETCH:-2}"
 
-exec "$(dirname "$0")/llama-server" -m "$MODEL" \
+# with a pool, keep the server out of swap: docs/nemochonk-tuning.md#prompt-batches
+SCOPE=()
+if [[ -n "${LLAMA_MOE_CACHE_HOST_MIB:-}" ]] && systemd-run --user --scope -q -p MemorySwapMax=0 true 2>/dev/null; then
+    SCOPE=(systemd-run --user --scope -q -p MemorySwapMax=0)
+fi
+exec "${SCOPE[@]}" "$(dirname "$0")/llama-server" -m "$MODEL" \
     --alias nemochonk --host 127.0.0.1 --port 18080 --parallel 1 \
     -c "$CTX" -ctk q8_0 -ctv q8_0 -b "$WIDTH" -ub "$WIDTH" \
     --n-cpu-moe 40 "${CACHE_FLAGS[@]}" \

@@ -272,7 +272,7 @@ def main():
     ap.add_argument("--port", type=int, default=18094)
     ap.add_argument("--budget", action="store_true", help="use experimental NemoChonk admission")
     ap.add_argument("--host-pool", help="NemoChonk control: auto, off or fixed MiB")
-    ap.add_argument("--width", type=int, choices=(2048, 3072, 4096), help="NemoChonk control: prompt batch width without --budget")
+    ap.add_argument("--width", type=int, choices=(2048, 3072, 4096, 6144, 8192), help="NemoChonk control: prompt batch width without --budget")
     ap.add_argument("--wide", action="store_true", help="test Cascade's wider agent profile")
     ap.add_argument("--cache-mib", type=int, help="fixed Cascade GPU expert cache for paired comparisons")
     ap.add_argument("--monitor", action="store_true", help="sample outside CPU and memory every five seconds")
