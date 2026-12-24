@@ -1,6 +1,6 @@
 # Host: hardware, triage and resets
 
-Current state on 24 December: i5-11400, RTX 3080 10 GB, 32 GB mixed DDR4, NixOS. `gpu_unlock` is an opt-in GRUB entry and off by default. The GPU limit returns to the stock 320 W at every boot; `sudo nvidia-smi -pl 180` restores the limit used by every clean run without the unlock. The memory speed since the 24 December reboot has not been checked.
+Current state on 24 December: i5-11400, RTX 3080 10 GB, 32 GB mixed DDR4, NixOS. `gpu_unlock` is an opt-in GRUB entry and off by default. The GPU limit returns to the stock 320 W at every boot; `sudo nvidia-smi -pl 180` restores the limit used by every clean run without the unlock. Memory runs at 2133 MT/s (checked 24 December).
 
 ## Hardware change · 21 December 2026
 
@@ -31,7 +31,7 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 | Reset 4 | on | 180 W | 3200 | light | reset |
 | Reset 5 | on | 180 W | 2133 | light | 1 reset in 10 launches |
 | [Trials](../results/reset-trials-unlock-off.jsonl) and later sessions | off | 180 W | 2133 | quiet | no reset, 29 of 29 launches and every session up to 180K |
-| Reset 6 | **off** | 320 W | not checked | CUDA build | reset |
+| Reset 6 | **off** | 320 W | 2133 | CUDA build | reset |
 
 **The cause is open again.** Turning off the unlock is not enough by itself. The pattern fits a sudden load change that power delivery cannot follow, from the supply, its cables or the board; the mixed memory kits also remain possible. The unlock may raise the risk, and [another user](https://github.com/Zagitta/gpu-unlock/issues/407) reports resets that stopped without it.
 
@@ -40,7 +40,7 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 ```sh
 journalctl -k -b | grep 'gpu_unlock: unlocked'
 nvidia-smi --query-gpu=enforced.power.limit --format=csv,noheader   # 180.00 W; set with sudo nvidia-smi -pl 180
-sudo dmidecode -t memory | grep 'Configured Memory Speed'           # 2133 MT/s
+sudo $(nix build --no-link --print-out-paths nixpkgs#dmidecode^out)/bin/dmidecode -t memory | grep 'Configured Memory Speed'   # 2133 MT/s
 ```
 
 Change one thing at a time, with about 30 repeats of the 8K smoke session after each. Do not build or compile during GPU runs. The unlock doubles FP16/BF16 products with FP32 accumulation (118.6 against 59.4 TFLOP/s) but showed no visible gain for NemoChonk.
