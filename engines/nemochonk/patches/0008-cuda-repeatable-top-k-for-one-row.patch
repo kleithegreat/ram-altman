@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Thu, 24 Dec 2026 03:41:07 -0500
+Subject: [PATCH] cuda: repeatable top-k for one row
+
+CUB's DeviceTopK does not guarantee which of the tied values it keeps, so the
+attention of a single token could read different cells in identical runs. The
+radix path keeps the lowest cells, as wide batches already do.
+
+diff --git a/ggml/src/ggml-cuda/CMakeLists.txt b/ggml/src/ggml-cuda/CMakeLists.txt
+index 00d1156..13b6bbd 100644
+--- a/ggml/src/ggml-cuda/CMakeLists.txt
++++ b/ggml/src/ggml-cuda/CMakeLists.txt
+@@ -262,6 +262,9 @@ if (CUDAToolkit_FOUND)
+     endif()
+ 
+     target_compile_options(ggml-cuda PRIVATE "$<$<COMPILE_LANGUAGE:CUDA>:${CUDA_FLAGS}>")
++
++    # one row too takes the radix top-k: CUB's DeviceTopK does not guarantee which of the tied values it keeps
++    set_property(SOURCE top-k.cu APPEND PROPERTY COMPILE_DEFINITIONS GGML_CUDA_TOP_K_NROWS_THRESHOLD=0)
+ else()
+     message(FATAL_ERROR "CUDA Toolkit not found")
+ endif()

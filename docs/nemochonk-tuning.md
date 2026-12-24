@@ -114,14 +114,14 @@ At long context the compute buffer, not the cache, limited the width. An allocat
 
 ### Repeatability
 
-**The same package can give different greedy output for the same input.** In [17 runs](../results/nemochonk-repeatability.jsonl) on 24 December, 9 gave the same result and 8 differed. Setting: 6,903-token prompt, 65,536 positions, width 4096, pool off, 1,024 MiB cache.
+**Fixed on 24 December by patch `0008`.** Identical runs used to differ: [9 of 19](../results/nemochonk-repeatability.jsonl) went a different way, always at reply token 13 of the same 6,903-token prompt, by up to about 0.1 in log-probability. With the patch, 10 of 10 match. A control of the previous build under the same settings differed on its second run.
 
-- **Always the same place.** All 8 first differ at reply token 13, with changes up to about 0.1 in log-probability and several different values. The import and the first 12 tokens are exact.
-- **Not the file cache.** Warm runs differ too (2 of 7), as do cold ones. An earlier note here blamed slow reads.
-- **Where it starts.** Expert traces of ten runs agree until one token, then a borderline expert pick changes at layer 25 or 27. The layers just before must already have slightly different values.
-- **Main suspect, not yet tested: ties in the attention's top 2,048.** For one token at a time, `ggml-cuda/top-k.cu` calls CUB `DeviceTopK` with `determinism::not_guaranteed` (enabled here by CCCL 3.5.0), so equal scores at the cut-off may be picked differently each time. Wide batches use upstream's radix path, which always takes the lowest cells. This would also explain why imports repeat exactly.
+- **Cause: ties in the attention's top 2,048.** For one token at a time, `ggml-cuda/top-k.cu` used CUB's `DeviceTopK` with `determinism::not_guaranteed`. When scores tie at the cut-off, it may keep a different cell each time. Wide batches use upstream's radix path, which always keeps the lowest cells, so imports always repeated.
+- **Fix:** a compile definition sends single rows to the radix path too. No kernel changed.
+- **Ruled out:** a cold file cache. Warm runs differed as well, although an earlier note here blamed slow reads.
+- Greedy replies can differ from earlier packages after such a tie. Compare builds from `0008` on with each other.
 
-**Next, once GPU runs are allowed:** build with one-row top-k on the radix path and repeat about ten times; also `LLAMA_MOE_CACHE_ASYNC=0` as a control. Until then, repeat a parity check before blaming a change.
+Setting: 65,536 positions, width 4096, pool off, 1,024 MiB cache.
 
 ### Read-ahead
 
