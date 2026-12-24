@@ -23,7 +23,7 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 
 ## Abrupt resets
 
-**GPU queue stopped since 24 December.** The PC has reset six times without any logged error, each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt. [Full log](archive/resets.md).
+**GPU runs only in the known clean setup below.** The PC has reset six times without any logged error, each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt. [Full log](archive/resets.md).
 
 | | `gpu_unlock` | GPU limit | Memory | Other load | Result |
 |---|---|---|---|---|---|
@@ -32,6 +32,7 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 | Reset 5 | on | 180 W | 2133 | light | 1 reset in 10 launches |
 | [Trials](../results/reset-trials-unlock-off.jsonl) and later sessions | off | 180 W | 2133 | quiet | no reset, 29 of 29 launches and every session up to 180K |
 | Reset 6 | **off** | 320 W | 2133 | CUDA build | reset |
+| [Repeat trials](../results/reset-trials-180w-24dec.jsonl), 24 December | off | 180 W | 2133 | quiet, one launch with 36% outside CPU | no reset, 11 of 11 launches |
 
 **The cause is open again.** Turning off the unlock is not enough by itself. The pattern fits a sudden load change that power delivery cannot follow, from the supply, its cables or the board; the mixed memory kits also remain possible. The unlock may raise the risk, and [another user](https://github.com/Zagitta/gpu-unlock/issues/407) reports resets that stopped without it.
 

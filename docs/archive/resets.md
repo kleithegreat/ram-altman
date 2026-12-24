@@ -59,3 +59,11 @@ This breaks the association with a single model, width or 131K allocation. The o
 - **Host:** booted 01:22:24 without the unlock (no kernel parameter, no `unlocked` message). GPU limit at the **stock 320 W**. Memory at 2133 MT/s (`dmidecode` on the next boot, whose 12 s firmware time shows no sign of a BIOS visit). No power telemetry: this tool did not use the meter or check the limit.
 - **End:** last write 01:42:02, next kernel 01:42:34 after about 18 s of firmware and loader, so the reset came roughly 20 to 40 s after launch, during prompt import. No Xid, machine check, OOM kill, panic or shutdown sequence.
 - **Meaning:** the unlock is not necessary for a reset. Every clean run without it had the 180 W limit, 2133 MT/s memory and little CPU load. Memory speed was the same here. The limit and the build differed, as did the disabled host pool, so this run cannot say which one matters. Git objects and commits verified.
+
+## Repeat of the clean setup · 24 December, 02:00–02:23
+
+**11 of 11 launches passed** in the same boot that followed the sixth reset. [Trials](../../results/reset-trials-180w-24dec.jsonl): 8K smoke session, `--budget 65536` (width 6144, automatic pool), unlock off, 180 W, 2133 MT/s, no build. No kernel errors. Sampled GPU draw peaked at 191–210 W, as in the earlier 29.
+
+- r01 and r02 had 496 and 481 MiB of VRAM free at the lowest point, under the 512 MiB target. The earlier 29 went down to 397 MiB.
+- r02 was not quiet: other programs used 36% of the CPU during the import. The other ten stayed under 8% there.
+- At one reset in ten, 11 clean launches happen about 31% of the time by chance, so this block alone says little. It shows the setup still works after the sixth reset; it does not separate the 320 W limit from the build.

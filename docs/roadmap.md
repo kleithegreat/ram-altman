@@ -17,7 +17,7 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 **Next:** the first open item under [Planned work](#planned-work).
 
-**GPU queue stopped.** The host [reset again](host32.md#abrupt-resets) on 24 December with `gpu_unlock` off, at 320 W during a build. Restart only in the known clean setup described there.
+**GPU runs only in the [known clean setup](host32.md#abrupt-resets).** The host reset again on 24 December with `gpu_unlock` off, at 320 W during a build; 11 of 11 launches then passed at 180 W. The cause is open.
 
 ## Planned work
 
