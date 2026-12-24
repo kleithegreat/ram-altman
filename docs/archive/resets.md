@@ -66,4 +66,5 @@ This breaks the association with a single model, width or 131K allocation. The o
 
 - r01 and r02 had 496 and 481 MiB of VRAM free at the lowest point, under the 512 MiB target. The earlier 29 went down to 397 MiB.
 - r02 was not quiet: other programs used 36% of the CPU during the import. The other ten stayed under 8% there.
+- Eight more launches followed without a reset: [seven with the settings of the sixth reset](../nemochonk-tuning.md#repeatability) and one buffer probe, all at 180 W with no build.
 - At one reset in ten, 11 clean launches happen about 31% of the time by chance, so this block alone says little. It shows the setup still works after the sixth reset; it does not separate the 320 W limit from the build.

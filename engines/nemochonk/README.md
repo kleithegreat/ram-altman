@@ -46,6 +46,6 @@ Edits to `src/*.h` land in this repository directly. `$dev/tree snapshot NAME` f
 | After changing | Run |
 |---|---|
 | Anything | `nix flake check`; `dev/tree check` |
-| Any engine code | `dev/parity.py run SERVER OUT` for the old and new build, then `dev/parity.py compare` |
+| Any engine code | `dev/parity.py run SERVER OUT` for the old and new build, then `dev/parity.py compare`. Repeat both if they differ: [runs are not always repeatable](../../docs/nemochonk-tuning.md#repeatability) |
 | `llama-moe-read-ahead.h` | `dev/tree test GGUF`: compares uploaded experts with the file, including failing reads |
 | Scratch, pool, cache or launcher defaults | `nix build .#server-nemochonk -o build/server-nemochonk`, then `dev/sessions OUT smoke short mid deep full` |

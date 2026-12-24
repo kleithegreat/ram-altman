@@ -106,6 +106,17 @@ At long context the compute buffer, not the cache, limited the width. An allocat
 
 **Exactness.** Greedy tokens and top-5 log-probabilities are identical to the previous package at 16K, 27K and 57K prompts, [at equal cache sizes](../results/nemochonk-slices.jsonl). The cache size itself changes the numbers: the *previous* package differs from itself between 764 and 1,650 MiB, from the first token (by 0.07), and each size repeats exactly. The cause is not traced; turning fusion off does not remove it. The freed memory enlarges the automatic cache, so default replies can change. Fix `--moe-cache-mib` when comparing builds.
 
+### Repeatability
+
+**The same package can give different greedy output for the same input.** On 24 December, [five of seven runs](../results/nemochonk-repeatability.jsonl) matched exactly, including both packages. Two did not, one from each package. Setting: 6,903-token prompt, 65,536 positions, width 4096, pool off, 1,024 MiB cache.
+
+- Both start to differ at the same place, reply token 13, with changes up to about 0.1 in log-probability. The prompt import and the first 12 tokens are exact. The replies then diverge.
+- All four runs with a warm file cache matched. Two of the three runs after a cold or unknown file cache differed, so slow reads probably matter.
+- The model file still matches its SHA-256 and the kernel logged no errors. The same starting token twice points to timing in the engine, not random memory errors, but this is not proven.
+- Not tested: whether it happens with the pool on, which is the normal setting, or in the stock engine.
+
+**Next:** repeat cold runs with `LLAMA_MOE_CACHE_ASYNC=0`, `GUESS=0` and `PREFETCH=0`, one at a time, then with the pool on. Until then, repeat a parity check before blaming a change.
+
 **Swap.** At 204,800/4096 the host buffers are largest. With a 22,528 MiB pool about 1 GB of the server was swapped out during import and follow-ups took 1.7–3.2 s, so the automatic pool stops at 20,480 MiB there: 0.8 s and no swap. **Do not forbid swap for the server** (`MemorySwapMax=0`). It fixed the follow-ups in three sessions, then the kernel [killed the server](../results/nemochonk-slices.jsonl) at 100K with 3.9 GB of file cache still reclaimable: `vm.swappiness` is 180 here for zram, so reclaim went for memory that was not allowed to move.
 
 **Width 6144 at 65,536** imports 50K in 54.6–54.8 s against 63.2, but 8K in 9.8 against 9.5, so only `--budget` above 32,768 selects it.
