@@ -94,7 +94,7 @@ That table predates the scratch savings below.
 At long context the compute buffer, not the cache, limited the width. An allocator trace of the prompt graph found three causes, and the patch removes each:
 
 - **Indexer scores.** One F32 per token and cell: 2 GiB at 131,072/4096. Score and pick the top 2,048 in slices of 512 tokens (`nemochonk.cpp`). The slices need a mask on the device: views of the host mask are uploaded again beside the full one. `ggml_floor` keeps 0 and −inf and, unlike a copy, runs in the uploaded memory.
-- **Selection mask.** As large as the mask itself. Build it and attend in slices (`build_attn`): 2,048 tokens at first, 512 since the uploads [overlap](#overlapped-uploads).
+- **Selection mask.** As large as the mask itself. Batches above 2,048 tokens build it and attend in slices (`build_attn`): 2,048 tokens at first, 512 since the uploads [overlap](#overlapped-uploads). Smaller batches [stay whole](#batch-size-and-rounding).
 - **Holes.** A layer's freed up-expert copy (588 MiB) was too small for its down-expert copy (660 MiB), so both now take 660 MiB. Since the overlap they use fixed regions.
 
 | Slot / width | Before MiB | After MiB |
@@ -104,7 +104,7 @@ At long context the compute buffer, not the cache, limited the width. An allocat
 | 204,800 / 2048 | 2,720 | 2,144 |
 | 204,800 / 4096 | 5,424, cannot start | **3,581** |
 
-**Exactness.** Greedy tokens and top-5 log-probabilities are identical to the previous package at 16K, 27K and 57K prompts, [at equal cache sizes](../results/nemochonk-slices.jsonl). The cache size itself changes the numbers: the *previous* package differs from itself between 764 and 1,650 MiB, from the first token (by 0.07), and each size repeats exactly. The cause is not traced; turning fusion off does not remove it. The freed memory enlarges the automatic cache, so default replies can change. Fix `--moe-cache-mib` when comparing builds.
+**Exactness.** Greedy tokens and top-5 log-probabilities are identical to the previous package at 16K, 27K and 57K prompts, [at equal cache sizes](../results/nemochonk-slices.jsonl). The cache size itself used to change the numbers, because [short batches](#short-batches) ran partly on the CPU. Fix `--moe-cache-mib` when comparing with builds from before that change.
 
 **Swap.** At 204,800/4096 the host buffers are largest. With a 22,528 MiB pool about 1 GB of the server was swapped out during import and follow-ups took 1.7–3.2 s, so the automatic pool stops at 20,480 MiB there: 0.8 s and no swap. **Do not forbid swap for the server** (`MemorySwapMax=0`). It fixed the follow-ups in three sessions, then the kernel [killed the server](../results/nemochonk-slices.jsonl) at 100K with 3.9 GB of file cache still reclaimable: `vm.swappiness` is 180 here for zram, so reclaim went for memory that was not allowed to move.
 
@@ -123,6 +123,33 @@ At long context the compute buffer, not the cache, limited the width. An allocat
 
 Setting: 65,536 positions, width 4096, pool off, 1,024 MiB cache.
 
+### Short batches
+
+llama-server ends every prompt with a batch of up to 4 or 5 tokens, which can need 50 experts per layer. A layer with fewer slots cannot use the cache for it, and with `GGML_OP_OFFLOAD_MIN_BATCH=6` such a batch was too small for the GPU. Those layers ran **on the CPU, reading experts through the file mapping**. A hash of every node's output found it: with a 1,024 MiB cache the first real difference is `ffn_moe_up-3` in the last 4 tokens, where four layers with 31 slots ran on the CPU. With 1,664 MiB they had 41 slots and none did.
+
+That explains three things:
+
+- **Cache size changed the logits**, here by up to 0.6 in log-probability for unlikely tokens. The CPU rounds differently from the GPU.
+- **Follow-ups at 204,800 were slow**, with 1,000–2,000 page faults per turn. Its 512 MiB cache gives 21 slots.
+- Page cache filled by those reads made the kernel swap.
+
+The launcher now sends these batches to the GPU too (`GGML_OP_OFFLOAD_MIN_BATCH=2`) when the fixed cache is below 1,152 MiB. Larger caches have the slots. Greedy output is then [identical at 640, 1,024 and 1,664 MiB](../results/nemochonk-short-batches.jsonl). At 100K in the 204,800 slot, follow-ups start in 0.41 and 0.57 s instead of 0.81 and 0.85, with under 100 page faults per turn. Decode of the first tokens is a little slower (33.9 against 36.5 tok/s over 94 tokens), because the borrowed slots start empty.
+
+**Bug fixed with it.** After a batch that does not keep the borrowed slots, the prefetch still uploaded experts to their old address, which that batch uses as scratch. It needs a batch of 6 or more tokens that fits the fixed slots, such as a short follow-up. Twenty follow-ups of 6 to 25 tokens showed no wrong output in the old build, but nothing prevented it. Patch `0002` now checks.
+
+### Batch size and rounding
+
+The attention kernel rounds differently for a different number of rows. The first version of the 512-token slices also cut batches of 513 to 2,048 tokens, which the previous build computed whole, and log-probabilities of unlikely tokens moved by up to 1.8. In one of the dumped cases the next token changed too.
+
+A dump of one attention call (580 tokens, 2,816 cells) settled whether that was an error. Queries, keys, values and mask were byte-identical, and 572 of 580 output rows differed. Against the same attention computed in double precision, both versions are off by a similar amount:
+
+| Computed as | Mean of the largest error per row | Largest error |
+|---|---:|---:|
+| 512 + 68 tokens | 0.036 | 0.091 |
+| 580 tokens at once | 0.025 | 0.086 |
+
+The largest output value is 7.3. So it is rounding, not a wrong result, but batches up to 2,048 tokens now stay whole and match the previous build [exactly](../results/nemochonk-short-batches.jsonl): widths 1024 and 4096, last batches of 512 to 1,540 tokens. Longer batches are cut at 512 instead of 2,048 and can differ from it by rounding: 3 of 3 prompts with a last batch of 2,604 to 3,904 tokens did, with the same tokens and up to 0.7 in log-probability. **A different `--ubatch-size` changes the rounding in the same way**, so compare builds at equal width.
+
 ### Read-ahead
 
 Import used to alternate: wait for the GPU, read the missing experts, upload, compute. The SSD (3.3–3.5 GB/s measured directly) idled during compute and the GPU during reads. Consecutive wide batches need nearly the same experts in the same order, so [`llama-moe-read-ahead.h`](../engines/nemochonk/src/llama-moe-read-ahead.h) remembers which read followed which and reads up to 512 MiB ahead into pinned memory (`LLAMA_MOE_CACHE_READ_AHEAD_MIB`, 0 turns it off). Data is found by file offset, so a wrong guess only costs a read. Batches under 1,024 tokens use the old path: guessing for a 138-token follow-up doubled its time.
@@ -133,7 +160,7 @@ A 57K import went from 70.3 to 54.1–54.6 s with identical tokens and log-proba
 
 With read-ahead, an import still alternated between uploading and computing. [Profile](../results/nemochonk-overlap.jsonl) of a 57K import at 131,072/4096: 27.6 s of compute before the first upload of each layer (mostly attention), 10.1 s uploading up experts, 4.5 s of up products, 10.9 s uploading down experts.
 
-Wide batches now do what single tokens already did: the router selects first, then the experts upload on a second stream while the attention runs (patch `0009`). The copies must therefore be allocated before the attention. `LLAMA_MOE_CACHE_EARLY_UPLOAD` says how many of a layer's two expert tensors do this; the launcher uses 2 when 660 MiB more scratch leaves a 512 MiB cache, otherwise 1.
+Wide batches now do what single tokens already did: the router selects first, then the experts upload on a second stream while the attention runs (patch `0009`). The copies must therefore be allocated before the attention. `LLAMA_MOE_CACHE_EARLY_UPLOAD` says how many of a layer's two expert tensors do this; the launcher uses 1, and 2 only when the 660 MiB of extra scratch still leaves a 1,024 MiB cache (65,536 at width 4096).
 
 Fresh server per run, one run each, greedy, 180 W and a 1,440 MHz clock cap:
 
@@ -159,7 +186,9 @@ Fresh server per run, one run each, greedy, 180 W and a 1,440 MHz clock cap:
 | 131,072 / 4096 | 3,005 | 3,004 | 3,664 |
 | 204,800 / 4096 | 3,581 | 3,580 | 4,240 |
 
-Generation borrows the extra scratch back as expert slots. **Do not shrink the fixed cache below 512 MiB** to make room: at 224 MiB most layer groups got no slots, nothing was borrowed, and a 98K import took 216 s with 4.6 tok/s after it.
+**Both is not better when it squeezes the fixed cache.** Generation borrows the extra scratch back, but only for layers that can be lent. In sessions at 65,536/6144 the other layers fell from 70 to 23 slots: the first reply decoded at 35.2 instead of 39.8 tok/s, and follow-ups took 0.8–3.6 s instead of 0.3–0.5 because of [short batches](#short-batches) and swapping. At 65,536/4096 a 1,536 MiB cache remains, and decode and follow-ups are unchanged. Below 512 MiB it breaks: at 224 MiB most layer groups got no slots, nothing was borrowed, and a 98K import took 216 s with 4.6 tok/s after it.
+
+**Read-ahead** of 1 GiB instead of 512 MiB takes a 100K import at 204,800 from 106.7 to 100.0 s, because the smaller pool leaves more to read. At 131,072 it changes nothing (96.0 and 96.1 s), so only 204,800 uses it.
 
 **Width 3072 at 204,800** has room for both, but took 111 s against 95 s at width 4096 with the up experts only.
 

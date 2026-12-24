@@ -20,7 +20,7 @@ index 4f6a1f6..e17de44 100644
  
      return true;
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
-index a0b5211..a351be8 100644
+index 94653e7..85f8de9 100644
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
 @@ -7,6 +7,7 @@
@@ -89,7 +89,7 @@ index a0b5211..a351be8 100644
                  }
              }
          }
-@@ -3463,6 +3502,10 @@ struct llama_moe_cache::impl {
+@@ -3465,6 +3504,10 @@ struct llama_moe_cache::impl {
              LLAMA_LOG_INFO("llama_moe_cache: host pool: %zu experts from memory, %zu read (%.2f MiB), %.1f us of waiting per read, %zu prefetched (%.2f MiB)\n",
                  pool->n_hit, pool->n_read, pool->bytes_read/1024.0/1024.0, (double) pool->t_read/std::max<size_t>(1, pool->n_read), n_prefetched, stats_prefetch/1024.0/1024.0);
          }
@@ -100,7 +100,7 @@ index a0b5211..a351be8 100644
          if (reader) {
              LLAMA_LOG_INFO("llama_moe_cache: direct I/O: %.2f MiB read%s\n", reader->bytes/1024.0/1024.0, reader->ok ? "" : ", disabled after a failed read");
          }
-@@ -3782,13 +3825,16 @@ bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, s
+@@ -3784,13 +3827,16 @@ bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, s
      return true;
  }
  
@@ -119,7 +119,7 @@ index a0b5211..a351be8 100644
          pimpl->uploads.clear();
      }
  }
-@@ -3868,6 +3914,9 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
+@@ -3870,6 +3916,9 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
      if (pimpl->hp.buf) {
          res[ggml_backend_buffer_get_type(pimpl->hp.buf.get())] += pimpl->hp.size;
      }

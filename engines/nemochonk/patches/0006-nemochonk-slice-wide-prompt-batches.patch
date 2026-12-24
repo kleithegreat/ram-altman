@@ -10,21 +10,22 @@ it is allocated first. The recurrent layers convolve slice by slice over their
 input instead of holding three full buffers.
 
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 21967fd..6358ea0 100644
+index 21967fd..ce40c22 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -3685,6 +3685,10 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -3685,6 +3685,11 @@ ggml_tensor * llm_graph_context::build_attn(
          ggml_tensor * top_k) const {
      GGML_ASSERT(v_mla == nullptr);
  
 +    // the selection mask of a wide batch is as large as the mask itself: with a mask on the device, build it and attend in slices
++    // batches up to 2048 tokens stay whole: the kernel rounds differently for other numbers of rows
 +    const int64_t slice = 512;
-+    const bool in_slices = top_k && mask && !cparams.training && n_tokens > slice && mask->ne[1] == n_tokens && !kq_b && !sinks;
++    const bool in_slices = top_k && mask && !cparams.training && n_tokens > 2048 && mask->ne[1] == n_tokens && !kq_b && !sinks;
 +
      if (top_k) {
          mask = mask ? mask : inp->self_attn_mask.raw;
          if (cparams.training) {
-@@ -3743,7 +3747,7 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -3743,7 +3748,7 @@ ggml_tensor * llm_graph_context::build_attn(
                  // finish selection before cpy_k so store + gather stay in one CPU split
                  ggml_build_forward_expand(gf, kv_rows);
                  ggml_build_forward_expand(gf, mask);
@@ -33,7 +34,7 @@ index 21967fd..6358ea0 100644
                  mask = build_top_k_mask(mask, top_k, il);
              }
          }
-@@ -3759,8 +3763,23 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -3759,8 +3764,23 @@ ggml_tensor * llm_graph_context::build_attn(
  
      auto * kq_mask = mask ? mask : inp->self_attn_mask.raw;
  

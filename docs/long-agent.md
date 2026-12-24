@@ -63,7 +63,7 @@ For serial runs, `nix develop -c bench/agent_wave.sh nemochonk build/nemo-wave s
 
 All tool calls, joins, held-out recalls and rewinds passed. **Import is dominated by reads per batch**: about 9 GB per 2,048 tokens and 11 GB per 4,096, close to the 10 GB of experts that do not fit in the pool. Two repeats of the 50K import at 2048 took 92.3 and 92.4 s. An earlier 50K session with the automatic pool imported in 53.8 s but was killed after its first turn by Claude Code's low-memory guard, not by the engine or a host fault.
 
-**Now**, with the [scratch savings](nemochonk-tuning.md#scratch) and [read-ahead](nemochonk-tuning.md#read-ahead): same prompts, seed and host settings, `--budget` with the automatic pool, [one session each](../results/nemochonk-read-ahead.jsonl).
+**With read-ahead**, 24 December: the [scratch savings](nemochonk-tuning.md#scratch) and [read-ahead](nemochonk-tuning.md#read-ahead): same prompts, seed and host settings, `--budget` with the automatic pool, [one session each](../results/nemochonk-read-ahead.jsonl).
 
 | Prompt / slot | Width | Pool MiB | Import s | Before | SSD read GB | Decode tok/s | Follow-up prefill s | Repair |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -74,6 +74,18 @@ All tool calls, joins, held-out recalls and rewinds passed. **Import is dominate
 | 180,043 / 204,800 | 4096 | 20,480 | **231.9** | 382.1 | 545 | 26–30 | 0.8–0.9 | 11/11 |
 
 "Before" is the previous default for the same slot, including its width. All tool calls, recalls, repairs and rewinds passed. At 204,800 the smaller pool decodes 6–9% slower than 22,528 MiB did at the same width.
+
+**Now**, with [overlapped uploads](nemochonk-tuning.md#overlapped-uploads) and the [short-batch fix](nemochonk-tuning.md#short-batches): same prompts, seed, widths and pools, [one session each](../results/nemochonk-overlap-sessions.jsonl). These also ran under a **1,440 MHz clock cap** that the sessions above did not have, so the gain is understated.
+
+| Prompt / slot | Import s | Before | SSD read GB | Decode tok/s | Follow-up prefill s | Swap MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| 8,051 / 65,536 | 7.8 | 8.4 | 33 | 40–52 | 0.3–0.5 | 0 |
+| 50,041 / 65,536 | 41.0 | 45.1 | 104 | 36–47 | 0.3–0.5 | 89 |
+| 100,045 / 131,072 | 95.9 | 105.5 | 260 | 32–40 | 0.4–1.3 | 99 |
+| 100,045 / 204,800 | **99.6** | 113.6 | 315 | 28–36 | 0.4–0.6 | 0 |
+| 180,043 / 204,800 | **205.8** | 231.9 | 549 | 26–30 | 0.4–0.6 | 0 |
+
+All sessions passed every check, including 11/11 on the repair. The 1.3 s follow-up at 131,072 coincides with 99 MiB of swapping. The 8K and 131,072 sessions tripped the 8% outside-CPU gate (8.7 and 8.1%). In the 131,072 session, per-process accounting put 1.1% of the CPU on `kcompactd0`, the kernel's memory compaction, and at most 0.2% on any program; the 8K session was not accounted.
 
 ## Evidence contract
 

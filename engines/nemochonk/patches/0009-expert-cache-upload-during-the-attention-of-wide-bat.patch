@@ -205,7 +205,7 @@ index e17de44..1c62b1f 100644
  
      return true;
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
-index a351be8..fb6a628 100644
+index 85f8de9..03feb8f 100644
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
 @@ -1134,6 +1134,7 @@ struct llama_moe_cache::impl {
@@ -234,7 +234,7 @@ index a351be8..fb6a628 100644
              const char * env_guess = getenv("LLAMA_MOE_CACHE_GUESS");
              n_guess = use_async && env_guess != nullptr ? atoi(env_guess) : 0;
              if (const char * env = getenv("LLAMA_MOE_CACHE_PREFETCH")) {
-@@ -2789,7 +2794,25 @@ struct llama_moe_cache::impl {
+@@ -2791,7 +2796,25 @@ struct llama_moe_cache::impl {
          return b.scales[kind];
      }
  
@@ -261,7 +261,7 @@ index a351be8..fb6a628 100644
          const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
          if (it_dev == devices.end()) {
              return 0;
-@@ -2826,7 +2849,7 @@ struct llama_moe_cache::impl {
+@@ -2828,7 +2851,7 @@ struct llama_moe_cache::impl {
          ggml_tensor * dst_view = ggml_view_3d(ctx_views.get(), dst,  dst->ne[0],  dst->ne[1],  n, dst->nb[1],  dst->nb[2],  e*dst->nb[2]);
          ggml_backend_view_init(src_view);
          ggml_backend_view_init(dst_view);
@@ -270,7 +270,7 @@ index a351be8..fb6a628 100644
  
          stats_copy.hits  += n;
          stats_copy.bytes += ggml_nbytes(src_view);
-@@ -2839,6 +2862,22 @@ struct llama_moe_cache::impl {
+@@ -2841,6 +2864,22 @@ struct llama_moe_cache::impl {
              layers[il].guess    = guess;
              layers[il].il_guess = il_guess;
          }
@@ -293,7 +293,7 @@ index a351be8..fb6a628 100644
          ggml_tensor * slot_map = get_slot_map(il, selected->ne[1], selected->ne[0], false);
          if (slot_map == nullptr || layers[il].mark == nullptr || (is_borrowed(layers[il].ig) && !build_has_banks(groups[layers[il].ig].id))) {
              return;
-@@ -3791,8 +3830,24 @@ int32_t llama_moe_cache::n_guess() const {
+@@ -3793,8 +3832,24 @@ int32_t llama_moe_cache::n_guess() const {
      return pimpl->n_guess;
  }
  
@@ -320,7 +320,7 @@ index a351be8..fb6a628 100644
  }
  
  bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, size_t offset, size_t size) {
-@@ -3825,15 +3880,15 @@ bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, s
+@@ -3827,15 +3882,15 @@ bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, s
      return true;
  }
  
