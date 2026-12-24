@@ -4,7 +4,7 @@ set -euo pipefail
 engine=${1:?usage: bench/agent_wave.sh ENGINE OUTPUT_DIR CELL...}
 out=${2:?missing output directory}
 shift 2
-(( $# > 0 )) || { echo "choose cells: smoke short long deep full" >&2; exit 2; }
+(( $# > 0 )) || { echo "choose cells: smoke short long mid deep full" >&2; exit 2; }
 case "$engine" in
     nemochonk) unset MODEL ;;
     cascade) test -f "${MODEL:?export the verified Cascade GGUF}" ;;
@@ -20,6 +20,7 @@ for cell in "$@"; do
         smoke) tokens=8000 ;;
         short) tokens=50000 ;;
         long) tokens=50000 ctx=204800 ;;
+        mid) tokens=100000 ctx=131072 ;;
         deep) tokens=100000 ctx=204800 ;;
         full) tokens=180000 ctx=204800 ;;
         *) echo "unknown cell: $cell" >&2; exit 2 ;;

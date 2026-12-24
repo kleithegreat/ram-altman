@@ -267,12 +267,12 @@ def main():
     ap.add_argument("model", choices=("nemochonk", "cascade"))
     ap.add_argument("out", type=Path)
     ap.add_argument("--tokens", type=int, choices=(8000, 50000, 100000, 180000), required=True)
-    ap.add_argument("--context", type=int, choices=(65536, 204800), required=True)
+    ap.add_argument("--context", type=int, choices=(65536, 131072, 204800), required=True)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--port", type=int, default=18094)
     ap.add_argument("--budget", action="store_true", help="use experimental NemoChonk admission")
     ap.add_argument("--host-pool", help="NemoChonk control: auto, off or fixed MiB")
-    ap.add_argument("--width", type=int, choices=(2048, 4096), help="NemoChonk control: prompt batch width without --budget")
+    ap.add_argument("--width", type=int, choices=(2048, 3072, 4096), help="NemoChonk control: prompt batch width without --budget")
     ap.add_argument("--wide", action="store_true", help="test Cascade's wider agent profile")
     ap.add_argument("--cache-mib", type=int, help="fixed Cascade GPU expert cache for paired comparisons")
     ap.add_argument("--monitor", action="store_true", help="sample outside CPU and memory every five seconds")
@@ -282,6 +282,8 @@ def main():
     a = ap.parse_args()
     if a.tokens + 3 * CAP + 1024 > a.context or ((a.budget or a.host_pool) and a.model != "nemochonk"):
         ap.error("incompatible profile or insufficient context")
+    if a.context == 131072 and a.model != "nemochonk":
+        ap.error("131072 requires NemoChonk")
     if a.width and (a.budget or a.model != "nemochonk"):
         ap.error("--width requires NemoChonk without --budget")
     if a.host_pool and not re.fullmatch("auto|off|[1-9][0-9]*", a.host_pool):
@@ -296,7 +298,7 @@ def main():
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", a.port))
     server = (ROOT / f"build/server-{a.model}/bin/ram-{a.model}").resolve(strict=True)
-    options = ["--budget", str(a.context)] if a.budget else (["--long"] if a.context > 65536 else [])
+    options = ["--budget", str(a.context)] if a.budget else (["--context", str(a.context)] if a.context == 131072 else ["--long"] if a.context > 65536 else [])
     if a.host_pool:
         options.extend(["--host-pool", a.host_pool])
     if a.width:

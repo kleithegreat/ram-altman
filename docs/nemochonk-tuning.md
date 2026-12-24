@@ -37,7 +37,7 @@ Use `auto`, or `off` when the desktop needs the memory.
 
 ### Experimental budget admission
 
-`nix run .#nemochonk -- --budget 200000` budgets **all** positions, including template, history, tool results, reasoning and answer. Request 1–65,536 for width 4096 or 65,537–204,800 for width 2048. Larger requests fail. Upstream fitting is disabled in this mode. This selects an existing profile at startup, not a continuous resize or a guarantee of available VRAM. `--plan` here starts the server with fitting on; it is not a dry run.
+`nix run .#nemochonk -- --budget 200000` budgets **all** positions, including template, history, tool results, reasoning and answer. Request 1–65,536 for width 4096, 65,537–131,072 for width 3072 or 131,073–204,800 for width 2048. Larger requests fail. Upstream fitting is disabled in this mode. This selects an existing profile at startup, not a continuous resize or a guarantee of available VRAM. `--plan` here starts the server with fitting on; it is not a dry run.
 
 For `--budget` with automatic pooling, require 21 GiB (21,504 MiB) `MemAvailable` at launch, which targets a 17 GiB pool after a 4 GiB allowance. Otherwise choose off. This was 27 GiB until [paired runs](../results/nemochonk-width-pool.jsonl) showed that a pool of that size beats none (below); smaller pools were not tested here. The allocator recalculates availability later and may allocate less; check the reported actual size. Explicit pool settings and the existing fixed profiles remain controls. See [orchestration](roadmap.md#adaptive-orchestration).
 
@@ -85,7 +85,18 @@ A wide batch touches most experts, so each one moves nearly the whole 32 GiB thr
 
 Upstream lends the scratch to one group of layers. At width 2048 that gave some layers 24% of their experts and others 6%, and decode fell to 59.0 tok/s. The patch lends it to several groups and sizes the fixed cache for the expected loan (`LLAMA_MOE_CACHE_BORROW_MIB`), so every layer caches about 13%.
 
-`--long` uses width 2048, because 4096 needs 5.4 GiB of scratch at 204,800 positions. It starts, answers a short question and leaves 1,015 MiB of VRAM. **It has not been benchmarked**: the approval for the night covered 65,536 positions.
+`--long` uses width 2048, because 4096 needs 5.4 GiB of scratch at 204,800 positions. It has since passed [50K, 100K and 180K sessions](long-agent.md#50k-to-180k-sessions).
+
+**131,072 positions, width 3072** (`--context 131072`, or `--budget` 65,537–131,072) imports a 100K prompt a fifth faster than `--long`. [Seven sessions](../results/nemochonk-131k.jsonl), same 100,045-token prompt, seed 42, 23 December, with `gpu_unlock` off, 2133 MT/s and a 180 W cap. Compare rows only with each other:
+
+| Slot / width | Pool MiB | Runs | Import s | SSD read GB | Follow-up prefill s | Server swap |
+|---|---:|---:|---:|---:|---:|---|
+| 204,800 / 2048 | 22,528 | 2 | 194.0–194.3 | 446 | 0.3–0.5 | none |
+| **131,072 / 3072** | 22,528 | 3 | **154.4–155.3** | 316–317 | **0.3–0.5** | none / 147 MiB / none |
+| 131,072 / 4096 | 22,528 | 3 | 135.9–136.2 | 250 | 0.8–2.4, rewind 4.0 | up to 912 MiB |
+| 131,072 / 4096 | 20,480 | 1 | 149.2 | 303 | 0.8–0.9 | none |
+
+First-reply decode was 33–35 tok/s in every row except the 20,480 MiB pool (31.3). Width 4096 imports fastest, but part of the server is paged out during the import and follow-ups wait for it. A smaller pool avoids the swap and gives up most of the gain. Keep 3072 as the default and `--width 4096` as an explicit choice for one-shot long prompts. Repair passed 11/11 at both widths.
 
 Prompts under 32 tokens used to run some layers on the CPU, from file pages that the pool had pushed out of memory. They took 3 to 8 s. `GGML_OP_OFFLOAD_MIN_BATCH=6` keeps them on the GPU.
 
