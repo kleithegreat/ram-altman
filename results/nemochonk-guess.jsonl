@@ -1,0 +1,13 @@
+{"setup":{"model":"NemoChonk-Nano-95B-A7B-Preview UD-Q2_K_XL","revision":"230bd63684ec5070de38c6feecec8ce2767de429","kv":"q8_0","sampling":"greedy","speculation":"none","width":4096,"power_limit_w":180,"gpu_clock_cap_mhz":1440,"date":"2026-12-24","output":"identical at 8K for 24, 16, 12, 10, 8 and 4 guesses"}}
+{"guess":12,"context":65536,"prompt_tokens":8144,"reply_tokens":400,"reply_tps":46.59,"experts_read_from_ssd":4788}
+{"guess":16,"context":65536,"prompt_tokens":8144,"reply_tokens":400,"reply_tps":45.51,"experts_read_from_ssd":5903}
+{"guess":16,"context":65536,"prompt_tokens":8144,"reply_tokens":400,"reply_tps":45.59,"experts_read_from_ssd":5903}
+{"guess":24,"context":65536,"prompt_tokens":8144,"reply_tokens":400,"reply_tps":42.97,"experts_read_from_ssd":7937}
+{"guess":24,"context":65536,"prompt_tokens":8144,"reply_tokens":400,"reply_tps":42.96,"experts_read_from_ssd":7937}
+{"guess":32,"context":65536,"prompt_tokens":8144,"reply_tokens":400,"reply_tps":39.55,"experts_read_from_ssd":10170}
+{"guess":12,"context":204800,"prompt_tokens":27479,"reply_tokens":300,"reply_tps":42.54,"experts_read_from_ssd":3848}
+{"guess":24,"context":204800,"prompt_tokens":27479,"reply_tokens":300,"reply_tps":36.96,"experts_read_from_ssd":7172}
+{"guess":8,"context":204800,"prompt_tokens":27479,"reply_tokens":300,"reply_tps":42.91,"experts_read_from_ssd":3104}
+{"guess":10,"context":65536,"prompt_tokens":8144,"reply_tokens":400,"reply_tps":46.84,"experts_read_from_ssd":4328}
+{"guess":4,"context":65536,"prompt_tokens":8144,"reply_tokens":400,"reply_tps":45.79,"experts_read_from_ssd":3421}
+{"guess":8,"context":65536,"prompt_tokens":8144,"reply_tokens":400,"reply_tps":46.55,"experts_read_from_ssd":3961}

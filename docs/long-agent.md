@@ -75,19 +75,19 @@ All tool calls, joins, held-out recalls and rewinds passed. **Import is dominate
 
 "Before" is the previous default for the same slot, including its width. All tool calls, recalls, repairs and rewinds passed. At 204,800 the smaller pool decodes 6–9% slower than 22,528 MiB did at the same width.
 
-**Now**, with [overlapped uploads](nemochonk-tuning.md#overlapped-uploads), [slots for every layer](nemochonk-tuning.md#slots-for-every-layer), the [short-batch fix](nemochonk-tuning.md#short-batches) and a [pool that follows the text](nemochonk-tuning.md#the-pool-follows-the-text): same prompts, seed, widths and pools, [one session each](../results/nemochonk-overlap-sessions.jsonl) (`pool-final`). These also ran under a **1,440 MHz clock cap** that the sessions above did not have, so the gain is understated.
+**Now**, with [overlapped uploads](nemochonk-tuning.md#overlapped-uploads), [slots for every layer](nemochonk-tuning.md#slots-for-every-layer), the [short-batch fix](nemochonk-tuning.md#short-batches) a [pool that follows the text](nemochonk-tuning.md#the-pool-follows-the-text) and [fewer prefetch guesses](nemochonk-tuning.md#decode-steps): same prompts, seed, widths and pools, [one session each](../results/nemochonk-overlap-sessions.jsonl) (`guess10-final`). These also ran under a **1,440 MHz clock cap** that the sessions above did not have, so the gain is understated.
 
 | Prompt / slot | Import s | Before | SSD read GB | First reply tok/s | Later replies tok/s | Follow-up prefill s | Swap MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 8,051 / 65,536 | 7.5 | 8.4 | 30 | 44 | 45–51 | 0.4–0.5 | 45 |
-| 50,041 / 65,536 | **35.6** | 45.1 | 87 | 39 | 41–46 | 0.4–0.7 | 131 |
-| 100,045 / 131,072 | **86.2** | 105.5 | 217 | 35 | 37–41 | 0.4–0.5 | 0 |
-| 100,045 / 204,800 | **97.2** | 113.6 | 276 | 31 | 34–37 | 0.4–0.6 | 0 |
-| 180,043 / 204,800 | **203.7** | 231.9 | 485 | 28 | 28–30 | 0.4–0.6 | 0 |
+| 8,051 / 65,536 | 7.5 | 8.4 | 25 | 48 | 49–54 | 0.4–0.5 | 0 |
+| 50,041 / 65,536 | 35.9 | 45.1 | 81 | 43 | 43–48 | 0.4–0.5 | 0 |
+| 100,045 / 131,072 | 86.4 | 105.5 | 213 | 38 | 39–41 | 0.4–0.6 | 0 |
+| 100,045 / 204,800 | 96.9 | 113.6 | 269 | 35 | 37–39 | 0.4–0.5 | 0 |
+| 180,043 / 204,800 | 203.7 | 231.9 | 474 | 30 | 30–31 | 0.4–0.6 | 0 |
 
 All sessions passed every check, including 11/11 on the repair. Two choices avoid swapping at 131,072: a 512 MiB read-ahead ring (1 GiB imported in 84.5 s but swapped 500 to 600 MiB) and keeping the 22,528 MiB pool (21,504 decoded 3 to 5% slower).
 
-An 8K session right after a package build took 9.1 s and tripped the outside-CPU gate at 28%; the repeat above was quiet.
+An 8K session right after a package build took 9.1 s and tripped the outside-CPU gate at 28%; repeats took 7.5 s. The 8K session above exceeded that gate too (9.2%), without swapping.
 
 ## Evidence contract
 

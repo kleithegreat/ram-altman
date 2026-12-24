@@ -14,7 +14,7 @@ nix run .#nemochonk -- --budget N  # smallest profile that holds N positions, in
 
 Open [Llama Chat](http://127.0.0.1:18080/) or use model `nemochonk` at `http://127.0.0.1:18080/v1` (OpenAI) or `http://127.0.0.1:18080` (Anthropic). The default host pool pins up to 22 GiB of RAM (20 GiB with `--long`). Both engines target [9.5 GiB total VRAM including desktop](docs/long-agent.md#vram-target). See [settings, memory tradeoffs and measurements](docs/nemochonk-tuning.md). Run **one server at a time**.
 
-In tested agent sessions it imports a 50K prompt in 36 s and a 180K prompt in 204 s, starts follow-ups in under a second and generates 28–51 tokens/s ([sessions](docs/long-agent.md#50k-to-180k-sessions)). See the [current state and planned work](docs/roadmap.md#resume-here) and the [host status](docs/host32.md#abrupt-resets) before running anything on the GPU.
+In tested agent sessions it imports a 50K prompt in 36 s and a 180K prompt in 204 s, starts follow-ups in under a second and generates 30–54 tokens/s ([sessions](docs/long-agent.md#50k-to-180k-sessions)). See the [current state and planned work](docs/roadmap.md#resume-here) and the [host status](docs/host32.md#abrupt-resets) before running anything on the GPU.
 
 ## Repository
 
