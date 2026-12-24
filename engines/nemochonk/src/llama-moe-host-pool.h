@@ -219,6 +219,33 @@ struct moe_host_pool {
         return &sl;
     }
 
+    // the slot of expert e of layer il now holds expert by of the same layer, -1 for none
+    void replace(int32_t il, int32_t e, int32_t by) {
+        const int32_t s = slot_of[key(il, e)];
+        slot & sl = classes[class_of[il]].slots[s];
+        slot_of[key(il, e)] = -1;
+        sl.key = by < 0 ? -1 : key(il, by);
+        if (by >= 0) {
+            slot_of[sl.key] = s;
+        }
+    }
+
+    // evict the experts with the lowest score [n_layer*n_expert] first
+    void order(const std::vector<float> & score) {
+        for (auto & c : classes) {
+            std::vector<slot *> by_score;
+            for (slot & sl : c.slots) {
+                if (sl.key >= 0) {
+                    by_score.push_back(&sl);
+                }
+            }
+            std::stable_sort(by_score.begin(), by_score.end(), [&](const slot * a, const slot * b) { return score[a->key] < score[b->key]; });
+            for (slot * sl : by_score) {
+                sl->last = ++tick;
+            }
+        }
+    }
+
     // allocate up to size bytes and read the first experts of all layers
     bool init(ggml_backend_buffer_type_t buft, size_t size) {
         size_t total = 0;

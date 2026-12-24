@@ -56,19 +56,6 @@ int main(int argc, char ** argv) {
             if (!ahead.init(ggml_backend_get_device(backend), n_slots*moe_read_ahead::slot_size)) {
                 return 2;
             }
-            if (!fail) { // a first guess with experts that no batch uses, the weights in reverse
-                std::vector<moe_read_ahead::piece> guess;
-                for (int weight = n_weight; weight-- > 0; ) {
-                    for (int e = 0; e < n_expert; ++e) {
-                        const size_t offs = offset_of(weight, e);
-                        const size_t skew = offs % page;
-                        const size_t n    = std::min(expert_size, moe_read_ahead::slot_size - skew);
-                        const size_t size = GGML_PAD(skew + n, page);
-                        guess.push_back({ { direct, offs - skew, size, std::min(size, size_t(st.st_size) - (offs - skew)), page }, dst, 0, nullptr, skew, n });
-                    }
-                }
-                ahead.prime(guess);
-            }
             for (int i = 0; i < n_batch*n_weight; ++i) {
                 const int batch  = i/n_weight;
                 const int weight = batch == 4 ? int(rng() % n_weight) : i % n_weight; // one batch in random order
@@ -102,7 +89,18 @@ int main(int argc, char ** argv) {
                     pieces[p].src = mapped[p].data();
                 }
 
-                ahead.upload(backend, pieces);
+                // expect most of the next weight, some experts that it does not use and some twice
+                std::vector<moe_read_ahead::request> next;
+                for (int k = 0; k < n_expert + 4; ++k) {
+                    const int    e    = k < n_expert ? k : int(rng() % n_expert);
+                    const size_t offs = offset_of((weight + 1) % n_weight, e);
+                    const size_t skew = offs % page;
+                    const size_t size = GGML_PAD(skew + std::min(expert_size, moe_read_ahead::slot_size - skew), page);
+                    if (rng() % 10 < 8) {
+                        next.push_back({ direct, offs - skew, size, std::min(size, size_t(st.st_size) - (offs - skew)), page });
+                    }
+                }
+                ahead.upload(backend, pieces, next);
                 ggml_backend_tensor_get(dst, got.data(), 0, got.size());
                 for (int e : experts) {
                     if (pread(buffered, want.data(), expert_size, offset_of(weight, e)) != ssize_t(expert_size)) {

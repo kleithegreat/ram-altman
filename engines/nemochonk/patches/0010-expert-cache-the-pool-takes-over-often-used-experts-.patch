@@ -1,0 +1,283 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Thu, 24 Dec 2026 11:29:26 -0500
+Subject: [PATCH] expert cache: the pool takes over often used experts during
+ imports
+
+
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 1c62b1f..cacc0d6 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -3607,6 +3607,9 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+         }
+ 
+         st.ids = ids;
++        if (lctx->moe_cache) {
++            lctx->moe_cache->count_selected(src, st.ids_data, ids->ne[1]);
++        }
+     }
+ 
+     // group consecutive experts and copy them together
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 0d5564c..f82e237 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1262,16 +1262,14 @@ struct llama_moe_cache::impl {
+         if (!read_ahead || !read_ahead->ok) {
+             return false;
+         }
+-        if (read_ahead->follow.empty()) {
+-            prime_ahead();
+-        }
+         std::vector<moe_read_ahead::piece> pieces;
+         for (const auto & u : uploads) {
+             if (!ahead_pieces(u, u.dst->nb[2], pieces)) {
+                 return false;
+             }
+         }
+-        read_ahead->upload(backend, pieces);
++        keep_adopted(pieces);
++        read_ahead->upload(backend, pieces, expected_reads());
+         return true;
+     }
+ 
+@@ -1294,25 +1292,159 @@ struct llama_moe_cache::impl {
+         return true;
+     }
+ 
+-    // the first large batch has no batch before it: expect all the experts that the pool lacks, in the order of the layers
+-    void prime_ahead() {
+-        std::vector<moe_read_ahead::piece> pieces;
+-        for (size_t il = 0; il < layers.size(); ++il) {
+-            const layer & l = layers[il];
+-            if (l.ig < 0 || pool->class_of[il] < 0) {
+-                continue;
++    // The pool starts with arbitrary experts. A large batch reads the others anyway, so those that it selects more often than
++    // some in the pool are copied over these, within their layer (LLAMA_MOE_CACHE_ADOPT=0 turns it off).
++    struct adoption {
++        int32_t e, victim;
++        size_t  n_kept; // tensors
++    };
++    std::vector<float>    n_selected; // [n_layer*n_expert] decayed
++    std::vector<adoption> adoptions;  // of layer adopt_il, until its last tensor is uploaded
++    int32_t  adopt_il   = -1;
++    int32_t  upload_il  = -1; // of the uploads
++    size_t   upload_ip  = 0;
++    bool     adopt      = true;
++    bool     order_pool = false; // the next small batch orders the eviction by n_selected
++    size_t   n_adopted  = 0;
++
++    // the reads that the next large batch needs of each layer and tensor
++    std::vector<std::vector<std::vector<moe_read_ahead::request>>> expected; // [n_layer][n_tensor]
++    std::vector<float> weight; // [n_layer] decayed tokens
++    int64_t next_tokens = 0;
++
++    // the experts outside the pool that the next batch probably selects, all of them before the first batch
++    void expect_layer(int32_t il) {
++        const layer & l = layers[il];
++        expected[il].assign(l.experts.size(), {});
++        for (size_t ip = 0; ip < l.experts.size(); ++ip) {
++            const ggml_tensor * w = l.experts[ip];
++            const size_t es = w->nb[2];
++            std::vector<moe_read_ahead::piece> pieces;
++            for (int32_t e = 0; e < (int32_t) w->ne[2] && !pins.has(w); ++e) {
++                const bool likely = weight.empty() || weight[il] == 0.0f || n_selected[il*pool->n_expert + e]*next_tokens > 0.7f*weight[il];
++                if (likely && pool->find(il, e) == nullptr && !ahead_pieces({ nullptr, e*es, (const uint8_t *) w->data + e*es, es }, es, pieces)) {
++                    break;
++                }
+             }
+-            for (size_t ip = 0; ip < l.experts.size(); ++ip) {
+-                const ggml_tensor * w = l.experts[ip];
+-                const size_t es = w->nb[2];
+-                for (int32_t e = 0; e < (int32_t) w->ne[2] && !pins.has(w); ++e) {
+-                    if (pool->data((int32_t) il, e, ip) == nullptr && !ahead_pieces({ nullptr, e*es, (const uint8_t *) w->data + e*es, es }, es, pieces)) {
+-                        return;
+-                    }
++            for (const auto & p : pieces) {
++                expected[il][ip].push_back(p.req);
++            }
++        }
++    }
++
++    // the reads after the current uploads, layer by layer and then those of the next batch
++    std::vector<moe_read_ahead::request> expected_reads() {
++        if (expected.empty()) {
++            expected.resize(layers.size());
++            for (size_t il = 0; il < layers.size(); ++il) {
++                if (layers[il].ig >= 0 && pool->class_of[il] >= 0) {
++                    expect_layer((int32_t) il);
+                 }
+             }
+         }
+-        read_ahead->prime(pieces);
++        std::vector<moe_read_ahead::request> res;
++        size_t il = upload_il, ip = upload_ip + 1;
++        for (size_t n = 0; n <= layers.size() && res.size() < read_ahead->slots.size(); ++n) {
++            for (; ip < expected[il].size(); ++ip) {
++                res.insert(res.end(), expected[il][ip].begin(), expected[il][ip].end());
++            }
++            il = (il + 1) % layers.size();
++            ip = 0;
++        }
++        return res;
++    }
++
++    void count_selected(const ggml_tensor * w, const std::vector<int32_t> & sel, int64_t n_tokens) {
++        if (n_tokens < 1024) {
++            settle_pool();
++        }
++        const auto it = bindings.find(w);
++        if (!read_ahead || !read_ahead->ok || n_tokens < 1024 || it == bindings.end() || pool->class_of[it->second[0].il] < 0) {
++            return;
++        }
++        const int32_t il = it->second[0].il;
++        const int32_t ne = pool->n_expert;
++        finish_adoptions();
++        read_ahead->settle(il);
++
++        n_selected.resize(layers.size()*ne);
++        float * n = &n_selected[il*ne];
++        const float decay = exp2f(-(float) n_tokens/16384);
++        std::vector<bool> now(ne, false);
++        for (int32_t e = 0; e < ne; ++e) {
++            n[e] *= decay;
++        }
++        for (int32_t e : sel) {
++            n[e] += 1.0f;
++            now[e] = true;
++        }
++        order_pool = true;
++        weight.resize(layers.size());
++        weight[il]  = weight[il]*decay + n_tokens;
++        next_tokens = n_tokens;
++
++        std::vector<int32_t> in, out;
++        for (int32_t e = 0; e < ne; ++e) {
++            const auto * sl = pool->find(il, e);
++            if (sl == nullptr && now[e]) {
++                out.push_back(e);
++            } else if (sl != nullptr && sl->left->load(std::memory_order_acquire) == 0) {
++                in.push_back(e);
++            }
++        }
++        std::sort(in.begin(),  in.end(),  [&](int32_t a, int32_t b) { return n[a] < n[b]; });
++        std::sort(out.begin(), out.end(), [&](int32_t a, int32_t b) { return n[a] > n[b]; });
++        for (size_t i = 0; adopt && i < std::min(in.size(), out.size()) && n[out[i]] > 1.25f*n[in[i]]; ++i) {
++            adoptions.push_back({ out[i], in[i], 0 });
++        }
++        adopt_il = il;
++    }
++
++    // the pieces of the experts to adopt are copied over the same tensor of their victims
++    void keep_adopted(std::vector<moe_read_ahead::piece> & pieces) {
++        if (upload_il != adopt_il || adoptions.empty()) {
++            return;
++        }
++        const auto & t = pool->tensors[upload_il][upload_ip];
++        for (auto & p : pieces) {
++            const int32_t e = (int32_t) (p.dst_offs/t.size);
++            const auto it = p.n != t.size ? adoptions.end() : std::find_if(adoptions.begin(), adoptions.end(), [&](const adoption & a) { return a.e == e; });
++            if (it != adoptions.end()) {
++                p.keep = pool->find(upload_il, it->victim)->base + t.part + t.skew;
++                p.tag  = upload_il;
++                it->n_kept++;
++            }
++        }
++    }
++
++    // after the uploads of the last tensor of the layer
++    void finish_adoptions() {
++        if (adopt_il < 0) {
++            return;
++        }
++        const size_t n_tensors = pool->tensors[adopt_il].size();
++        for (const adoption & a : adoptions) {
++            if (a.n_kept > 0) {
++                pool->replace(adopt_il, a.victim, a.n_kept == n_tensors ? a.e : -1);
++                n_adopted += a.n_kept == n_tensors;
++            }
++        }
++        adoptions.clear();
++        if (!expected.empty()) {
++            expect_layer(adopt_il);
++        }
++        adopt_il = -1;
++    }
++
++    // before a small batch uses the pool
++    void settle_pool() {
++        if (!order_pool) {
++            return;
++        }
++        order_pool = false;
++        finish_adoptions();
++        read_ahead->settle();
++        pool->order(n_selected);
+     }
+ 
+     // LLAMA_MOE_CACHE_TRACE: the selected experts of each slot lookup, for a simulator of the cache
+@@ -1865,6 +1997,8 @@ struct llama_moe_cache::impl {
+                             LLAMA_LOG_WARN("%s: no read-ahead for the large batches\n", __func__);
+                             read_ahead.reset();
+                         }
++                        const char * env_adopt = getenv("LLAMA_MOE_CACHE_ADOPT");
++                        adopt = env_adopt == nullptr || atoi(env_adopt) != 0;
+                     }
+                 }
+             }
+@@ -2013,6 +2147,7 @@ struct llama_moe_cache::impl {
+     // copy(): upload the fills of layer il that are in the pool and start to read the others
+     size_t pool_upload(int32_t il, const group & g, ggml_backend_t up) {
+         const auto & ts = pool->tensors[il];
++        settle_pool();
+         pool->tick++;
+         for (int32_t e : ids) {
+             pool->touch(il, e);
+@@ -3585,6 +3720,9 @@ struct llama_moe_cache::impl {
+             LLAMA_LOG_INFO("llama_moe_cache: host pool: %zu experts from memory, %zu read (%.2f MiB), %.1f us of waiting per read, %zu prefetched (%.2f MiB)\n",
+                 pool->n_hit, pool->n_read, pool->bytes_read/1024.0/1024.0, (double) pool->t_read/std::max<size_t>(1, pool->n_read), n_prefetched, stats_prefetch/1024.0/1024.0);
+         }
++        if (n_adopted > 0) {
++            LLAMA_LOG_INFO("%s: host pool: %zu experts taken over from large batches\n", "llama_moe_cache", n_adopted);
++        }
+         if (read_ahead) {
+             LLAMA_LOG_INFO("llama_moe_cache: read-ahead: %.2f MiB uploaded, %zu reads done before use, %zu in progress, %zu not expected, %.2f s of waiting\n",
+                 read_ahead->bytes/1024.0/1024.0, read_ahead->n_ahead, read_ahead->n_late, read_ahead->n_miss, read_ahead->t_wait/1e6);
+@@ -3904,6 +4042,8 @@ bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, s
+             static const uint8_t zeros[512] = {};
+             const auto & b = it->second[0];
+             const size_t es = w->nb[2];
++            pimpl->upload_il = b.il;
++            pimpl->upload_ip = b.ip;
+             GGML_ASSERT(offset % es == 0 && size % es <= sizeof(zeros));
+             for (size_t e = offset/es; e < (offset + size)/es; ++e) {
+                 if (const uint8_t * src = pimpl->pool->data(b.il, (int32_t) e, b.ip)) {
+@@ -3936,6 +4076,13 @@ void llama_moe_cache::flush_uploads(ggml_backend_t backend, ggml_backend_t up, i
+         }
+         pimpl->uploads.clear();
+     }
++    if (pimpl->adopt_il >= 0 && pimpl->upload_il == pimpl->adopt_il && pimpl->upload_ip + 1 == pimpl->pool->tensors[pimpl->adopt_il].size()) {
++        pimpl->finish_adoptions();
++    }
++}
++
++void llama_moe_cache::count_selected(const ggml_tensor * w, const std::vector<int32_t> & ids, int64_t n_tokens) {
++    pimpl->count_selected(w, ids, n_tokens);
+ }
+ 
+ void llama_moe_cache::warmup() {
+diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
+index 7fd1911..9f3a34b 100644
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -116,6 +116,9 @@ public:
+     // issue the queued uploads, so that the reads of all of them are pipelined with their uploads
+     void flush_uploads(ggml_backend_t backend, ggml_backend_t up, int64_t n_tokens);
+ 
++    // the experts that a large batch selected for the layer of w: the host pool takes over the most used ones
++    void count_selected(const ggml_tensor * w, const std::vector<int32_t> & ids, int64_t n_tokens);
++
+     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
+ 
+     // fill the empty slots of every group with whole layers, front to back, until each group is full, once, after borrowing

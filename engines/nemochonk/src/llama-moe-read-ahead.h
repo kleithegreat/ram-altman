@@ -1,9 +1,8 @@
 #pragma once
 
 // Reads the experts of large batches that the host pool lacks, ahead of their use (Linux, LLAMA_MOE_CACHE_READ_AHEAD_MIB).
-// Consecutive batches need nearly the same experts in the same order: each upload teaches which read follows which, and
-// the reads after the current one run while the device computes. A wrong guess costs a read, the data is found by its
-// offset in the file.
+// The caller says which reads it expects next, and these run while the device computes. A wrong guess costs a read, the data
+// is found by its offset in the file.
 
 #include "ggml-backend.h"
 #include "ggml-cpp.h"
@@ -13,6 +12,7 @@
 #include <cerrno>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <mutex>
 #include <thread>
@@ -44,6 +44,8 @@ struct moe_read_ahead {
         const uint8_t * src;  // in the mapping, if the read fails
         size_t          skew; // of src in the read
         size_t          n;
+        uint8_t       * keep = nullptr; // copy the data here once the uploads so far are done
+        int32_t         tag  = -1;      // of the copy, see settle
     };
 
     enum slot_state { SLOT_FREE, SLOT_READING, SLOT_READ, SLOT_FAILED, SLOT_UPLOADING };
@@ -54,14 +56,13 @@ struct moe_read_ahead {
         slot_state           state;
         request              req;
         int64_t              used; // last call that needs or expects the data
+        piece                kept; // while uploading, if it has a copy to make
     };
 
     ggml_backend_buffer_ptr buf;
     std::vector<slot> slots;
     std::deque<int32_t> uploading;                // oldest first
     std::unordered_map<uint64_t, int32_t> at;     // slots that are read or being read
-    std::unordered_map<uint64_t, request> follow; // the read after each read
-    uint64_t last = UINT64_MAX;
     int64_t  n_call = 0;
     bool     ok = true;
 
@@ -113,7 +114,7 @@ struct moe_read_ahead {
             if (event == nullptr) {
                 return false;
             }
-            slots.push_back({ base + i*slot_size, event, SLOT_FREE, {}, 0 });
+            slots.push_back({ base + i*slot_size, event, SLOT_FREE, {}, 0, {} });
         }
         for (int32_t i = 0; i < n_threads; ++i) {
             workers.emplace_back([this] { worker(); });
@@ -179,15 +180,31 @@ struct moe_read_ahead {
         cv_work.notify_one();
     }
 
+    // wait for the oldest upload and free its slot
+    int32_t retire() {
+        const int32_t i = uploading.front();
+        uploading.pop_front();
+        ggml_backend_event_synchronize(slots[i].event);
+        if (piece & p = slots[i].kept; p.keep != nullptr) {
+            memcpy(p.keep, slots[i].data + p.skew, p.n);
+            p.keep = nullptr;
+        }
+        slots[i].state = SLOT_FREE;
+        return i;
+    }
+
+    // make the copies with this tag, or all of them
+    void settle(int32_t tag = -1) {
+        while (std::any_of(uploading.begin(), uploading.end(), [&](int32_t i) { return slots[i].kept.keep != nullptr && (tag < 0 || slots[i].kept.tag == tag); })) {
+            retire();
+        }
+    }
+
     // a slot without data that is still needed, -1 if there is none and the caller can go on without it
     int32_t acquire(bool force) {
         for (;;) {
             if (!uploading.empty()) {
-                const int32_t i = uploading.front();
-                uploading.pop_front();
-                ggml_backend_event_synchronize(slots[i].event);
-                slots[i].state = SLOT_FREE;
-                return i;
+                return retire();
             }
             std::unique_lock<std::mutex> lock(mutex);
             int32_t old = -1;
@@ -211,15 +228,9 @@ struct moe_read_ahead {
         }
     }
 
-    // a first guess of the order, in a circle
-    void prime(const std::vector<piece> & pieces) {
-        for (size_t i = 0; i < pieces.size(); ++i) {
-            follow[pieces[i].req.key()] = pieces[(i + 1) % pieces.size()].req;
-        }
-    }
-
     // the uploads run on the stream of backend, after those that it already has
-    void upload(ggml_backend_t backend, const std::vector<piece> & pieces) {
+    // next: the reads to expect after these, as many as there are slots
+    void upload(ggml_backend_t backend, const std::vector<piece> & pieces, const std::vector<request> & next) {
         n_call++;
         for (const piece & p : pieces) {
             const auto it = at.find(p.req.key());
@@ -267,6 +278,7 @@ struct moe_read_ahead {
                 ggml_backend_tensor_set_async(backend, p.dst, s.data + p.skew, p.dst_offs, p.n);
                 ggml_backend_event_record(s.event, backend);
                 s.state = SLOT_UPLOADING;
+                s.kept  = p;
                 uploading.push_back(slot_of[i]);
                 bytes += p.n;
             } else {
@@ -276,23 +288,16 @@ struct moe_read_ahead {
                 }
                 ggml_backend_tensor_set_async(backend, p.dst, p.src, p.dst_offs, p.n);
                 s.state = SLOT_FREE;
+                if (p.keep != nullptr) {
+                    ggml_backend_synchronize(backend);
+                    memcpy(p.keep, p.src, p.n);
+                }
             }
-
-            follow[last] = p.req;
-            last = p.req.key();
         }
 
-        // expect as many of the following reads as there are slots
-        std::vector<request> next;
-        uint64_t k = last;
-        while (next.size() < slots.size()) {
-            const auto it = follow.find(k);
-            if (it == follow.end() || it->second.key() == last) {
-                break;
-            }
-            next.push_back(it->second);
-            k = it->second.key();
-            const auto have = at.find(k);
+        const size_t n_next = std::min(next.size(), slots.size());
+        for (size_t i = 0; i < n_next; ++i) {
+            const auto have = at.find(next[i].key());
             if (have != at.end()) {
                 slots[have->second].used = n_call + 1;
             }
@@ -302,7 +307,8 @@ struct moe_read_ahead {
                 break_stale(i);
             }
         }
-        for (const request & r : next) {
+        for (size_t i = 0; i < n_next; ++i) {
+            const request & r = next[i];
             if (at.count(r.key())) {
                 continue;
             }

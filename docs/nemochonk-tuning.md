@@ -164,11 +164,28 @@ The largest output value is 7.3. So it is rounding, not a wrong result, but batc
 
 ### Read-ahead
 
-Import used to alternate: wait for the GPU, read the missing experts, upload, compute. The SSD (3.3–3.5 GB/s measured directly) idled during compute and the GPU during reads. Consecutive wide batches need nearly the same experts in the same order, so [`llama-moe-read-ahead.h`](../engines/nemochonk/src/llama-moe-read-ahead.h) remembers which read followed which and reads up to 512 MiB ahead into pinned memory (`LLAMA_MOE_CACHE_READ_AHEAD_MIB`, 0 turns it off). Data is found by file offset, so a wrong guess only costs a read. Batches under 1,024 tokens use the old path: guessing for a 138-token follow-up doubled its time.
+Import used to alternate: wait for the GPU, read the missing experts, upload, compute. The SSD (3.3–3.5 GB/s measured directly) idled during compute and the GPU during reads. Consecutive wide batches need nearly the same experts, layer by layer, so [`llama-moe-read-ahead.h`](../engines/nemochonk/src/llama-moe-read-ahead.h) reads the [expected ones](#the-pool-follows-the-text) up to 512 MiB ahead into pinned memory (`LLAMA_MOE_CACHE_READ_AHEAD_MIB`, 0 turns it off). Data is found by file offset, so a wrong guess only costs a read. Batches under 1,024 tokens use the old path: guessing for a 138-token follow-up doubled its time.
 
 The first batch has no batch before it, so it starts from a guess: every expert that the pool lacks, in the order of the layers. An 8K import takes [6.6 instead of 6.9 s](../results/nemochonk-balance.jsonl) in three pairs. It has to read 16.3 GiB, so the SSD now sets its time. Filling the ring at startup as well made it slower (7.3 s, twice); the cause was not traced.
 
 A 57K import went from 70.3 to 54.1–54.6 s with identical tokens and log-probabilities; 256 MiB gave 57.5 and 1 GiB no gain over 512. In 50K to 180K sessions [74–87% of the reads finish before they are needed](../results/nemochonk-read-ahead.jsonl). A 100K import waits for reads 12 s at 131,072 and 24 s at 204,800 with its smaller pool; the rest is mostly uploads and compute. A stress test with 2 to 256 slots, random orders and failing reads compared 10,200 experts with the file without a mismatch.
+
+### The pool follows the text
+
+The host pool holds about 68% of the experts (61% at 204,800) and starts with the lowest-numbered ones of each layer. A wide batch selects only about 447 of a layer's 512 experts, and the import sees which ones the text uses most. It reads the others from the SSD anyway, so patch `0010` copies often used ones from the read-ahead ring over the least used of the same layer. It counts selections with a half-life of 16K tokens. The counts also order the first evictions of the reply, and tell the read-ahead what to expect: experts outside the pool with more than 0.7 expected uses in the next batch.
+
+| | Fixed pool | Following the text |
+|---|---:|---:|
+| Read from the SSD, first turn of the 100K session, 204,800 | 316 GB | 276 GB |
+| Read from the SSD, first turn of the 100K session, 131,072 | 262 GB | **218 GB** |
+| 98K import at 131,072 | 83.9 s | 84.0 s |
+| First 100 tokens after it | 23.3 tok/s | **29.5 tok/s** |
+| First reply in the 100K session, 204,800 | 28.3 tok/s | 31.1 tok/s |
+| First reply in the 100K session, 131,072 | 31.1 tok/s | 34.9 tok/s |
+
+The import itself needs a third less from the SSD (136 instead of 204 GiB at 98K), but wrong guesses take back part of that. [Greedy output is identical](../results/nemochonk-pool-adoption.jsonl). Later replies did not change, because by then LRU has found the same experts, and import times hardly did, because the GPU sets them now. Remembering which read followed which, as before, no longer worked once the pool changed: 20,012 instead of 6,063 unexpected reads at 57K.
+
+This code overwrites weights in memory. A copy waits until the uploads that used the old data are done. A one-off build compared every pooled tensor with the file after seven imports, with one and two early uploads, a ring of four slots and four imports on one server: no difference. `LLAMA_MOE_CACHE_ADOPT=0` keeps the pool as it is.
 
 ### Overlapped uploads
 
@@ -209,7 +226,7 @@ Fresh server per run, one run each, greedy, 180 W and a 1,440 MHz clock cap:
 
 The import gain outweighs the decode loss until a session has generated roughly 5,000 to 10,000 tokens. At 224 MiB most layer groups got no slots, nothing was borrowed, and a 98K import took 216 s with 4.6 tok/s after it.
 
-**Ring size.** With both overlapped, reads limit the import, and a 1 GiB [read-ahead](#read-ahead) ring takes 98K from 86.7 to 84.2 s; 2 GiB gives 85.3. With the up experts only it changed nothing at 131,072 (96.0 and 96.1 s), but at 204,800, where the pool is smaller, it takes 100K from 106.7 to 100.0 s. At 65,536 it saves 0.4 s on 50K and causes [180 to 520 MiB of swapping](long-agent.md#50k-to-180k-sessions). So only slots above 65,536 use it.
+**Ring size.** A 1 GiB [read-ahead](#read-ahead) ring instead of 512 MiB shortens long imports by about 2 s at 131,072 and by 7 s at 204,800, where the pool is smaller. In the slots with the 22,528 MiB pool it also [causes 180 to 600 MiB of swapping](long-agent.md#50k-to-180k-sessions), so only 204,800 uses it.
 
 **Width 5120 at 131,072** needs as much scratch with the up experts only as 4096 with both, and is slower: 90.0 against 86.7 s.
 

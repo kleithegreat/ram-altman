@@ -75,17 +75,19 @@ All tool calls, joins, held-out recalls and rewinds passed. **Import is dominate
 
 "Before" is the previous default for the same slot, including its width. All tool calls, recalls, repairs and rewinds passed. At 204,800 the smaller pool decodes 6–9% slower than 22,528 MiB did at the same width.
 
-**Now**, with [overlapped uploads](nemochonk-tuning.md#overlapped-uploads), [slots for every layer](nemochonk-tuning.md#slots-for-every-layer) and the [short-batch fix](nemochonk-tuning.md#short-batches): same prompts, seed, widths and pools, [one session each](../results/nemochonk-overlap-sessions.jsonl) (`balance-final`). These also ran under a **1,440 MHz clock cap** that the sessions above did not have, so the gain is understated.
+**Now**, with [overlapped uploads](nemochonk-tuning.md#overlapped-uploads), [slots for every layer](nemochonk-tuning.md#slots-for-every-layer), the [short-batch fix](nemochonk-tuning.md#short-batches) and a [pool that follows the text](nemochonk-tuning.md#the-pool-follows-the-text): same prompts, seed, widths and pools, [one session each](../results/nemochonk-overlap-sessions.jsonl) (`pool-final`). These also ran under a **1,440 MHz clock cap** that the sessions above did not have, so the gain is understated.
 
-| Prompt / slot | Import s | Before | SSD read GB | Decode tok/s | Follow-up prefill s | Swap MiB |
-|---|---:|---:|---:|---:|---:|---:|
-| 8,051 / 65,536 | 7.3 | 8.4 | 36 | 38–51 | 0.4–0.5 | 44 |
-| 50,041 / 65,536 | **36.8** | 45.1 | 105 | 35–46 | 0.4–0.5 | 0 |
-| 100,045 / 131,072 | **85.6** | 105.5 | 262 | 31–41 | 0.4–0.5 | 0 |
-| 100,045 / 204,800 | **99.0** | 113.6 | 316 | 28–38 | 0.4–0.6 | 0 |
-| 180,043 / 204,800 | **205.9** | 231.9 | 551 | 26–30 | 0.4–0.6 | 0 |
+| Prompt / slot | Import s | Before | SSD read GB | First reply tok/s | Later replies tok/s | Follow-up prefill s | Swap MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 8,051 / 65,536 | 7.5 | 8.4 | 30 | 44 | 45–51 | 0.4–0.5 | 45 |
+| 50,041 / 65,536 | **35.6** | 45.1 | 87 | 39 | 41–46 | 0.4–0.7 | 131 |
+| 100,045 / 131,072 | **86.2** | 105.5 | 217 | 35 | 37–41 | 0.4–0.5 | 0 |
+| 100,045 / 204,800 | **97.2** | 113.6 | 276 | 31 | 34–37 | 0.4–0.6 | 0 |
+| 180,043 / 204,800 | **203.7** | 231.9 | 485 | 28 | 28–30 | 0.4–0.6 | 0 |
 
-All sessions passed every check, including 11/11 on the repair. The 131,072 session exceeded the 8% outside-CPU gate (9.2%). Per-process accounting put 1.7% of the CPU on `kcompactd0`, the kernel's memory compaction, and at most 0.1% on any program. A 1 GiB read-ahead ring at 65,536 positions caused 180 to 520 MiB of swapping in both sessions, so that slot keeps 512 MiB.
+All sessions passed every check, including 11/11 on the repair. Two choices avoid swapping at 131,072: a 512 MiB read-ahead ring (1 GiB imported in 84.5 s but swapped 500 to 600 MiB) and keeping the 22,528 MiB pool (21,504 decoded 3 to 5% slower).
+
+An 8K session right after a package build took 9.1 s and tripped the outside-CPU gate at 28%; the repeat above was quiet.
 
 ## Evidence contract
 

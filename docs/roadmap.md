@@ -8,10 +8,10 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 | NemoChonk now | Import | Decode | Follow-up starts in |
 |---|---:|---:|---:|
-| 50K prompt, 65,536 slot | 37 s | 35–46 tok/s | 0.4–0.5 s |
-| 100K prompt, 131,072 slot | 86 s | 31–41 tok/s | 0.4–0.5 s |
-| 100K prompt, 204,800 slot | 99 s | 28–38 tok/s | 0.4–0.6 s |
-| 180K prompt, 204,800 slot | 206 s | 26–30 tok/s | 0.4–0.6 s |
+| 50K prompt, 65,536 slot | 36 s | 39–46 tok/s | 0.4–0.7 s |
+| 100K prompt, 131,072 slot | 86 s | 35–41 tok/s | 0.4–0.5 s |
+| 100K prompt, 204,800 slot | 97 s | 31–37 tok/s | 0.4–0.6 s |
+| 180K prompt, 204,800 slot | 204 s | 28–30 tok/s | 0.4–0.6 s |
 
 [One session each](long-agent.md#50k-to-180k-sessions): UD-Q2_K_XL `230bd636…`, engine `e251ff1f` plus [our patches](../engines/nemochonk/README.md), embedded template, no PLE or speculation, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005, seed 42. Measured with `gpu_unlock` off, 2133 MT/s memory, a 180 W limit and a 1,440 MHz clock cap, so they are provisional: re-measure after a host setting changes. Cascade has no speed baseline.
 
@@ -23,8 +23,8 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 In priority order; the [optimization order](#optimization-order) and [adaptive orchestration](#adaptive-orchestration) sections hold the reasoning. Remove an item when its result is in `results/` and the relevant guide.
 
-1. **Pool size.** Imports are now close to what the SSD can deliver, so the host pool decides their speed: each GiB not in it is read again for every batch. Measure how much import and decode lose with a smaller pool that leaves more RAM to the desktop, and whether anything larger fits without swapping. *Done when* each slot's default is backed by a paired run.
-2. **First reply after an import.** It decodes 10–25% slower than later ones, because the import overwrites the borrowed slots. Test refilling them from the pool with the most used experts before the first token. *Done when* paired sessions show a gain, or it is rejected.
+1. **SSD reads during replies.** Import times are now set mostly by the GPU, but replies still wait for the SSD: at 50K, before the pool [followed the text](nemochonk-tuning.md#the-pool-follows-the-text), about 7 of 28 s. That change cut decode reads by only 5–6%, against 25% in a replay without prefetching. Find out how many of these reads the prefetch causes, then test fewer guesses or keeping the counts through the reply. *Done when* a paired session decodes faster, or the reads are shown to be needed.
+2. **Smaller pool.** 21,504 instead of 22,528 MiB costs 3–5% of decode at 131,072. Measure the curve only if the desktop needs the RAM.
 3. **Adaptive orchestration.** Follow the [decision table](#adaptive-orchestration): log pool waits and borrowed slots per turn first, then shadow-score policies. *Done when* a policy beats the best fixed setting on held-out sessions, or is rejected.
 4. **Cascade 3, agent work only.** [IQ4_NL](cascade.md#180-w-cache-comparison--23-december) passed retrieval at 3072 MiB but hit the token cap before calling the tool at 4864. Explain the divergence, then compare Q5_0 at the passing budget.
 
