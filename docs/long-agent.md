@@ -63,16 +63,17 @@ For serial runs, `nix develop -c bench/agent_wave.sh nemochonk build/nemo-wave s
 
 All tool calls, joins, held-out recalls and rewinds passed. **Import is dominated by reads per batch**: about 9 GB per 2,048 tokens and 11 GB per 4,096, close to the 10 GB of experts that do not fit in the pool. Two repeats of the 50K import at 2048 took 92.3 and 92.4 s. An earlier 50K session with the automatic pool imported in 53.8 s but was killed after its first turn by Claude Code's low-memory guard, not by the engine or a host fault.
 
-**After the [scratch savings](nemochonk-tuning.md#scratch)**, same prompts, seed and host settings, `--budget` with the automatic 22,528 MiB pool, [one session each](../results/nemochonk-slices.jsonl):
+**Now**, with the [scratch savings](nemochonk-tuning.md#scratch) and [read-ahead](nemochonk-tuning.md#read-ahead): same prompts, seed and host settings, `--budget` with the automatic pool, [one session each](../results/nemochonk-read-ahead.jsonl).
 
-| Prompt / slot | Width | Import s | Before | SSD read GB | Decode tok/s | Follow-up prefill s | Repair |
-|---|---:|---:|---:|---:|---:|---:|---|
-| 50,041 / 65,536 | 6144 | 54.8 | 63.2 | 100 | 37–49 | 0.3–0.5 | 11/11 |
-| 100,045 / 131,072 | 4096 | 135.8 | 154.4–155.3 | 247 | 33–41 | 0.3–0.5 | 11/11 |
-| 100,045 / 204,800 | 4096 | 136.4 | 194.0 | 250 | 34–40 | 0.9–1.0 | 11/11 |
-| 180,043 / 204,800 | 4096 | **275.3** | 382.1 | 432 | 28–31 | 0.8 | 11/11 |
+| Prompt / slot | Width | Pool MiB | Import s | Before | SSD read GB | Decode tok/s | Follow-up prefill s | Repair |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| 8,051 / 65,536 | 6144 | 22,528 | 8.4 | 9.5 | 33 | 41–54 | 0.4–0.5 | 11/11 |
+| 50,041 / 65,536 | 6144 | 22,528 | 45.1 | 63.2 | 104 | 37–48 | 0.3–0.5 | 11/11 |
+| 100,045 / 131,072 | 4096 | 22,528 | 105.5 | 154.4–155.3 | 260 | 33–41 | 0.4–0.5 | 11/11 |
+| 100,045 / 204,800 | 4096 | 20,480 | **113.6** | 194.0 | 317 | 31–38 | 0.8–0.9 | 11/11 |
+| 180,043 / 204,800 | 4096 | 20,480 | **231.9** | 382.1 | 545 | 26–30 | 0.8–0.9 | 11/11 |
 
-"Before" is the previous default width of the same slot. All tool calls, recalls, repairs and rewinds passed.
+"Before" is the previous default for the same slot, including its width. All tool calls, recalls, repairs and rewinds passed. At 204,800 the smaller pool decodes 6–9% slower than 22,528 MiB did at the same width.
 
 ## Evidence contract
 

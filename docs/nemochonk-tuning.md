@@ -104,11 +104,17 @@ At long context the compute buffer, not the cache, limited the width. An allocat
 
 **Exactness.** Greedy tokens and top-5 log-probabilities are identical to the previous package at 16K, 27K and 57K prompts, [at equal cache sizes](../results/nemochonk-slices.jsonl). The cache size itself changes the numbers: the *previous* package differs from itself between 764 and 1,650 MiB, from the first token (by 0.07), and each size repeats exactly. The cause is not traced; turning fusion off does not remove it. The freed memory enlarges the automatic cache, so default replies can change. Fix `--moe-cache-mib` when comparing builds.
 
-**Swap.** At 204,800/4096 the host buffers are largest. With a 22,528 MiB pool about 1 GB of the server was swapped out during import and follow-ups took 1.7–3.2 s, so the automatic pool stops at 20,480 MiB there: 0.8 s and no swap. **Do not forbid swap for the server** (`MemorySwapMax=0`). It fixed the follow-ups in five sessions, then the kernel [killed the server](../results/nemochonk-slices.jsonl) at 100K with 3.9 GB of file cache still reclaimable: `vm.swappiness` is 180 here for zram, so reclaim went for memory that was not allowed to move.
+**Swap.** At 204,800/4096 the host buffers are largest. With a 22,528 MiB pool about 1 GB of the server was swapped out during import and follow-ups took 1.7–3.2 s, so the automatic pool stops at 20,480 MiB there: 0.8 s and no swap. **Do not forbid swap for the server** (`MemorySwapMax=0`). It fixed the follow-ups in three sessions, then the kernel [killed the server](../results/nemochonk-slices.jsonl) at 100K with 3.9 GB of file cache still reclaimable: `vm.swappiness` is 180 here for zram, so reclaim went for memory that was not allowed to move.
 
 **Width 6144 at 65,536** imports 50K in 54.6–54.8 s against 63.2, but 8K in 9.8 against 9.5, so only `--budget` above 32,768 selects it.
 
 **Rejected: sparse attention.** Passing the 2,048-cell limit to upstream's sparse kernel made a 57K import 4% faster and did not speed up decode, but two runs differed by up to 0.19 in log-probability; dense attention repeats exactly.
+
+### Read-ahead
+
+Import used to alternate: wait for the GPU, read the missing experts, upload, compute. The SSD (3.3–3.5 GB/s measured directly) idled during compute and the GPU during reads. Consecutive wide batches need nearly the same experts in the same order, so [the patch](../engines/nemochonk/engine.patch) (`llama-moe-read-ahead.h`) remembers which read followed which and reads up to 512 MiB ahead into pinned memory (`LLAMA_MOE_CACHE_READ_AHEAD_MIB`, 0 turns it off). Data is found by file offset, so a wrong guess only costs a read. Batches under 1,024 tokens use the old path: guessing for a 138-token follow-up doubled its time.
+
+A 57K import went from 70.3 to 54.1–54.6 s with identical tokens and log-probabilities; 256 MiB gave 57.5 and 1 GiB no gain over 512. In 50K to 180K sessions [74–87% of the reads finish before they are needed](../results/nemochonk-read-ahead.jsonl). A 100K import waits for reads 12 s at 131,072 and 24 s at 204,800 with its smaller pool; the rest is mostly uploads and compute. A stress test with 2 to 256 slots, random orders and failing reads compared 10,200 experts with the file without a mismatch.
 
 ### Earlier width comparison
 
