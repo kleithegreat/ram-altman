@@ -20,7 +20,7 @@ index 4f6a1f6..e17de44 100644
  
      return true;
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
-index 94653e7..85f8de9 100644
+index 57ab500..2c6faf1 100644
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
 @@ -7,6 +7,7 @@
@@ -31,7 +31,7 @@ index 94653e7..85f8de9 100644
  
  #include "ggml.h"
  #include "ggml-cpp.h"
-@@ -1245,12 +1246,41 @@ struct llama_moe_cache::impl {
+@@ -1246,12 +1247,71 @@ struct llama_moe_cache::impl {
      } hp;
  
      std::unique_ptr<moe_cache_reader> reader;
@@ -47,33 +47,63 @@ index 94653e7..85f8de9 100644
 +        if (!read_ahead || !read_ahead->ok) {
 +            return false;
 +        }
++        if (read_ahead->follow.empty()) {
++            prime_ahead();
++        }
 +        std::vector<moe_read_ahead::piece> pieces;
 +        for (const auto & u : uploads) {
-+            const auto * f = reader->find(u.src, u.size);
-+            if (f == nullptr || f->align > 4096) {
++            if (!ahead_pieces(u, u.dst->nb[2], pieces)) {
 +                return false;
-+            }
-+            const size_t es = u.dst->nb[2];
-+            for (size_t done = 0; done < u.size; ) {
-+                // the reads start at each expert, so that they do not depend on its neighbors
-+                const size_t left  = std::min(u.size - done, es - (u.offs + done) % es);
-+                const size_t offs  = (u.src - f->addr) + done;
-+                const size_t skew  = offs & (f->align - 1);
-+                const size_t n     = std::min(left, moe_read_ahead::slot_size - skew);
-+                const size_t size  = GGML_PAD(skew + n, f->align);
-+                const size_t start = offs - skew;
-+                pieces.push_back({ { f->fd, start, size, std::min(size, f->size - start), f->align }, u.dst, u.offs + done, u.src + done, skew, n });
-+                done += n;
 +            }
 +        }
 +        read_ahead->upload(backend, pieces);
 +        return true;
 +    }
 +
++    bool ahead_pieces(const moe_cache_reader::range & u, size_t es, std::vector<moe_read_ahead::piece> & pieces) const {
++        const auto * f = reader->find(u.src, u.size);
++        if (f == nullptr || f->align > 4096) {
++            return false;
++        }
++        for (size_t done = 0; done < u.size; ) {
++            // the reads start at each expert, so that they do not depend on its neighbors
++            const size_t left  = std::min(u.size - done, es - (u.offs + done) % es);
++            const size_t offs  = (u.src - f->addr) + done;
++            const size_t skew  = offs & (f->align - 1);
++            const size_t n     = std::min(left, moe_read_ahead::slot_size - skew);
++            const size_t size  = GGML_PAD(skew + n, f->align);
++            const size_t start = offs - skew;
++            pieces.push_back({ { f->fd, start, size, std::min(size, f->size - start), f->align }, u.dst, u.offs + done, u.src + done, skew, n });
++            done += n;
++        }
++        return true;
++    }
++
++    // the first large batch has no batch before it: expect all the experts that the pool lacks, in the order of the layers
++    void prime_ahead() {
++        std::vector<moe_read_ahead::piece> pieces;
++        for (size_t il = 0; il < layers.size(); ++il) {
++            const layer & l = layers[il];
++            if (l.ig < 0 || pool->class_of[il] < 0) {
++                continue;
++            }
++            for (size_t ip = 0; ip < l.experts.size(); ++ip) {
++                const ggml_tensor * w = l.experts[ip];
++                const size_t es = w->nb[2];
++                for (int32_t e = 0; e < (int32_t) w->ne[2] && !pins.has(w); ++e) {
++                    if (pool->data((int32_t) il, e, ip) == nullptr && !ahead_pieces({ nullptr, e*es, (const uint8_t *) w->data + e*es, es }, es, pieces)) {
++                        return;
++                    }
++                }
++            }
++        }
++        read_ahead->prime(pieces);
++    }
++
      // LLAMA_MOE_CACHE_TRACE: the selected experts of each slot lookup, for a simulator of the cache
      FILE * trace = nullptr;
  
-@@ -1780,6 +1810,15 @@ struct llama_moe_cache::impl {
+@@ -1792,6 +1852,15 @@ struct llama_moe_cache::impl {
                      if (reader->stages.empty()) {
                          reader.reset();
                      }
@@ -89,7 +119,7 @@ index 94653e7..85f8de9 100644
                  }
              }
          }
-@@ -3465,6 +3504,10 @@ struct llama_moe_cache::impl {
+@@ -3477,6 +3546,10 @@ struct llama_moe_cache::impl {
              LLAMA_LOG_INFO("llama_moe_cache: host pool: %zu experts from memory, %zu read (%.2f MiB), %.1f us of waiting per read, %zu prefetched (%.2f MiB)\n",
                  pool->n_hit, pool->n_read, pool->bytes_read/1024.0/1024.0, (double) pool->t_read/std::max<size_t>(1, pool->n_read), n_prefetched, stats_prefetch/1024.0/1024.0);
          }
@@ -100,7 +130,7 @@ index 94653e7..85f8de9 100644
          if (reader) {
              LLAMA_LOG_INFO("llama_moe_cache: direct I/O: %.2f MiB read%s\n", reader->bytes/1024.0/1024.0, reader->ok ? "" : ", disabled after a failed read");
          }
-@@ -3784,13 +3827,16 @@ bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, s
+@@ -3796,13 +3869,16 @@ bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, s
      return true;
  }
  
@@ -119,7 +149,7 @@ index 94653e7..85f8de9 100644
          pimpl->uploads.clear();
      }
  }
-@@ -3870,6 +3916,9 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
+@@ -3882,6 +3958,9 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
      if (pimpl->hp.buf) {
          res[ggml_backend_buffer_get_type(pimpl->hp.buf.get())] += pimpl->hp.size;
      }

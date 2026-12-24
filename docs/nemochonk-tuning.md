@@ -123,6 +123,18 @@ At long context the compute buffer, not the cache, limited the width. An allocat
 
 Setting: 65,536 positions, width 4096, pool off, 1,024 MiB cache.
 
+### Slots for every layer
+
+During generation the import's scratch holds expert slots. Layers are grouped by quantization, and the patch used to leave one layer of each group in the fixed cache and let only large groups lend. So 10 of 28 layers shared the fixed cache, however small it was. Now a group can move whole, keeping only the 10 slots that one token needs, and a group that would get less than about one layer's share gets none instead of wasting it.
+
+| Slot / width, early uploads | Slots per layer before: lent / fixed | Now |
+|---|---:|---:|
+| 204,800 / 4096, up only | 87 / 21 | 65 / 44 |
+| 131,072 / 4096, both | 90 / 29 | 70 / 51 |
+| 65,536 / 6144, both | 101 / 23 | 74 / 51 |
+
+Decode is [1 to 3% faster](../results/nemochonk-balance.jsonl) on average in each of three sessions, and no slower in any of their 15 turns. Greedy output is identical to the build before.
+
 ### Short batches
 
 llama-server ends every prompt with a batch of up to 4 or 5 tokens, which can need 50 experts per layer. A layer with fewer slots cannot use the cache for it, and with `GGML_OP_OFFLOAD_MIN_BATCH=6` such a batch was too small for the GPU. Those layers ran **on the CPU, reading experts through the file mapping**. A hash of every node's output found it: with a 1,024 MiB cache the first real difference is `ffn_moe_up-3` in the last 4 tokens, where four layers with 31 slots ran on the CPU. With 1,664 MiB they had 41 slots and none did.
@@ -154,13 +166,15 @@ The largest output value is 7.3. So it is rounding, not a wrong result, but batc
 
 Import used to alternate: wait for the GPU, read the missing experts, upload, compute. The SSD (3.3–3.5 GB/s measured directly) idled during compute and the GPU during reads. Consecutive wide batches need nearly the same experts in the same order, so [`llama-moe-read-ahead.h`](../engines/nemochonk/src/llama-moe-read-ahead.h) remembers which read followed which and reads up to 512 MiB ahead into pinned memory (`LLAMA_MOE_CACHE_READ_AHEAD_MIB`, 0 turns it off). Data is found by file offset, so a wrong guess only costs a read. Batches under 1,024 tokens use the old path: guessing for a 138-token follow-up doubled its time.
 
+The first batch has no batch before it, so it starts from a guess: every expert that the pool lacks, in the order of the layers. An 8K import takes [6.6 instead of 6.9 s](../results/nemochonk-balance.jsonl) in three pairs. It has to read 16.3 GiB, so the SSD now sets its time. Filling the ring at startup as well made it slower (7.3 s, twice); the cause was not traced.
+
 A 57K import went from 70.3 to 54.1–54.6 s with identical tokens and log-probabilities; 256 MiB gave 57.5 and 1 GiB no gain over 512. In 50K to 180K sessions [74–87% of the reads finish before they are needed](../results/nemochonk-read-ahead.jsonl). A 100K import waits for reads 12 s at 131,072 and 24 s at 204,800 with its smaller pool; the rest is mostly uploads and compute. A stress test with 2 to 256 slots, random orders and failing reads compared 10,200 experts with the file without a mismatch.
 
 ### Overlapped uploads
 
 With read-ahead, an import still alternated between uploading and computing. [Profile](../results/nemochonk-overlap.jsonl) of a 57K import at 131,072/4096: 27.6 s of compute before the first upload of each layer (mostly attention), 10.1 s uploading up experts, 4.5 s of up products, 10.9 s uploading down experts.
 
-Wide batches now do what single tokens already did: the router selects first, then the experts upload on a second stream while the attention runs (patch `0009`). The copies must therefore be allocated before the attention. `LLAMA_MOE_CACHE_EARLY_UPLOAD` says how many of a layer's two expert tensors do this; the launcher uses 1, and 2 only when the 660 MiB of extra scratch still leaves a 1,024 MiB cache (65,536 at width 4096).
+Wide batches now do what single tokens already did: the router selects first, then the experts upload on a second stream while the attention runs (patch `0009`). The copies must therefore be allocated before the attention. `LLAMA_MOE_CACHE_EARLY_UPLOAD` says how many of a layer's two expert tensors do this; the launcher uses 2 when the 660 MiB of extra scratch still leaves a 512 MiB cache, which is everywhere but at 204,800.
 
 Fresh server per run, one run each, greedy, 180 W and a 1,440 MHz clock cap:
 
@@ -186,11 +200,38 @@ Fresh server per run, one run each, greedy, 180 W and a 1,440 MHz clock cap:
 | 131,072 / 4096 | 3,005 | 3,004 | 3,664 |
 | 204,800 / 4096 | 3,581 | 3,580 | 4,240 |
 
-**Both is not better when it squeezes the fixed cache.** Generation borrows the extra scratch back, but only for layers that can be lent. In sessions at 65,536/6144 the other layers fell from 70 to 23 slots: the first reply decoded at 35.2 instead of 39.8 tok/s, and follow-ups took 0.8–3.6 s instead of 0.3–0.5 because of [short batches](#short-batches) and swapping. At 65,536/4096 a 1,536 MiB cache remains, and decode and follow-ups are unchanged. Below 512 MiB it breaks: at 224 MiB most layer groups got no slots, nothing was borrowed, and a 98K import took 216 s with 4.6 tok/s after it.
+**A small fixed cache is fine now, but not below 512 MiB.** Overlapping both leaves 704 MiB at 131,072 and 576 MiB at 65,536/6144. That first made follow-ups take 0.7–3.6 s and decode 6–11% slower, because of [short batches](#short-batches) on the CPU and [slots that were unevenly divided](#slots-for-every-layer). With both fixed, one session each:
 
-**Read-ahead** of 1 GiB instead of 512 MiB takes a 100K import at 204,800 from 106.7 to 100.0 s, because the smaller pool leaves more to read. At 131,072 it changes nothing (96.0 and 96.1 s), so only 204,800 uses it.
+| Session | Up only: import | Both: import | Decode, 5 turns | Follow-ups |
+|---|---:|---:|---:|---|
+| 50K, 65,536 / 6144 | 41.0 s | **37.4 s** | 3% slower | 0.4–0.5 s |
+| 100K, 131,072 / 4096 | 95.9 s | **89.6 s** | 2% slower | 0.4–0.5 s |
+
+The import gain outweighs the decode loss until a session has generated roughly 5,000 to 10,000 tokens. At 224 MiB most layer groups got no slots, nothing was borrowed, and a 98K import took 216 s with 4.6 tok/s after it.
+
+**Ring size.** With both overlapped, reads limit the import, and a 1 GiB [read-ahead](#read-ahead) ring takes 98K from 86.7 to 84.2 s; 2 GiB gives 85.3. With the up experts only it changed nothing at 131,072 (96.0 and 96.1 s), but at 204,800, where the pool is smaller, it takes 100K from 106.7 to 100.0 s. At 65,536 it saves 0.4 s on 50K and causes [180 to 520 MiB of swapping](long-agent.md#50k-to-180k-sessions). So only slots above 65,536 use it.
+
+**Width 5120 at 131,072** needs as much scratch with the up experts only as 4096 with both, and is slower: 90.0 against 86.7 s.
 
 **Width 3072 at 204,800** has room for both, but took 111 s against 95 s at width 4096 with the up experts only.
+
+### Where import time goes now
+
+[Kernel timeline](../results/nemochonk-import-profile.jsonl) of a 98K import at 131,072/4096 with the up experts overlapped (94.8 s with the profiler attached, 91.5 s of it in the window):
+
+| Part | Seconds |
+|---|---:|
+| Kernels running | 69.2 |
+| – expert and other quantized products | 20.8 |
+| – attention | 13.2 |
+| – recurrent layers (gated delta net) | 9.3 |
+| – attention indexer | 6.8 |
+| – everything else | 19.1 |
+| Compute waiting before an expert product, while its experts upload | 14.8 |
+| Compute waiting before an expert product, no upload running | 5.0 |
+| Other gaps | 2.5 |
+
+No kernel dominates, so a **sparse attention kernel is not worth writing**: removing attention entirely would save 14%. The largest single item is the second expert upload, which overlapping both tensors removes.
 
 ### Earlier width comparison
 

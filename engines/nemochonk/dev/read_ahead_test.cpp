@@ -56,6 +56,19 @@ int main(int argc, char ** argv) {
             if (!ahead.init(ggml_backend_get_device(backend), n_slots*moe_read_ahead::slot_size)) {
                 return 2;
             }
+            if (!fail) { // a first guess with experts that no batch uses, the weights in reverse
+                std::vector<moe_read_ahead::piece> guess;
+                for (int weight = n_weight; weight-- > 0; ) {
+                    for (int e = 0; e < n_expert; ++e) {
+                        const size_t offs = offset_of(weight, e);
+                        const size_t skew = offs % page;
+                        const size_t n    = std::min(expert_size, moe_read_ahead::slot_size - skew);
+                        const size_t size = GGML_PAD(skew + n, page);
+                        guess.push_back({ { direct, offs - skew, size, std::min(size, size_t(st.st_size) - (offs - skew)), page }, dst, 0, nullptr, skew, n });
+                    }
+                }
+                ahead.prime(guess);
+            }
             for (int i = 0; i < n_batch*n_weight; ++i) {
                 const int batch  = i/n_weight;
                 const int weight = batch == 4 ? int(rng() % n_weight) : i % n_weight; // one batch in random order

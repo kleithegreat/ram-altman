@@ -205,10 +205,10 @@ index e17de44..1c62b1f 100644
  
      return true;
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
-index 85f8de9..03feb8f 100644
+index 2c6faf1..0d5564c 100644
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
-@@ -1134,6 +1134,7 @@ struct llama_moe_cache::impl {
+@@ -1135,6 +1135,7 @@ struct llama_moe_cache::impl {
          ggml_tensor * mark     = nullptr;   // F32 [1] in host memory, its data is not used (see build_mark)
          ggml_tensor * miss_map = nullptr;   // I32 [1, n_expert] in host memory: the slots of the experts being uploaded, -1 for the others
          std::vector<int32_t> miss_experts;  // experts set in miss_map
@@ -216,7 +216,7 @@ index 85f8de9..03feb8f 100644
          mutable const ggml_tensor * guess = nullptr; // I32 in the last graph: the experts that layer il_guess may select, set by build_mark
          mutable int32_t il_guess = -1;
          bool two_pass = false;              // the last graph computes the cached experts before the uploaded ones, set by build_lookup
-@@ -1190,6 +1191,8 @@ struct llama_moe_cache::impl {
+@@ -1191,6 +1192,8 @@ struct llama_moe_cache::impl {
      size_t  stats_prefetch = 0;   // bytes
      bool    prefetching  = false; // since the last lookup that waited for the uploads
      int32_t marked_il = -1; // layer whose selection was marked, until its lookup
@@ -225,7 +225,7 @@ index 85f8de9..03feb8f 100644
      std::unordered_map<const ggml_tensor *, int32_t> mark_of; // mark -> layer
      std::unordered_map<const ggml_tensor *, int32_t> miss_of; // miss map -> layer
      std::function<void()> finish_uploads; // of the last lookup, for the second pass
-@@ -1516,6 +1519,8 @@ struct llama_moe_cache::impl {
+@@ -1547,6 +1550,8 @@ struct llama_moe_cache::impl {
                  use_async = use_async && d.copy_backend && d.ids_backend && d.ev_ids && d.ev_upload;
              }
              use_two_pass = use_async && atoi(env_async) >= 2;
@@ -234,7 +234,7 @@ index 85f8de9..03feb8f 100644
              const char * env_guess = getenv("LLAMA_MOE_CACHE_GUESS");
              n_guess = use_async && env_guess != nullptr ? atoi(env_guess) : 0;
              if (const char * env = getenv("LLAMA_MOE_CACHE_PREFETCH")) {
-@@ -2791,7 +2796,25 @@ struct llama_moe_cache::impl {
+@@ -2833,7 +2838,25 @@ struct llama_moe_cache::impl {
          return b.scales[kind];
      }
  
@@ -261,7 +261,7 @@ index 85f8de9..03feb8f 100644
          const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
          if (it_dev == devices.end()) {
              return 0;
-@@ -2828,7 +2851,7 @@ struct llama_moe_cache::impl {
+@@ -2870,7 +2893,7 @@ struct llama_moe_cache::impl {
          ggml_tensor * dst_view = ggml_view_3d(ctx_views.get(), dst,  dst->ne[0],  dst->ne[1],  n, dst->nb[1],  dst->nb[2],  e*dst->nb[2]);
          ggml_backend_view_init(src_view);
          ggml_backend_view_init(dst_view);
@@ -270,7 +270,7 @@ index 85f8de9..03feb8f 100644
  
          stats_copy.hits  += n;
          stats_copy.bytes += ggml_nbytes(src_view);
-@@ -2841,6 +2864,22 @@ struct llama_moe_cache::impl {
+@@ -2883,6 +2906,22 @@ struct llama_moe_cache::impl {
              layers[il].guess    = guess;
              layers[il].il_guess = il_guess;
          }
@@ -293,7 +293,7 @@ index 85f8de9..03feb8f 100644
          ggml_tensor * slot_map = get_slot_map(il, selected->ne[1], selected->ne[0], false);
          if (slot_map == nullptr || layers[il].mark == nullptr || (is_borrowed(layers[il].ig) && !build_has_banks(groups[layers[il].ig].id))) {
              return;
-@@ -3793,8 +3832,24 @@ int32_t llama_moe_cache::n_guess() const {
+@@ -3835,8 +3874,24 @@ int32_t llama_moe_cache::n_guess() const {
      return pimpl->n_guess;
  }
  
@@ -320,7 +320,7 @@ index 85f8de9..03feb8f 100644
  }
  
  bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, size_t offset, size_t size) {
-@@ -3827,15 +3882,15 @@ bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, s
+@@ -3869,15 +3924,15 @@ bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, s
      return true;
  }
  

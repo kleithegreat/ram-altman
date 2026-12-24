@@ -211,6 +211,13 @@ struct moe_read_ahead {
         }
     }
 
+    // a first guess of the order, in a circle
+    void prime(const std::vector<piece> & pieces) {
+        for (size_t i = 0; i < pieces.size(); ++i) {
+            follow[pieces[i].req.key()] = pieces[(i + 1) % pieces.size()].req;
+        }
+    }
+
     // the uploads run on the stream of backend, after those that it already has
     void upload(ggml_backend_t backend, const std::vector<piece> & pieces) {
         n_call++;

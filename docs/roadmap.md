@@ -8,9 +8,9 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 | NemoChonk now | Import | Decode | Follow-up starts in |
 |---|---:|---:|---:|
-| 50K prompt, 65,536 slot | 41 s | 36–47 tok/s | 0.3–0.5 s |
-| 100K prompt, 131,072 slot | 96 s | 32–40 tok/s | 0.4–1.3 s |
-| 100K prompt, 204,800 slot | 100 s | 28–36 tok/s | 0.4–0.6 s |
+| 50K prompt, 65,536 slot | 37 s | 35–46 tok/s | 0.4–0.5 s |
+| 100K prompt, 131,072 slot | 86 s | 31–41 tok/s | 0.4–0.5 s |
+| 100K prompt, 204,800 slot | 99 s | 28–38 tok/s | 0.4–0.6 s |
 | 180K prompt, 204,800 slot | 206 s | 26–30 tok/s | 0.4–0.6 s |
 
 [One session each](long-agent.md#50k-to-180k-sessions): UD-Q2_K_XL `230bd636…`, engine `e251ff1f` plus [our patches](../engines/nemochonk/README.md), embedded template, no PLE or speculation, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005, seed 42. Measured with `gpu_unlock` off, 2133 MT/s memory, a 180 W limit and a 1,440 MHz clock cap, so they are provisional: re-measure after a host setting changes. Cascade has no speed baseline.
@@ -23,11 +23,10 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 In priority order; the [optimization order](#optimization-order) and [adaptive orchestration](#adaptive-orchestration) sections hold the reasoning. Remove an item when its result is in `results/` and the relevant guide.
 
-1. **Profile an import again.** Expert uploads now [overlap the attention](nemochonk-tuning.md#overlapped-uploads), so the old split no longer holds. Take one kernel timeline of a 100K import with `bench/timeline_report.py` and rank what is left: attention, expert products, the second expert upload, waiting for reads. *Done when* the split is in `results/` and names the next target, or shows none is worth it.
-2. **Pool size and width after read-ahead.** Imports wait only 12–24 s for reads at 100K, so a smaller pool may cost little and leave more RAM. Also measure width 6144 at 131,072, which the launcher refuses today for leaving under 512 MiB of cache. *Done when* each slot's default is backed by a paired run.
+1. **Pool size.** Imports are now close to what the SSD can deliver, so the host pool decides their speed: each GiB not in it is read again for every batch. Measure how much import and decode lose with a smaller pool that leaves more RAM to the desktop, and whether anything larger fits without swapping. *Done when* each slot's default is backed by a paired run.
+2. **First reply after an import.** It decodes 10–25% slower than later ones, because the import overwrites the borrowed slots. Test refilling them from the pool with the most used experts before the first token. *Done when* paired sessions show a gain, or it is rejected.
 3. **Adaptive orchestration.** Follow the [decision table](#adaptive-orchestration): log pool waits and borrowed slots per turn first, then shadow-score policies. *Done when* a policy beats the best fixed setting on held-out sessions, or is rejected.
 4. **Cascade 3, agent work only.** [IQ4_NL](cascade.md#180-w-cache-comparison--23-december) passed retrieval at 3072 MiB but hit the token cap before calling the tool at 4864. Explain the divergence, then compare Q5_0 at the passing budget.
-5. **Sparse attention kernel for NemoChonk**, only if item 1 shows attention dominates. Upstream's was [4% faster on import but not repeatable](nemochonk-tuning.md#scratch). Any new kernel is written by a GPT-6.3 Astra subagent.
 
 ## Optimization order
 
