@@ -87,7 +87,7 @@ Upstream lends the scratch to one group of layers. At width 2048 that gave some 
 
 `--long` uses width 2048, because 4096 needs 5.4 GiB of scratch at 204,800 positions. It has since passed [50K, 100K and 180K sessions](long-agent.md#50k-to-180k-sessions).
 
-**131,072 positions, width 3072** (`--context 131072`, or `--budget` 65,537–131,072) imports a 100K prompt a fifth faster than `--long`. [Seven sessions](../results/nemochonk-131k.jsonl), same 100,045-token prompt, seed 42, 23 December, with `gpu_unlock` off, 2133 MT/s and a 180 W cap. Compare rows only with each other:
+**131,072 positions, width 3072** (`--context 131072`, or `--budget` 65,537–131,072) imports a 100K prompt a fifth faster than `--long`. [Eight sessions](../results/nemochonk-131k.jsonl) and the 100K run from the [ladder](../results/agent-ladder-unlock-off.jsonl), same 100,045-token prompt, seed 42, 23 December, with `gpu_unlock` off, 2133 MT/s and a 180 W cap. Compare rows only with each other:
 
 | Slot / width | Pool MiB | Runs | Import s | SSD read GB | Follow-up prefill s | Server swap |
 |---|---:|---:|---:|---:|---:|---|
