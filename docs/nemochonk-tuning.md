@@ -39,7 +39,7 @@ Use `auto`, or `off` when the desktop needs the memory.
 
 `nix run .#nemochonk -- --budget 200000` budgets **all** positions, including template, history, tool results, reasoning and answer. It picks 65,536 positions (width 4096 up to 32,768 requested, 6144 above), 131,072 or 204,800 (both width 4096). Larger requests fail. Upstream fitting is disabled in this mode. This selects an existing profile at startup, not a continuous resize or a guarantee of available VRAM. `--plan` here starts the server with fitting on; it is not a dry run.
 
-For `--budget` with automatic pooling, require 21 GiB (21,504 MiB) `MemAvailable` at launch, which targets a 17 GiB pool after a 4 GiB allowance, up to 22,528 MiB. Otherwise choose off. This was 27 GiB until [paired runs](../results/nemochonk-width-pool.jsonl) showed that a pool of that size beats none (below); smaller pools were not tested here. The allocator recalculates availability later and may allocate less; check the reported actual size. Explicit pool settings and the existing fixed profiles remain controls. See [orchestration](roadmap.md#adaptive-orchestration).
+For `--budget` with automatic pooling, require 21 GiB (21,504 MiB) `MemAvailable` at launch, which targets a 17 GiB pool after a 4 GiB allowance, up to 22,528 MiB (20,480 at 204,800 positions). Otherwise choose off. This was 27 GiB until [paired runs](../results/nemochonk-width-pool.jsonl) showed that a pool of that size beats none (below); smaller pools were not tested here. The allocator recalculates availability later and may allocate less; check the reported actual size. Explicit pool settings and the existing fixed profiles remain controls. See [orchestration](roadmap.md#adaptive-orchestration).
 
 8,051-token agent prompt and two follow-ups, seed 42, 65,536 positions, width 4096, two launches each in mirrored order on 23 December. **`gpu_unlock` off, 2133 MT/s, 180 W**, so compare rows only with each other:
 
@@ -50,7 +50,7 @@ For `--budget` with automatic pooling, require 21 GiB (21,504 MiB) `MemAvailable
 | 20,480 MiB | 10.5 | 34–35 / 53 / 44 | 21.0–21.2 | 7.2–7.4 GB |
 | 22,528 MiB | 9.5 | 40 / 57–58 / 51 | 18.9–19.0 | 5.1–5.2 GB |
 
-All runs started with about 30 GB available, so the pool-off arm had the most page cache it could get. `auto` used to leave only 2.2–2.7 GB, and a [50K session was stopped](long-agent.md#50k-to-180k-sessions) by the host tool's low-memory guard. It now stops at 22,528 MiB; larger pools were not timed against that.
+All runs started with about 30 GB available, so the pool-off arm had the most page cache it could get. `auto` used to leave only 2.2–2.7 GB, and a [50K session was stopped](long-agent.md#50k-to-180k-sessions) by the host tool's low-memory guard. It now stops at 22,528 MiB, or 20,480 at 204,800 positions; larger pools were not timed against that.
 
 ## Decode steps
 
@@ -104,7 +104,7 @@ At long context the compute buffer, not the cache, limited the width. An allocat
 
 **Exactness.** Greedy tokens and top-5 log-probabilities are identical to the previous package at 16K, 27K and 57K prompts, [at equal cache sizes](../results/nemochonk-slices.jsonl). The cache size itself changes the numbers: the *previous* package differs from itself between 764 and 1,650 MiB, from the first token (by 0.07), and each size repeats exactly. The cause is not traced; turning fusion off does not remove it. The freed memory enlarges the automatic cache, so default replies can change. Fix `--moe-cache-mib` when comparing builds.
 
-**Swap.** At 204,800/4096 about 1 GB of the server was swapped out during import and follow-ups took 1.7–3.2 s. With a pool, the launcher now runs the server in a user scope with `MemorySwapMax=0` when `systemd-run` works: 0.8–1.0 s, same import time. Under memory pressure other programs are swapped first, and an oversized pool can end in an out-of-memory kill instead of swapping.
+**Swap.** At 204,800/4096 the host buffers are largest. With a 22,528 MiB pool about 1 GB of the server was swapped out during import and follow-ups took 1.7–3.2 s, so the automatic pool stops at 20,480 MiB there: 0.8 s and no swap. **Do not forbid swap for the server** (`MemorySwapMax=0`). It fixed the follow-ups in five sessions, then the kernel [killed the server](../results/nemochonk-slices.jsonl) at 100K with 3.9 GB of file cache still reclaimable: `vm.swappiness` is 180 here for zram, so reclaim went for memory that was not allowed to move.
 
 **Width 6144 at 65,536** imports 50K in 54.6–54.8 s against 63.2, but 8K in 9.8 against 9.5, so only `--budget` above 32,768 selects it.
 
