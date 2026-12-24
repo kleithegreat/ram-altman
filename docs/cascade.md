@@ -43,12 +43,12 @@ The first turn generated 732 vs 4,096 tokens. The reasoning diverged after 234 c
 - Leave NemoChonk's patch out: early routing depends on its hyper-connections; its IQ3 shapes, pinned pool and borrow budgets do not transfer. The smaller working set might fit in file cache. Leave Qwen's PLE, sparse indexer, scratch hooks and speculative paths retired. Consider a generic transfer change only after profiling, one patch at a time.
 
 ```sh
-python3 tools/cascade.py                     # headers only
+python3 engines/cascade/quants.py                     # headers only
 nix build .#server-cascade -o build/server-cascade
-export MODEL="$(python3 tools/cascade.py --fetch FiskQ-IQ4_NL)"  # full file; verify before timing
+export MODEL="$(python3 engines/cascade/quants.py --fetch FiskQ-IQ4_NL)"  # full file; verify before timing
 nix run .#cascade                            # stop before the benchmark starts its own server
 ```
 
-The [experimental launcher](../tools/serve-cascade) fixes one slot, 65,536 positions (`--long`: 204,800), Q8_0 KV, 512 batches, all 52 block indices eligible for host experts, direct I/O off, no speculation or context shift. Keep thinking and prior reasoning, temperature 1, top-p .95, top-k disabled, min-p 0. Verify explicit tool arguments, result IDs and reasoning continuity on the [8K agent gate](long-agent.md), then 50K at both capacities, 100K and 180K. If the parser fails, isolate renderer vs parser on stock before touching CUDA. If memory fails, measure the allocation breakdown before trying a smaller batch or cache.
+The [experimental launcher](../engines/cascade/serve) fixes one slot, 65,536 positions (`--long`: 204,800), Q8_0 KV, 512 batches, all 52 block indices eligible for host experts, direct I/O off, no speculation or context shift. Keep thinking and prior reasoning, temperature 1, top-p .95, top-k disabled, min-p 0. Verify explicit tool arguments, result IDs and reasoning continuity on the [8K agent gate](long-agent.md), then 50K at both capacities, 100K and 180K. If the parser fails, isolate renderer vs parser on stock before touching CUDA. If memory fails, measure the allocation breakdown before trying a smaller batch or cache.
 
 Rank by correct tool use, successful sandboxed repairs, retries and full task wall time. Also measure failures under edits, cancellation, cold import and warm resume. Use identical input bytes and matched context/caps for quant comparisons; compare F16 vs Q8_0 on shared prefixes before attributing quality differences to weights.

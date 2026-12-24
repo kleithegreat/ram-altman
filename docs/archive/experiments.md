@@ -27,16 +27,16 @@ The input and all four output ID hashes matched. Some reads moved into prefill a
 
 `bench/paired.py` passes `--merge-effort` for both rendering and generation in these experiments.
 
-The template splits the effort variable into a separate part. Tokenizing each part separately encodes ` high` as `[220,11553]`. Magnitude [encodes the rendered string](https://github.com/magnitudedev/magnitude/blob/fec4024a5d158c6f66be1c96cf9d698fe7568926/inference/engine/chat/src/preparation.rs#L120). `--merge-effort` checks the exact single-turn Qwen4 template and encodes the system prefix together, producing `[1496]` and 42 total tokens on `bench/proof.txt`. The user message, including its final LF, is still tokenized with special-token parsing disabled. This matches tokenizing the entire rendered string for this public prompt. The default retains the original 43-token control.
+The template splits the effort variable into a separate part. Tokenizing each part separately encodes ` high` as `[220,11553]`. Magnitude [encodes the rendered string](https://github.com/magnitudedev/magnitude/blob/fec4024a5d158c6f66be1c96cf9d698fe7568926/inference/engine/chat/src/preparation.rs#L120). `--merge-effort` checks the exact single-turn Qwen4 template and encodes the system prefix together, producing `[1496]` and 42 total tokens on `bench/prompts/proof.txt`. The user message, including its final LF, is still tokenized with special-token parsing disabled. This matches tokenizing the entire rendered string for this public prompt. The default retains the original 43-token control.
 
 ```sh
-result/bin/qwen --merge-effort --render < bench/proof.txt
+result/bin/qwen --merge-effort --render < bench/prompts/proof.txt
 ```
 
 The Magnitude API reports counts, not prompt IDs. Same bytes, model revision, template, tokenizer algorithm and token count are useful controls; the Magnitude prompt ID sequence has not been independently observed.
 
 ```sh
-python3 bench/magnitude.py build/mag-plain --prompts bench/proof.txt bench/proof.txt
+python3 bench/magnitude.py build/mag-plain --prompts bench/prompts/proof.txt bench/prompts/proof.txt
 ```
 
 The harness launches Magnitude 0.3.37 in a disposable HOME on the same filesystem as the models. It uses temporary hard links for the local blobs, separate cache/index copies and a 14 GiB configured host limit from the installed profile. It requires port 10100 to be free. This Nix package uses the Docker distribution, which binds all interfaces even with network access off in the temporary config. Each run supplies a new random bearer key and stops its service group on exit. The user's normal profile and service aren't used for inference. The load command is asynchronous. The first client interval includes some model preparation; it is not a measurement of total service startup.
@@ -63,8 +63,8 @@ Compare forced histories before free-running tests. Here `build/startup/0.json` 
 ```sh
 python3 bench/paired.py build/forced-spec --demand --cache 1650 --tokens 32 \
   --force build/startup/0.json --dflash2 build/prepared.gguf plain mtp:2 dflash2:3
-python3 tools/compare.py build/forced-spec/0.bin build/forced-spec/1.bin
-python3 tools/compare.py build/forced-spec/0.bin build/forced-spec/2.bin
+python3 engines/qwen4/bench/compare.py build/forced-spec/0.bin build/forced-spec/1.bin
+python3 engines/qwen4/bench/compare.py build/forced-spec/0.bin build/forced-spec/2.bin
 ```
 
 On 32 prefixes (248,320 logits each), [MTP](../../results/forced-mtp.jsonl) took eight rollbacks and [DFlash2](../../results/forced-dflash2.jsonl) three. Both matched plain top-1 at 32/32. Mean KL was 0.00177 and 0.00171 nats respectively, with peak total variation 0.0509 and 0.0567. These are measurable differences; batched evaluation and recurrent replay change numerical paths. Neither path is a bitwise replacement. More diverse, completed-answer evaluations are needed before enabling either by default.
@@ -98,11 +98,11 @@ GGML upload counters are for batches of at most eight rows, excluding prefill. D
 
 ```sh
 python3 bench/magnitude.py build/mag-auto --draft auto \
-  --prompts bench/proof.txt bench/proof.txt bench/code.txt
-python3 bench/paired.py build/resident-proof --demand --cache 1650 --prime bench/proof.txt \
+  --prompts bench/prompts/proof.txt bench/prompts/proof.txt bench/prompts/code.txt
+python3 bench/paired.py build/resident-proof --demand --cache 1650 --prime bench/prompts/proof.txt \
   --dflash2 build/prepared.gguf plain mtp:2 dflash2:3
-python3 bench/paired.py build/resident-code --demand --cache 1650 --prime bench/proof.txt \
-  --prompt bench/code.txt --dflash2 build/prepared.gguf dflash2:3 plain
+python3 bench/paired.py build/resident-code --demand --cache 1650 --prime bench/prompts/proof.txt \
+  --prompt bench/prompts/code.txt --dflash2 build/prepared.gguf dflash2:3 plain
 ```
 
 For each runner plan, warm up in-process on the proof prompt with the same 512-token budget, clear the target and draft sequence memories, recreate the speculative helper and reset the target sampler. The weights, expert cache and OS caches remain. `elapsed_s` covers the scored prefill and generation only. `wall_s` also includes initialization, warm-up and shutdown. Magnitude received two proof requests followed by code in one service, so its code run had one additional proof warm-up. All three Magnitude requests reported zero prompt-cache reuse. The resident runner trials were after a host restart; driver 620.85.02, gpu-unlock `targets=all`, 320 W and model files were the same, page cache and background activity uncontrolled.

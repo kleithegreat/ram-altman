@@ -24,7 +24,7 @@ RTX 3080 10 GB, i5-11400, 16 GB RAM, NixOS, host `b12977-1579b02`. A = Wave 2 `6
 
 SQL moved from 98.44 to 103.93, prose from 100.08 to 104.47, and repeated code from 103.43 to 106.67 tok/s. Mean HTTP time for all four requests fell from 32.84 to 31.44 s. Both orders improved despite the reversal in major faults. The best warm session was 107.95 tok/s. The earlier 108–112 forecast was above the pooled result; use the paired baseline here rather than comparing to the earlier 104.23 run.
 
-The separate [64-step CUPTI window](../../results/wave3-trace.jsonl) ran B then A. The old top-32 cutoff hid a remaining conversion. The [probe](../../bench/http_trace.hpp) now records all kernel groups; their counts sum to 82,304 and 73,088. The [summary](../../bench/wave_summary.py) shows `unlisted` for absent conversions in truncated traces.
+The separate [64-step CUPTI window](../../results/wave3-trace.jsonl) ran B then A. The old top-32 cutoff hid a remaining conversion. The [probe](../../engines/qwen4/bench/http_trace.hpp) now records all kernel groups; their counts sum to 82,304 and 73,088. The [summary](../../engines/qwen4/bench/wave_summary.py) shows `unlisted` for absent conversions in truncated traces.
 
 | Per decode step | Wave 2 | Wave 3 |
 |---|---:|---:|
@@ -48,22 +48,22 @@ nix build .#trace --builders '' -o build/http-trace
 nix build "git+file://$PWD?rev=$(git rev-parse 75033ca)#backend-fused2" --builders '' -o build/w2-backend
 nix build .#backend-fused2 --builders '' -o build/w3-backend
 for mode in logits trace short; do
-    python3 -B bench/backend_pair.py "$mode" build/w3-pairs \
+    python3 -B engines/qwen4/bench/backend_pair.py "$mode" build/w3-pairs \
         build/w2-backend/lib/ggml-cuda.so build/w3-backend/lib/ggml-cuda.so >"build/$mode.jsonl" || exit
 done
-python3 -B bench/wave_summary.py build/short.jsonl build/trace.jsonl
+python3 -B engines/qwen4/bench/wave_summary.py build/short.jsonl build/trace.jsonl
 ```
 
 ### Synthetic parity
 
-GDB localized the old exit 139 to the pinned `ggml_cuda_topk_moe_fusion` in `fusion.cu:810`: after a final normalization reshape the matcher reads the next node to look for `SCALE`. The [checker](../../bench/fused2.cpp) now consumes the router outputs with `DUP`. Marking the ID or beta/alpha gate views directly as outputs would also expose their backing intermediates, suppressing those fusions. This fixes the test graph, not the upstream out-of-range read for arbitrary terminal graphs.
+GDB localized the old exit 139 to the pinned `ggml_cuda_topk_moe_fusion` in `fusion.cu:810`: after a final normalization reshape the matcher reads the next node to look for `SCALE`. The [checker](../../engines/qwen4/bench/fused2.cpp) now consumes the router outputs with `DUP`. Marking the ID or beta/alpha gate views directly as outputs would also expose their backing intermediates, suppressing those fusions. This fixes the test graph, not the upstream out-of-range read for arbitrary terminal graphs.
 
 The extended checker compares the in-place K case, non-elidable intermediates, an intervening independent RMS, nested pool views and changing inputs. It matched **8,660,800 bytes** of FP32 and I32 output (`c35f05ae…`) across `backend-fused`, Wave 2 and Wave 3. Inspect stderr for actual dispatch; the binary output alone cannot distinguish fallback. Host trace lines count dispatch, not graph replays.
 
 ```sh
 nix build .#backend-fused --builders '' -o build/backend-fused
 nix build .#backend-fused2 --builders '' -o build/w3-backend
-nix develop -c g++ -std=c++20 -O2 bench/fused2.cpp -lggml -lggml-base -o build/w3-check
+nix develop -c g++ -std=c++20 -O2 engines/qwen4/bench/fused2.cpp -lggml -lggml-base -o build/w3-check
 build/w3-check build/backend-fused/lib/ggml-cuda.so >build/reference.bin
 RAM_FUSED2_TRACE=1 build/w3-check build/w3-backend/lib/ggml-cuda.so >build/candidate.bin
 cmp build/reference.bin build/candidate.bin
@@ -76,11 +76,11 @@ cmp build/reference.bin build/candidate.bin
 1. **Attention** ([patch](../../engines/qwen4/kernels/sparse-vec.patch)). For one SM86 query/stream, D=256, matching Q8_0 or Q4_0, no bias, softcap or row indirection, and a sparse bound at most half the padded width (minimum width 4,096), each warp ballots 32 F16 mask entries. Skip empty warps' iterations and load only visible keys. Preserve the first V multiply-add of each nonempty iteration even when masked: skipping this term changed FP32 outputs on scattered masks, despite identical split maxima and sums. Keep the dense kernel's occupancy-based grid and original accumulation order. This still scans the mask, not every K/V row.
 2. **Indexer** ([matcher and kernel](../../engines/qwen4/kernels/pooled.cuh)). `GET_ROWS → RESHAPE → FILL → LIGHTNING_INDEXER` consumes the second half of each raw/pooled bank row. Keep the fill, read the actual cell indices and row stride, and dequantize into registers for four 128-wide heads. Do not assume adjacent representatives after edits or padding. Restrict the match to a single query and complete groups of eight pools. A visible gather, additional consumer or unsafe output overlap falls back.
 
-The [synthetic check](../../bench/sparse_vec.cpp) uses 16 query and two KV heads, 4,096 / 8,193 / 200,000 positions, and single, contiguous, scattered finite-bias and four-member pool masks. With the 2,051-row bound, 4,096 tests dense fallback. It also compares indexer scores for 50,048 pools with sequential, repeated, nonmonotone and padded representatives, plus an exposed gather. The comparison assumes finite KV data: skipping a masked nonfinite value can change NaN propagation. Run on an idle GPU; the `us` values are per attention graph (64 queued executions after warmup), **not server tokens/s**.
+The [synthetic check](../../engines/qwen4/bench/sparse_vec.cpp) uses 16 query and two KV heads, 4,096 / 8,193 / 200,000 positions, and single, contiguous, scattered finite-bias and four-member pool masks. With the 2,051-row bound, 4,096 tests dense fallback. It also compares indexer scores for 50,048 pools with sequential, repeated, nonmonotone and padded representatives, plus an exposed gather. The comparison assumes finite KV data: skipping a masked nonfinite value can change NaN propagation. Run on an idle GPU; the `us` values are per attention graph (64 queued executions after warmup), **not server tokens/s**.
 
 ```sh
 nix build .#backend-sparse --builders '' -o build/backend-sparse
-nix develop -c g++ -std=c++20 -O2 bench/sparse_vec.cpp -lggml -lggml-base -o build/sparse-check
+nix develop -c g++ -std=c++20 -O2 engines/qwen4/bench/sparse_vec.cpp -lggml -lggml-base -o build/sparse-check
 build/sparse-check build/w3-backend/lib/ggml-cuda.so >build/dense.bin
 RAM_FUSED2_TRACE=1 build/sparse-check build/backend-sparse/lib/ggml-cuda.so >build/sparse.bin
 cmp build/dense.bin build/sparse.bin
@@ -172,17 +172,17 @@ The dense process's `/proc` read counter rose from 3,328,172,032 to 241,026,039,
 
 Only dense run 1 differed, at zero-based row 3,848 (all 248,320 values, maximum absolute difference 0.12301). The top-20 token set and sampled argmax agreed, and the next row matched byte-for-byte. The diagnostic text extended the uninstrumented dense prefix beyond the point where the earlier sparse answer diverged. The discrepancy did not consistently follow the plugin, and the diagnostic did not reproduce the differing draw.
 
-**[Synthetic top-k membership](../../results/wave3-topk-ties.jsonl).** Both plugins use upstream CUB `DeviceTopK` for single-row pool selection. Its CUDA path requests `determinism::not_guaranteed`. The [checker](../../bench/topk_ties.cpp) fixes 511 winners in 51,072 scores and varies the number tied for the last of 512 places. In 256 executions per case, both plugins returned one set with one or two candidates. With 32 tied candidates, dense returned three distinct sets and sparse four. This changes which pools enter the attention mask, not just their order. No real pool scores were captured here, so a boundary tie remains a hypothesis for the server discrepancy.
+**[Synthetic top-k membership](../../results/wave3-topk-ties.jsonl).** Both plugins use upstream CUB `DeviceTopK` for single-row pool selection. Its CUDA path requests `determinism::not_guaranteed`. The [checker](../../engines/qwen4/bench/topk_ties.cpp) fixes 511 winners in 51,072 scores and varies the number tied for the last of 512 places. In 256 executions per case, both plugins returned one set with one or two candidates. With 32 tied candidates, dense returned three distinct sets and sparse four. This changes which pools enter the attention mask, not just their order. No real pool scores were captured here, so a boundary tie remains a hypothesis for the server discrepancy.
 
 ```sh
-nix develop -c g++ -std=c++20 -O2 bench/topk_ties.cpp -lggml -lggml-base -o build/topk-ties
+nix develop -c g++ -std=c++20 -O2 engines/qwen4/bench/topk_ties.cpp -lggml -lggml-base -o build/topk-ties
 build/topk-ties build/w3-backend/lib/ggml-cuda.so
 build/topk-ties build/backend-sparse/lib/ggml-cuda.so
 ```
 
 ### Long-context A/B protocol
 
-Freeze one snapshot outside the working tree. [The driver](../../bench/long_decode.py) targets characters, so calibrate using `/apply-template` and `/tokenize` as in [`render`](../../tools/prime_slots.py). For snapshot `00209ff`, seed 43 and the embedded template, 3.155368652422251 characters/token rendered 200,339 tokens. Check `prompt_n` in the server record. Each of the three codes occurs once, near 10%, 50% and 85% of the prompt by character. Seed 42's original codes also appear in a prior report in the snapshot. The driver now changes colliding suffixes deterministically and only passes recall for unique codes reproduced in order in **visible** text.
+Freeze one snapshot outside the working tree. [The driver](../../engines/qwen4/bench/long_decode.py) targets characters, so calibrate using `/apply-template` and `/tokenize` as in [`render`](../../engines/qwen4/bench/prime_slots.py). For snapshot `00209ff`, seed 43 and the embedded template, 3.155368652422251 characters/token rendered 200,339 tokens. Check `prompt_n` in the server record. Each of the three codes occurs once, near 10%, 50% and 85% of the prompt by character. Seed 42's original codes also appear in a prior report in the snapshot. The driver now changes colliding suffixes deterministically and only passes recall for unique codes reproduced in order in **visible** text.
 
 `recall.labeled` additionally checks that the first occurrences have the requested labels, colon and exact case, allowing Markdown emphasis. On a passing labeled response, `recall.labeled_recall_ms` is the time from HTTP request start to the stream event containing the last character of the third code. This measures retrieval latency only. Check `finish`, truncation and the summary separately.
 
@@ -191,12 +191,12 @@ snapshot=$(mktemp -d)
 git archive 00209ff | tar -xf - -C "$snapshot"
 for arm in w3-backend backend-sparse; do
     GGML_BACKEND_PATH="$PWD/build/$arm/lib/ggml-cuda.so" \
-    python3 -B bench/long_decode.py --out "build/long-pair/$arm" --repo-dir "$snapshot" \
+    python3 -B engines/qwen4/bench/long_decode.py --out "build/long-pair/$arm" --repo-dir "$snapshot" \
         --seed 43 --target-tokens 200000 --chars-per-token 3.155368652422251 \
         --tokens 1536 --timeout 7200 -- --long -c 212992 --n-cpu-moe 40 \
         --moe-cache-mib 2048 -b 512 -ub 512 || exit
 done
-python3 -B bench/long_decode.py --audit build/long-pair
+python3 -B engines/qwen4/bench/long_decode.py --audit build/long-pair
 ```
 
 For the natural-stop comparison use a fresh output directory, reverse the loop order and pass `--tokens 12288`. To reproduce the quoted control, also pass `--quote-chat-markers` before `--`. This replaces angle brackets with square brackets on 13 literal Qwen chat and thinking markers inside the snapshot, preserving all character positions and leaving the server's template intact. The control used a prequoted copy of the snapshot; the flag reproduces its prompt SHA-256 `620cb331…` from the original archive.
@@ -205,7 +205,7 @@ For the completed answer use `--quote-chat-markers --tokens 20480` before `--`, 
 
 For a separate diagnostic use `--seed 42 --target-tokens 9100 --chars-per-token 3.8 --tokens 128`, `-c 16384 --moe-cache-mib 3900` and the same batch sizes. Set `LD_PRELOAD="$PWD/build/http-trace/lib/trace.so" RAM_CUPTI_EARLY=1 RAM_PROBE_LOGITS="$PWD/build/<fresh-run>/logits.bin"` with `--out build/<fresh-run>` per arm. Compare the binaries and inspect `probe: cupti` in `server.log` for steps 65–128. Keep this instrumentation out of throughput runs.
 
-For a longer numerical diagnostic, use the quoted snapshot protocol with `--tokens 6000`, `LD_PRELOAD="$PWD/build/probe/lib/probe.so"` and a fresh `RAM_PROBE_LOGITS` path per run. Allow 5.96 GB per run. After both servers exit, run `python3 -B bench/long_logits.py <dense-dir> <sparse-dir>`. It checks prompt IDs, batch boundaries, routing paths and sampled IDs before comparing FP32 rows. Row indices are zero-based. The last comparable row includes the first different draw because the histories feeding that row still agree. Subsequent rows are excluded. Keep the full logs and binaries outside Git.
+For a longer numerical diagnostic, use the quoted snapshot protocol with `--tokens 6000`, `LD_PRELOAD="$PWD/build/probe/lib/probe.so"` and a fresh `RAM_PROBE_LOGITS` path per run. Allow 5.96 GB per run. After both servers exit, run `python3 -B engines/qwen4/bench/long_logits.py <dense-dir> <sparse-dir>`. It checks prompt IDs, batch boundaries, routing paths and sampled IDs before comparing FP32 rows. Row indices are zero-based. The last comparable row includes the first different draw because the histories feeding that row still agree. Subsequent rows are excluded. Keep the full logs and binaries outside Git.
 
 ## SM86 decode fusion v2
 
@@ -255,7 +255,7 @@ By task: SQL 98.58 → 104.10, prose 98.35 → 104.52, repeated code 99.37 → 1
 
 Mean coding first output / first content was 678 / 2,085 → 684 / 1,997 ms; mean client p95 / p99 output gaps 23.8 / 28.9 → 22.8 / 27.7 ms; import reads averaged 3.99 → 3.34 GB.
 
-**Live API and realistic 39.6K multi-file check.** `server-fused2 --decode` with automatic placement (`static=0, cache=4,605 MiB`, projected 8,345 MiB) passed all six [live API checks](../serving.md#live-checks). On [`bench/long_decode.py`](../../bench/long_decode.py) (`--target-tokens 32768 --tokens 256`, [record](../../results/long-decode-32k.jsonl)), a **39,630-token** multi-file repository prompt with three depth-spaced needles (`MARIGOLD-5506`, `VERDIGRIS-5012`, `FJORD-4657`) prefilled in **79.51 s** and decoded **256 tokens at 82.94 committed tok/s** (`p95=16.5 ms`, `p99=22.3 ms`, 2.69 GB reads, 27,849 major faults, 579 MiB swap). All **3/3 needles** appeared inside reasoning (`reasoning_found=[true,true,true]`, 851 reasoning chars), but the 256-token cap stopped (`finish="length"`) before visible content (`content_chars=0`); use `--tokens 1024+` when grading end-to-end recall at high effort.
+**Live API and realistic 39.6K multi-file check.** `server-fused2 --decode` with automatic placement (`static=0, cache=4,605 MiB`, projected 8,345 MiB) passed all six [live API checks](../serving.md#live-checks). On [`engines/qwen4/bench/long_decode.py`](../../engines/qwen4/bench/long_decode.py) (`--target-tokens 32768 --tokens 256`, [record](../../results/long-decode-32k.jsonl)), a **39,630-token** multi-file repository prompt with three depth-spaced needles (`MARIGOLD-5506`, `VERDIGRIS-5012`, `FJORD-4657`) prefilled in **79.51 s** and decoded **256 tokens at 82.94 committed tok/s** (`p95=16.5 ms`, `p99=22.3 ms`, 2.69 GB reads, 27,849 major faults, 579 MiB swap). All **3/3 needles** appeared inside reasoning (`reasoning_found=[true,true,true]`, 851 reasoning chars), but the 256-token cap stopped (`finish="length"`) before visible content (`content_chars=0`); use `--tokens 1024+` when grading end-to-end recall at high effort.
 
 ## SM86 decode fusion
 
@@ -336,7 +336,7 @@ An opt-in host-only path ([`engines/qwen4/src/staging.cpp`](../../engines/qwen4/
 
 ### Same-plugin HC import diagnostic
 
-To isolate the earlier [2.06 s / 2,208-position HC import gap](#paired-http-results), [`hc_import_diag.py`](../../bench/hc_import_diag.py) ran the same diagnostic `backend-hc` binary (`ea5b24e1…`) with `RAM_DISABLE_HC=0` (A) vs `1` (B) and `RAM_HC_STATS=1` in ABBA order on the 50K repository import (`--repo`, `0 + 3,400 MiB`, `--agent`). **[Results](../../results/hc-import-diag.jsonl)**:
+To isolate the earlier [2.06 s / 2,208-position HC import gap](#paired-http-results), [`hc_import_diag.py`](../../engines/qwen4/bench/hc_import_diag.py) ran the same diagnostic `backend-hc` binary (`ea5b24e1…`) with `RAM_DISABLE_HC=0` (A) vs `1` (B) and `RAM_HC_STATS=1` in ABBA order on the 50K repository import (`--repo`, `0 + 3,400 MiB`, `--agent`). **[Results](../../results/hc-import-diag.jsonl)**:
 
 | Session (arm) | `RAM_DISABLE_HC` | First 1,184 pos s | Tail s | Total prefill s | Reads GB | Major faults | `RAM_HC_STATS` |
 |---|---:|---:|---:|---:|---:|---:|---|
@@ -351,7 +351,7 @@ Mean first 1,184 positions was **7.32 s (HC on) vs 7.74 s (HC off)** and total p
 
 On 21 December 2026 the RTX 3080 direct check matched **1,310,888 FP32 values** byte-for-byte (`5507d9ef…` routed, `5c94251f…` fused, output SHA-256 `c7f0d40d350e4335b637eaa405098aa6668865487f7193dec745412f0f93b6f1`). All seven dispatch signatures below appeared. This used synthetic tensors, including offset and padded views, visible intermediates, separate inputs, differing and skipped IDs, signed zeros and large random values. No model, prompt cache or sampler was involved.
 
-Use an idle GPU. The [graph checker](../../bench/archive/fused.cpp) writes FP32 bytes to stdout. `RAM_FUSED_TRACE` reports host dispatch, not replay counts; use CUPTI for actual launches. Look for RMS skips 7/8, routed skips 5 (down only), 20 (reduced), 27/28 (combined) and standalone shared skip 7. Run the paired server checks separately, with the [same settings as routed](#mixed-placement-results).
+Use an idle GPU. The [graph checker](../../engines/qwen4/bench/archive/fused.cpp) writes FP32 bytes to stdout. `RAM_FUSED_TRACE` reports host dispatch, not replay counts; use CUPTI for actual launches. Look for RMS skips 7/8, routed skips 5 (down only), 20 (reduced), 27/28 (combined) and standalone shared skip 7. Run the paired server checks separately, with the [same settings as routed](#mixed-placement-results).
 
 ```bash
 set -euo pipefail
@@ -368,7 +368,7 @@ grep ram_fused "$out/dispatch.log" | sort | uniq -c
 for p in server probe; do nix build ".#$p" --builders '' -o "build/$p"; done
 nix build .#trace --builders '' -o build/http-trace
 for mode in logits trace short; do
-    python3 -B bench/backend_pair.py "$mode" "$out/wide" "$A" "$B" --static 6 --cache-mib 2304
+    python3 -B engines/qwen4/bench/backend_pair.py "$mode" "$out/wide" "$A" "$B" --static 6 --cache-mib 2304
 done
 ```
 
@@ -416,7 +416,7 @@ Mean coding first output / first content was 708 / 2,293 → 715 / 2,251 ms; mea
 
 ### Reproduce the routed comparison
 
-The [direct graph check](../../bench/archive/routed.cpp) matched 10,223,616 FP32 values byte-for-byte across all six formats, including offset views, adjacent weights, visible gate results, different slot tensors and padded expert strides. The six [live checks](../serving.md#live-checks) passed with `server-routed --decode` on automatic fallback (10 + 1,258 MiB). To repeat with an idle GPU, from the repo root in Bash:
+The [direct graph check](../../engines/qwen4/bench/archive/routed.cpp) matched 10,223,616 FP32 values byte-for-byte across all six formats, including offset views, adjacent weights, visible gate results, different slot tensors and padded expert strides. The six [live checks](../serving.md#live-checks) passed with `server-routed --decode` on automatic fallback (10 + 1,258 MiB). To repeat with an idle GPU, from the repo root in Bash:
 
 ```bash
 set -euo pipefail
@@ -430,7 +430,7 @@ out=$(mktemp -d build/routed-XXXXXX)
 build/routed-check "$A" > "$out/ref.bin"
 build/routed-check "$B" | cmp "$out/ref.bin" -
 pair() {
-    python3 -B bench/backend_pair.py "$1" "$out/$2" "$A" "$B" --static "$3" --cache-mib "$4" "${@:5}"
+    python3 -B engines/qwen4/bench/backend_pair.py "$1" "$out/$2" "$A" "$B" --static "$3" --cache-mib "$4" "${@:5}"
 }
 for mode in logits trace short; do pair "$mode" base 10 800; done
 pair repo base 6 1400
@@ -494,9 +494,9 @@ Coding decode improved in all four pairs. Mean first output / first content was 
 
 ### Reproduce the HC comparison
 
-The [direct graph test](../../bench/archive/hc.cpp) matched 3,212,288 FP32 values byte-for-byte across the regular path, a nonzero view offset and externally visible intermediates. It includes zero, negative zero, random and large inputs. [Full vocabulary logits](../../results/hc-logits.jsonl) matched before sampling on all 512 rows. Both diagnostic workloads matched the uninstrumented ID prefixes. The six [live API checks](../serving.md#live-checks) passed on `server-hc --decode` with an automatic 4,764 MiB cache.
+The [direct graph test](../../engines/qwen4/bench/archive/hc.cpp) matched 3,212,288 FP32 values byte-for-byte across the regular path, a nonzero view offset and externally visible intermediates. It includes zero, negative zero, random and large inputs. [Full vocabulary logits](../../results/hc-logits.jsonl) matched before sampling on all 512 rows. Both diagnostic workloads matched the uninstrumented ID prefixes. The six [live API checks](../serving.md#live-checks) passed on `server-hc --decode` with an automatic 4,764 MiB cache.
 
-Run in Bash with the GPU idle. The [pair driver](../../bench/backend_pair.py) checks plugin hashes, budgets, instrumentation, identical fills and the underlying decode or agent reports. It prints JSONL on stdout. `--audit` rechecks existing runs without timing. Use separate output directories for reversed repository pairs.
+Run in Bash with the GPU idle. The [pair driver](../../engines/qwen4/bench/backend_pair.py) checks plugin hashes, budgets, instrumentation, identical fills and the underlying decode or agent reports. It prints JSONL on stdout. `--audit` rechecks existing runs without timing. Use separate output directories for reversed repository pairs.
 
 ```bash
 set -euo pipefail
@@ -510,13 +510,13 @@ out=$(mktemp -d build/hc-XXXXXX)
 build/hc-check "$A" > "$out/ref.bin"
 build/hc-check "$B" | cmp "$out/ref.bin" -
 for mode in logits trace short repo; do
-    python3 -B bench/backend_pair.py "$mode" "$out" "$A" "$B" > "$out/$mode.jsonl"
+    python3 -B engines/qwen4/bench/backend_pair.py "$mode" "$out" "$A" "$B" > "$out/$mode.jsonl"
 done
-python3 -B bench/backend_pair.py repo "$out/reverse" "$B" "$A" > "$out/reverse.jsonl"
+python3 -B engines/qwen4/bench/backend_pair.py repo "$out/reverse" "$B" "$A" > "$out/reverse.jsonl"
 # Start a matching server on port 18080 in another terminal after timing.
 audit=(--audit --token-root http://127.0.0.1:18080)
-python3 -B bench/backend_pair.py repo "$out" "$A" "$B" "${audit[@]}"
-python3 -B bench/backend_pair.py repo "$out/reverse" "$B" "$A" "${audit[@]}"
+python3 -B engines/qwen4/bench/backend_pair.py repo "$out" "$A" "$B" "${audit[@]}"
+python3 -B engines/qwen4/bench/backend_pair.py repo "$out/reverse" "$B" "$A" "${audit[@]}"
 nix develop -c python3 -B - "$out" <<'PY'
 import json, sys
 from pathlib import Path
@@ -542,7 +542,7 @@ The **IQ3_XXS** model contains several weight formats. The [patch](../../engines
 
 ### What the scheduler waited for
 
-[Two CUPTI diagnostics](../../results/warp-trace.jsonl), optimized first, 4,400 MiB, four 256-token prompts. The [HTTP trace](../../bench/http_trace.hpp) enables activity recording after sample 944, and measures the last 64 decode steps of the repeated code request (samples 961–1024). It timestamps `ggml_backend_synchronize` using CUPTI's clock and pairs the last sync on the same backend with each eight-ID read. All 2,560 32-byte device-to-host transfers used one CUDA context and stream. Within those waits, intersect the union of recorded work on that stream with the host intervals. The stats below are per step; uncovered time includes anything not captured by these kernel and copy records.
+[Two CUPTI diagnostics](../../results/warp-trace.jsonl), optimized first, 4,400 MiB, four 256-token prompts. The [HTTP trace](../../engines/qwen4/bench/http_trace.hpp) enables activity recording after sample 944, and measures the last 64 decode steps of the repeated code request (samples 961–1024). It timestamps `ggml_backend_synchronize` using CUPTI's clock and pairs the last sync on the same backend with each eight-ID read. All 2,560 32-byte device-to-host transfers used one CUDA context and stream. Within those waits, intersect the union of recorded work on that stream with the host intervals. The stats below are per step; uncovered time includes anything not captured by these kernel and copy records.
 
 | Instrumented interval | Stock | Specialized |
 |---|---:|---:|
@@ -585,7 +585,7 @@ Mean import prefill 59.49 → 59.16 s, coding wall 17.52 → 16.81 s, all seven 
 
 ### Reproduce the kernel checks
 
-Use Bash on the measurement host with the server stopped. The [synthetic projection test](../../bench/archive/iq3_rows.cpp) covers random scale/sign/grid data, zero and nonzero activations, changing expert IDs, both shapes and one or eight activation channels. All 1,310,720 FP32 results matched byte-for-byte. Separately, skipped slots produced zeros and the other outputs matched. The [logit comparison](../../results/warp-logits.jsonl) matched all 512 full vocabulary rows before sampling across four 128-token requests per plugin. The logit and trace sessions also matched the corresponding ID prefixes of the uninstrumented runs.
+Use Bash on the measurement host with the server stopped. The [synthetic projection test](../../engines/qwen4/bench/archive/iq3_rows.cpp) covers random scale/sign/grid data, zero and nonzero activations, changing expert IDs, both shapes and one or eight activation channels. All 1,310,720 FP32 results matched byte-for-byte. Separately, skipped slots produced zeros and the other outputs matched. The [logit comparison](../../results/warp-logits.jsonl) matched all 512 full vocabulary rows before sampling across four 128-token requests per plugin. The logit and trace sessions also matched the corresponding ID prefixes of the uninstrumented runs.
 
 ```bash
 mkdir -p build
@@ -602,7 +602,7 @@ build/iq3-rows "$A" > "$out/ref.bin"
 build/iq3-rows "$B" | cmp "$out/ref.bin" -
 build/iq3-rows "$B" --skip > "$out/skip.bin"
 short() {
-    GGML_BACKEND_PATH="$1" python3 -B bench/serve_decode.py --tokens "$2" \
+    GGML_BACKEND_PATH="$1" python3 -B engines/qwen4/bench/serve_decode.py --tokens "$2" \
         "$out/rows-$3" --n-cpu-moe 40 --moe-cache-mib 4400
 }
 plugins=("$A" "$B")
@@ -610,17 +610,17 @@ for i in 0 1; do
     LD_PRELOAD="$PWD/build/probe/lib/probe.so" RAM_PROBE_LOGITS="$out/rows-logits-$i/logits.bin" \
         short "${plugins[i]}" 128 logits-$i
 done
-python3 -B bench/decode_report.py "$out"/rows-logits-{0,1}
+python3 -B engines/qwen4/bench/decode_report.py "$out"/rows-logits-{0,1}
 for i in 0 1; do
     LD_PRELOAD="$PWD/build/http-trace/lib/trace.so" short "${plugins[1-i]}" 256 trace-$i
 done
-python3 -B bench/decode_report.py "$out"/rows-trace-{0,1}
+python3 -B engines/qwen4/bench/decode_report.py "$out"/rows-trace-{0,1}
 order=(0 1 1 0 1 0 0 1)
 for i in {0..7}; do short "${plugins[order[i]]}" 768 short-$i; done
-python3 -B bench/decode_report.py "$out"/rows-short-{0..7}
+python3 -B engines/qwen4/bench/decode_report.py "$out"/rows-short-{0..7}
 seed=(43 43 42 42)
 for i in {0..3}; do
-    GGML_BACKEND_PATH="${plugins[1-order[i]]}" python3 -B bench/serve_agent.py --repo-code \
+    GGML_BACKEND_PATH="${plugins[1-order[i]]}" python3 -B engines/qwen4/bench/serve_agent.py --repo-code \
         --seed "${seed[i]}" "$out/rows-repo-$i" --agent --n-cpu-moe 40 --moe-cache-mib 3600
 done
 # Start a matching server on port 18080 after timing. Grade as below, replacing one-repo with rows-repo and 6 with 4.
@@ -670,7 +670,7 @@ In diagnostic reruns (`-lv 5`, `LLAMA_MOE_CACHE_TRACE`), chat split the 433 posi
 
 ### Tool prompt probe
 
-To reproduce the divergence, pin the two observed placements. Run after building `build/server`, with the GPU and port 18087 free. First [check both plans](../roadmap.md#resume-here). Wait for sufficient headroom if `--decode` falls back or the projected budgets cannot fit the pinned caches below. Each diagnostic starts a fresh server. The [launcher](../../tools/serve) takes `--n-cpu-moe` as the **host-backed** layer count, so 30 means ten static GPU layers. Manual placement replaces `--decode` here.
+To reproduce the divergence, pin the two observed placements. Run after building `build/server`, with the GPU and port 18087 free. First [check both plans](../roadmap.md#resume-here). Wait for sufficient headroom if `--decode` falls back or the projected budgets cannot fit the pinned caches below. Each diagnostic starts a fresh server. The [launcher](../../engines/qwen4/serve) takes `--n-cpu-moe` as the **host-backed** layer count, so 30 means ten static GPU layers. Manual placement replaces `--decode` here.
 
 ```bash
 python3 -B - <<'PY'
@@ -705,7 +705,7 @@ The original debug logs show 433 prompt tokens, starts `0, 160, 177, 429` and fi
 
 ### Prefill width sweep
 
-[`prefill_sweep.py`](../../bench/archive/prefill_sweep.py) starts one fresh server per pinned placement and sends the original tool prompt first, then synthetic variants with a different user-message tail. It requests one sample per chat, seed 42, no prompt reuse; expert cache and OS pages persist. The [probe](../../bench/http_probe.cpp) records input IDs and positions from `llama_process`, the backend and weight source of each submitted MoE down projection, and the full 248,320 FP32 logits **before** `common_sampler_sample`. Use only on these local fixtures: raw logs include token IDs. The probe targets the pinned ABI and is separate from the serving binary.
+[`prefill_sweep.py`](../../engines/qwen4/bench/archive/prefill_sweep.py) starts one fresh server per pinned placement and sends the original tool prompt first, then synthetic variants with a different user-message tail. It requests one sample per chat, seed 42, no prompt reuse; expert cache and OS pages persist. The [probe](../../engines/qwen4/bench/http_probe.cpp) records input IDs and positions from `llama_process`, the backend and weight source of each submitted MoE down projection, and the full 248,320 FP32 logits **before** `common_sampler_sample`. Use only on these local fixtures: raw logs include token IDs. The probe targets the pinned ABI and is separate from the serving binary.
 
 ```bash
 nix build .#probe --builders '' -o build/probe
@@ -774,14 +774,14 @@ for i in 0 1 2 3; do
 done
 # Add --audit to the preceding command to recheck saved sessions offline.
 for i in 0 1 2 3; do
-    GGML_OP_OFFLOAD_MIN_BATCH=${off[i]} python3 -B bench/serve_decode.py \
+    GGML_OP_OFFLOAD_MIN_BATCH=${off[i]} python3 -B engines/qwen4/bench/serve_decode.py \
         "$out/early-$i" --n-cpu-moe 40 --moe-cache-mib 4605
 done
-python3 -B bench/decode_report.py "$out"/early-{0..3}
+python3 -B engines/qwen4/bench/decode_report.py "$out"/early-{0..3}
 off=(5 32 32 5)
 seed=(43 43 42 42)
 for i in 0 1 2 3; do
-    GGML_OP_OFFLOAD_MIN_BATCH=${off[i]} python3 -B bench/serve_agent.py \
+    GGML_OP_OFFLOAD_MIN_BATCH=${off[i]} python3 -B engines/qwen4/bench/serve_agent.py \
         --repo-code --seed "${seed[i]}" "$out/early-repo-$i" --agent --n-cpu-moe 40 --moe-cache-mib 3800
 done
 # Start a matching server on port 18080 after timing.
@@ -793,9 +793,9 @@ python3 -B bench/agent_report.py --detailed --token-root http://127.0.0.1:18080 
 For host timing without dumping logits, preload the same probe in a separate dynamic-only diagnostic. `decode_report.py` checks sampled IDs against the response and requires 40 eight-ID readbacks per timed step. It sums the warm SQL, prose and repeated-code steps, excluding the first sample of each. Keep the preload local to this command.
 
 ```bash
-LD_PRELOAD="$PWD/build/probe/lib/probe.so" python3 -B bench/serve_decode.py \
+LD_PRELOAD="$PWD/build/probe/lib/probe.so" python3 -B engines/qwen4/bench/serve_decode.py \
     "$out/profile" --n-cpu-moe 40 --moe-cache-mib 4605
-python3 -B bench/decode_report.py "$out/profile"
+python3 -B engines/qwen4/bench/decode_report.py "$out/profile"
 ```
 
 `read_ns` measures 32-byte I32 get calls; `read_sync_ns` measures the next explicit backend sync. `other_sync_ns` includes scheduler waits **before** the copy callback, which can already have drained earlier GPU work. `fill_ns` and `map_ns` time the cache-bank and slot-map set calls. These host intervals inside `llama_process` can include paging and device waits; they do not measure GPU execution time or potential savings. `sampling_ns` times the common sampler after synchronizing, outside `llama_process`. The probe adds overhead; never use these runs to rank throughput.
@@ -807,7 +807,7 @@ python3 -B bench/decode_report.py "$out/profile"
 The [short](../../results/serve-decode.jsonl) and [repository](../../results/agent-decode.jsonl) summaries are tracked. Raw responses, IDs, logs and traces are local to the measurement host under ignored `build/`. If present, audit them **without starting a server**:
 
 ```bash
-python3 -B bench/decode_report.py build/decode-{high,final,low}-{0..3} | cmp - results/serve-decode.jsonl
+python3 -B engines/qwen4/bench/decode_report.py build/decode-{high,final,low}-{0..3} | cmp - results/serve-decode.jsonl
 python3 -B bench/agent_report.py --detailed build/one-repo-{0..5} > build/rechecked-repo.jsonl
 ```
 
@@ -821,7 +821,7 @@ From the repo root in Bash with the GPU idle, use new output directories. The ma
 mkdir -p build
 nix build .#server -o build/server
 out=$(mktemp -d build/paired-XXXXXX)
-run() { python3 -B bench/serve_decode.py "$out/decode-$1" "${@:2}"; }
+run() { python3 -B engines/qwen4/bench/serve_decode.py "$out/decode-$1" "${@:2}"; }
 for i in 0 1 2 3; do
     if (( i == 0 || i == 3 )); then
         run high-$i --n-cpu-moe 30 --moe-cache-mib 1244
@@ -837,14 +837,14 @@ run low-0 --fit-target 1700
 run low-1 --decode --fit-target 1700
 run low-2 --decode --fit-target 1700
 run low-3 --fit-target 1700
-python3 -B bench/decode_report.py "$out"/decode-{high,final,low}-{0..3}
+python3 -B engines/qwen4/bench/decode_report.py "$out"/decode-{high,final,low}-{0..3}
 ```
 
-The [reporter](../../bench/decode_report.py) checks raw request/response counts, template, sampling, server timings, release records and exact ID arrays before printing anything. A mismatch invalidates the matched comparison. Keep raw files in ignored `build/`.
+The [reporter](../../engines/qwen4/bench/decode_report.py) checks raw request/response counts, template, sampling, server timings, release records and exact ID arrays before printing anything. A mismatch invalidates the matched comparison. Keep raw files in ignored `build/`.
 
 ```bash
 out=$(mktemp -d build/repository-XXXXXX)
-repo() { python3 -B bench/serve_agent.py --repo-code --seed "$2" "$out/one-repo-$1" --agent "${@:3}"; }
+repo() { python3 -B engines/qwen4/bench/serve_agent.py --repo-code --seed "$2" "$out/one-repo-$1" --agent "${@:3}"; }
 repo 0 42 --n-cpu-moe 34 --moe-cache-mib 1908
 repo 1 42 --n-cpu-moe 40 --moe-cache-mib 3800
 repo 2 43 --n-cpu-moe 40 --moe-cache-mib 3800

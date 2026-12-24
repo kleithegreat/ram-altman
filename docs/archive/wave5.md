@@ -12,23 +12,23 @@ measure() {
     shift
     LD_PRELOAD="$PWD/build/w5-scratch/lib/scratch.so:$PWD/build/w4-probe/lib/probe.so" \
     RAM_PROBE_LOGITS="$PWD/$dest/logits.bin" \
-    python3 -Bu bench/long_decode.py --server build/w5-server/bin/ram-server \
+    python3 -Bu engines/qwen4/bench/long_decode.py --server build/w5-server/bin/ram-server \
         --out "$dest" --repo-dir "$snapshot" --host-layout build/layout.json \
         --quote-chat-markers --seed 43 --tokens 128 --target-tokens 200000 \
         --chars-per-token 3.155368652422251 --timeout 7200 -- \
         "$@" --long -c 221184 --n-cpu-moe 40 --moe-cache-mib 2048 -b 512 -ub 512 --fit-target 768
 }
 measure build/w5/base
-python3 -B bench/scratch_report.py build/w5/base
+python3 -B engines/qwen4/bench/scratch_report.py build/w5/base
 ```
 
-The [preload](../../bench/scratch.patch) interposes the pinned GGML graph allocator. It sees the scheduler's split graph, including copies and backend scratch. One CUDA0 arena, one chunk. The probe records:
+The [preload](../../engines/qwen4/bench/scratch.patch) interposes the pinned GGML graph allocator. It sees the scheduler's split graph, including copies and backend scratch. One CUDA0 arena, one chunk. The probe records:
 
 - **Fit:** final planner pass without allocations. **Startup:** largest real reserve plan before the request, including warm-up. **Reserved:** actual arena capacity retained across graphs.
 - **Live:** peak simultaneously allocated aligned bytes during a fresh allocation plan. Track actual allocate/free operations including partial frees, so in-place reuse and views do not count twice. **Planned:** the arena high-water mark including holes. For each binding, replan the current graph in a separate host-only allocator with the saved backend assignments.
 - **Assigned:** highest aligned tensor end in the actual binding. A cached layout can differ from a fresh plan. This is address extent, not a count of bytes touched by kernels. It excludes model, KV, CUDA graphs and private backend pools outside GGML's graph allocator.
 
-The [report](../../bench/scratch_report.py) joins events to **completed** `llama_process` batches, discards warm-ups before the last position-zero batch, validates sampled history and compares phase maxima. No new binding on the same batch width within a phase is inferred reuse; a missing binding at a phase/width transition fails the audit. A small decode graph alone does not make the unused part of the arena safe to release: the next turn can immediately need a full prefill graph.
+The [report](../../engines/qwen4/bench/scratch_report.py) joins events to **completed** `llama_process` batches, discards warm-ups before the last position-zero batch, validates sampled history and compares phase maxima. No new binding on the same batch width within a phase is inferred reuse; a missing binding at a phase/width transition fails the audit. A small decode graph alone does not make the unused part of the arena safe to release: the next turn can immediately need a full prefill graph.
 
 ## Measured scratch · 22 December 2026
 
@@ -51,7 +51,7 @@ At 221,184 positions the fit **still reports 938 MiB** (integer truncation): a d
 
 ## Incremental KV and decode scratch
 
-These are [benchmark-only CUDA driver hooks](../../bench/kv_growth.cpp) for the exact fresh, sequential one-slot Q8_0 Qwen4 request with flash attention enabled. Do not preload them into a persistent server. The experiment keeps the full projected context and base expert budget. It deliberately synchronizes around mapping and teardown, and aborts on allocation failure. Server warm-up and checkpoint creation stay enabled for matching batch boundaries. No restore, shift, parallel streams, subsequent turns or speculation.
+These are [benchmark-only CUDA driver hooks](../../engines/qwen4/bench/kv_growth.cpp) for the exact fresh, sequential one-slot Q8_0 Qwen4 request with flash attention enabled. Do not preload them into a persistent server. The experiment keeps the full projected context and base expert budget. It deliberately synchronizes around mapping and teardown, and aborts on allocation failure. Server warm-up and checkpoint creation stay enabled for matching batch boundaries. No restore, shift, parallel streams, subsequent turns or speculation.
 
 1. Intercept the two real KV context allocations, leaving the planner's dummy buffers alone. Keep the native CUDA buffer type and callback identity using a small backing allocation; replace its base and clear callbacks. Reserve stable virtual addresses for 20 attention and 10 indexer tensors. No change to recurrent state.
 2. Before a batch crosses a boundary, map through its end rounded up to 8,192 cells (a multiple of the 256-cell KV padding), capped at the context. Include CUDA's quantized row padding, round each tensor to the device granule and zero all new pages. Existing pages remain mapped. Only permit resets after two-token startup probes with empty memory. `common_context_can_seq_rm` runs its own two-token probe even with `--no-warmup`; an early diagnostic rejected that reset before processing the request.
@@ -66,14 +66,14 @@ nix build .#cache-replay --builders '' -o build/w5-replay
 dest=build/w5/grow
 LD_PRELOAD="$PWD/build/w5-scratch/lib/scratch.so:$PWD/build/w5-growth/lib/growth.so:$PWD/build/w4-probe/lib/probe.so" \
 RAM_PROBE_LOGITS="$PWD/$dest/logits.bin" RAM_TRIM_AT=200376 LLAMA_MOE_CACHE_TRACE="$PWD/$dest/routes.bin" \
-python3 -Bu bench/long_decode.py --server build/w5-server/bin/ram-server \
+python3 -Bu engines/qwen4/bench/long_decode.py --server build/w5-server/bin/ram-server \
     --out "$dest" --repo-dir "$snapshot" --host-layout build/layout.json \
     --quote-chat-markers --seed 43 --tokens 1024 --target-tokens 200000 \
     --chars-per-token 3.155368652422251 --timeout 7200 -- \
     --server-fit --long -c 221184 --n-cpu-moe 40 --moe-cache-mib 2048 -b 512 -ub 512 --fit-target 768
-python3 -B bench/scratch_report.py "$dest"
-python3 -B bench/long_logits.py --allow-cap build/w5/base "$dest"
-python3 -B bench/scratch_report.py --replay build/w5-replay/bin/cache-replay \
+python3 -B engines/qwen4/bench/scratch_report.py "$dest"
+python3 -B engines/qwen4/bench/long_logits.py --allow-cap build/w5/base "$dest"
+python3 -B engines/qwen4/bench/scratch_report.py --replay build/w5-replay/bin/cache-replay \
     --loan 256 --loan 512 --loan 768 "$dest"
 ```
 
@@ -81,7 +81,7 @@ python3 -B bench/scratch_report.py --replay build/w5-replay/bin/cache-replay \
 
 ### Cache replay method
 
-The [offline replay](../../bench/cache_replay.cpp) uses the pinned `moe_cache_lru` implementation, one device, three aligned weight tensors per group, no row/scalar scales or CPU misses. It preserves the proportional group budgets and the extra guard slot. The route file covers cache lookups **only**: it does not include [bulk expert traffic](wave4.md#phase-profiles). Use the same trace for every policy, keeping capacity and placement fixed. Half-life 128 is the shipping eight-class policy, 64/32/16 vary decay, zero uses one LRU list. Hits count unique experts within a layer lookup, not tokens.
+The [offline replay](../../engines/qwen4/bench/cache_replay.cpp) uses the pinned `moe_cache_lru` implementation, one device, three aligned weight tensors per group, no row/scalar scales or CPU misses. It preserves the proportional group budgets and the extra guard slot. The route file covers cache lookups **only**: it does not include [bulk expert traffic](wave4.md#phase-profiles). Use the same trace for every policy, keeping capacity and placement fixed. Half-life 128 is the shipping eight-class policy, 64/32/16 vary decay, zero uses one LRU list. Hits count unique experts within a layer lookup, not tokens.
 
 Validate lookup count and upload bytes against server shutdown counters, and decode bytes separately against sampled steps excluding the first draw. A decode suffix must contain exactly 40 ordered eight-ID records per step. The original policy also matched the lookup and byte totals of all four older `build/decode-probe-*` traces. Coalesced call counts are simulated. Reject malformed or incomplete traces and loans larger than measured scratch release.
 
@@ -108,7 +108,7 @@ Every added slot held an expert on reclamation. Keep the 128-token decay: 64 won
 
 ## Live eviction experiment
 
-`RAM_VICTIM_MIB` tests a separate [FIFO of evicted weight slices](../../bench/victim.hpp) instead of expanding live bank shapes. This deliberately leaves slot IDs, frequency classes and the CUDA graph unchanged. Use only with the above fresh-server diagnostic and direct mmap uploads. Keep `growth.so` **before** `probe.so` so only forwarded H2D writes reach the transfer counter.
+`RAM_VICTIM_MIB` tests a separate [FIFO of evicted weight slices](../../engines/qwen4/bench/victim.hpp) instead of expanding live bank shapes. This deliberately leaves slot IDs, frequency classes and the CUDA graph unchanged. Use only with the above fresh-server diagnostic and direct mmap uploads. Keep `growth.so` **before** `probe.so` so only forwarded H2D writes reach the transfer counter.
 
 After a successful scratch shrink, the first bank upload may allocate at most the released bytes, keeping at least 768 MiB free at that check. No credit is taken from future KV pages. Before overwriting a tracked slot, save its old contents on the same device stream. Use the immutable host source address as key. Restore hits from the FIFO on that stream; forward contiguous misses to the original uploader. The upstream staging counter measures logical fills, including restores. The inner probe counts the remaining H2D bytes. Saves and restores are additional D2D copies.
 
@@ -116,7 +116,7 @@ Synchronize the device, invalidate all FIFO and owner records and free the alloc
 
 **[16K revocation](../../results/wave5-victim.jsonl).** Repeat the decode growth control with `RAM_VICTIM_MIB=128`. The FIFO served 3,946 weight slices in the first 720 decode steps. It reduced H2D **29.800 → 28.344 GB** (4.89%), at the cost of 26.006 GB of D2D saves and 1.456 GB of restores. `victim free kv` preceded the `kv grow 8192` event. In a byte-identical 1,024-row repeat the remaining 303 steps transferred exactly the control's 9,662,119,936 bytes. No continuing credit after revocation.
 
-To check the paired result, use `python3 -B bench/scratch_report.py --victim-control NO_LOAN WITH_LOAN` on the captured sessions. This requires a full logit and ID match, identical scheduled routes and the same logical cache-fill bytes inside and outside the loan window. For independent MCT1 validation, run the `--replay` command without `--loan`. Count D2D hits as logical fills for that comparison.
+To check the paired result, use `python3 -B engines/qwen4/bench/scratch_report.py --victim-control NO_LOAN WITH_LOAN` on the captured sessions. This requires a full logit and ID match, identical scheduled routes and the same logical cache-fill bytes inside and outside the loan window. For independent MCT1 validation, run the `--replay` command without `--loan`. Count D2D hits as logical fills for that comparison.
 
 Replay also reconstructs the physical FIFO from the **logical** fills in tensor-major order. Its keys are layer, expert and tensor numbers instead of addresses. Start with unknown slot owners, process only the active steps and model wrap gaps. Require exact agreement on save bytes, restore bytes, hits and forwarded H2D. This matched all three 16K traces. To simulate a FIFO using a no-loan trace, use `cache-replay routes.bin 2048 128 1023 768 1023`. The final argument is the number of steps before revocation; omitting it models expanded banks instead.
 
@@ -146,7 +146,7 @@ LD_PRELOAD="$PWD/build/w5-scratch/lib/trim.so:$PWD/build/w5-growth/lib/growth.so
 RAM_TRIM_AT=200376 RAM_VICTIM_MIB=768 \
 ```
 
-Omit `RAM_VICTIM_MIB` for the control. Both use [the same trim](../../bench/trim.patch) and incremental KV. The `.#scratch` output builds `trim.so` without shadow allocation, per-binding accounting or graph logs. Exclude `probe.so`, route capture, logit dumps and profiler hooks. The remaining lifetime messages still flag the run as instrumented in `long_decode`; `python3 -B bench/scratch_report.py --timing SESSION…` checks for those alone and requires that the loan windows cover all decode inputs through teardown. Compare response hashes, logical fills, VRAM, OS reads and `(predicted_n - 1) / decode_seconds`. This isolates the FIFO at fixed placement. It is a capped decode comparison; it cannot establish complete-answer time or recall.
+Omit `RAM_VICTIM_MIB` for the control. Both use [the same trim](../../engines/qwen4/bench/trim.patch) and incremental KV. The `.#scratch` output builds `trim.so` without shadow allocation, per-binding accounting or graph logs. Exclude `probe.so`, route capture, logit dumps and profiler hooks. The remaining lifetime messages still flag the run as instrumented in `long_decode`; `python3 -B engines/qwen4/bench/scratch_report.py --timing SESSION…` checks for those alone and requires that the loan windows cover all decode inputs through teardown. Compare response hashes, logical fills, VRAM, OS reads and `(predicted_n - 1) / decode_seconds`. This isolates the FIFO at fixed placement. It is a capped decode comparison; it cannot establish complete-answer time or recall.
 
 ### 200K capped timing
 
@@ -167,7 +167,7 @@ Decode saved about 1.22 seconds per request. Prefill variation was larger: the f
 
 The [16K capture](../../results/wave5-victim.jsonl) with `RAM_VICTIM_MIB=128 RAM_VICTIM_RENEW=1` matched all 1,024 FP32 rows and sampled IDs across 720 + 303 steps. The second window restored 451,690,496 bytes in 1,260 hits. The two windows together cut decode H2D from 39.462 to 37.554 GB. To replay the resets use `cache-replay routes.bin 3900 128 1023 128 720 303`. The FIFO starts empty for each window; the main cache persists.
 
-For a complete answer, set `--tokens 20480`. Keep `--server-fit` on both sides at fixed placement. Use a plain eager control with **no preloads** (`bench/long_decode.py --audit SESSION`) versus the trim-only timing command above with `RAM_VICTIM_MIB=768 RAM_VICTIM_RENEW=1`. This compares the combined incremental KV, trim and renewable FIFO experiment with the plain server. Positions 204,800 and 212,992 are 4,424 and 12,616 decode inputs beyond the prompt. Check every `free kv` before mapping, each new opening after growth and the last release at teardown. Match the full reasoning and content hash before comparing HTTP times.
+For a complete answer, set `--tokens 20480`. Keep `--server-fit` on both sides at fixed placement. Use a plain eager control with **no preloads** (`engines/qwen4/bench/long_decode.py --audit SESSION`) versus the trim-only timing command above with `RAM_VICTIM_MIB=768 RAM_VICTIM_RENEW=1`. This compares the combined incremental KV, trim and renewable FIFO experiment with the plain server. Positions 204,800 and 212,992 are 4,424 and 12,616 decode inputs beyond the prompt. Check every `free kv` before mapping, each new opening after growth and the last release at teardown. Match the full reasoning and content hash before comparing HTTP times.
 
 ## Complete 200K answers
 

@@ -171,7 +171,7 @@ def session(a, proc, record, save):
     record.update(build=props["build_info"], model_file=Path(props["model_path"]).name,
                   template_sha256=digest(template))
     if a.model == "cascade":
-        from tools.cascade import PINS, TEMPLATE
+        from engines.cascade.quants import PINS, TEMPLATE
         matches = [pin for q, pin in PINS.items() if record["model_file"] == f"Nemotron-Labs-Cascade-3-30B-A3B-{q}.gguf"]
         if len(matches) != 1 or TEMPLATE not in (digest(template), digest(template + "\n")):
             raise ValueError("expected a pinned Cascade quant and template")

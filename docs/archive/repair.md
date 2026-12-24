@@ -8,7 +8,7 @@ This is an opt-in **benchmark** on one summarizer task. The HTTP server does not
 
 ```sh
 nix build .#server -o build/server
-nix develop -c python3 bench/serve_agent.py --repo-repair auto --seed 50 build/new-fix --agent
+nix develop -c python3 engines/qwen4/bench/serve_agent.py --repo-repair auto --seed 50 build/new-fix --agent
 nix develop -c python3 bench/check_turns.py build/new-fix
 ```
 

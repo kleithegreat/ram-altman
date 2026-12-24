@@ -9,9 +9,9 @@ Measurements on the same i5-11400, RTX 3080 (620.85.02, 320 W, `gpu_unlock` targ
 Spend the drafter's approximate VRAM cost on 1,050 MiB more expert cache for plain. Keep the last ten routed layers on the GPU. This compares configurations on one device, not byte-identical total allocations. Each row is a fresh process, without priming or dropping OS caches. One request per configuration, 768 output tokens, 767 timed gaps. These are short throughput screens; none reached EOG.
 
 ```sh
-python3 bench/paired.py build/depth-code --prompt bench/code.txt --seed 42 --tokens 768 \
+python3 bench/paired.py build/depth-code --prompt bench/prompts/code.txt --seed 42 --tokens 768 \
   --cache 1650 --plain-cache 2700 --demand --dflash2 build/prepared.gguf plain dflash2:1 dflash2:3 dflash2:5
-python3 bench/paired.py build/depth-prose --prompt bench/prose.txt --seed 73 --tokens 768 \
+python3 bench/paired.py build/depth-prose --prompt bench/prompts/prose.txt --seed 73 --tokens 768 \
   --cache 1650 --plain-cache 2700 --demand --dflash2 build/prepared.gguf dflash2:5 dflash2:3 dflash2:1 plain
 ```
 
@@ -34,13 +34,13 @@ The coding depth-1 run also read much less from storage. Seed and prompt change 
 
 ## Moving the static boundary
 
-Use [GGUF projection sizes](../../tools/replay.py) for the final N routed layers, summing gate, up and down for all 256 experts. The suffix costs 3,156 MiB at N=10, 1,892 MiB at N=6 and zero at N=0. Subtract those amounts from 5,856 MiB (plain) or 4,806 MiB (draft) for the requested dynamic cache. GGML rounds actual allocations by compatible bank groups. A larger cache can reduce uploads, but more dynamically managed layers need router readback and can increase the host working set.
+Use [GGUF projection sizes](../../engines/qwen4/bench/replay.py) for the final N routed layers, summing gate, up and down for all 256 experts. The suffix costs 3,156 MiB at N=10, 1,892 MiB at N=6 and zero at N=0. Subtract those amounts from 5,856 MiB (plain) or 4,806 MiB (draft) for the requested dynamic cache. GGML rounds actual allocations by compatible bank groups. A larger cache can reduce uploads, but more dynamically managed layers need router readback and can increase the host working set.
 
 ```sh
-python3 bench/paired.py build/place-6 --prompt bench/code.txt --seed 42 --tokens 768 \
+python3 bench/paired.py build/place-6 --prompt bench/prompts/code.txt --seed 42 --tokens 768 \
   --gpu-expert-layers 6 --cache 2914 --plain-cache 3964 --demand \
   --dflash2 build/prepared.gguf dflash2:3 dflash2:1 plain
-python3 bench/paired.py build/place-0 --prompt bench/code.txt --seed 42 --tokens 768 \
+python3 bench/paired.py build/place-0 --prompt bench/prompts/code.txt --seed 42 --tokens 768 \
   --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand \
   --dflash2 build/prepared.gguf plain dflash2:1 dflash2:3
 ```
@@ -63,7 +63,7 @@ Moving the static budget into the cache more than halved uploads at depths 1 and
 
 ### Complete prose answers, reverse placement order
 
-Run cache-only first on [the letter prompt](../../bench/prose.txt) with a new seed. All [four processes](../../results/letter.jsonl) reached native EOG after one `</think>`. Both pairs matched every output ID across placements. Both letters cover repair costs, fairness, a household example and measurable six-month trials. Both are wordy for a short letter, with speculative cost figures. This is a manual task check, not a quality ranking.
+Run cache-only first on [the letter prompt](../../bench/prompts/prose.txt) with a new seed. All [four processes](../../results/letter.jsonl) reached native EOG after one `</think>`. Both pairs matched every output ID across placements. Both letters cover repair costs, fairness, a household example and measurable six-month trials. Both are wordy for a short letter, with speculative cost figures. This is a manual task check, not a quality ranking.
 
 | Plan | Static layers | Generated / answer | Committed tok/s | Wall s | p95 gap ms | Upload MiB/token |
 |---|---:|---:|---:|---:|---:|---:|
@@ -75,10 +75,10 @@ Run cache-only first on [the letter prompt](../../bench/prose.txt) with a new se
 Plain won on this task. The cache-only advantage within plain was small, even though uploaded MiB/token nearly halved. Depth 3 gained 13.2% from cache-only placement despite reading 1.44 GB during decode versus 0.63 GB with ten fixed layers.
 
 ```sh
-python3 bench/paired.py build/letter-0 --prompt bench/prose.txt --seed 101 --tokens 6144 \
+python3 bench/paired.py build/letter-0 --prompt bench/prompts/prose.txt --seed 101 --tokens 6144 \
   --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand --save-text \
   --dflash2 build/prepared.gguf dflash2:3 plain
-python3 bench/paired.py build/letter-10 --prompt bench/prose.txt --seed 101 --tokens 6144 \
+python3 bench/paired.py build/letter-10 --prompt bench/prompts/prose.txt --seed 101 --tokens 6144 \
   --gpu-expert-layers 10 --cache 1650 --plain-cache 2700 --demand --save-text \
   --dflash2 build/prepared.gguf plain dflash2:3
 ```
@@ -96,7 +96,7 @@ The [pinned cache](https://github.com/ggml-org/llama.cpp/blob/v1.1.1/src/llama-m
 
 ```sh
 nix build .#profile -o build/profile
-python3 bench/paired.py build/cupti-code --profile --prompt bench/code.txt --tokens 128 \
+python3 bench/paired.py build/cupti-code --profile --prompt bench/prompts/code.txt --tokens 128 \
   --cache 1650 --plain-cache 2700 --demand --dflash2 build/prepared.gguf plain dflash2:3
 ```
 
@@ -112,7 +112,7 @@ H2D exceeded GGML's reported expert upload bytes by just under 6 MiB per run. At
 ### Kernel ranking on SM86
 
 ```sh
-python3 bench/paired.py build/kernel-rank --profile --prompt bench/code.txt --tokens 128 \
+python3 bench/paired.py build/kernel-rank --profile --prompt bench/prompts/code.txt --tokens 128 \
   --gpu-expert-layers 0 --cache 3500 --plain-cache 4550 --demand \
   --dflash2 build/prepared.gguf plain dflash2:3
 ```
@@ -129,7 +129,7 @@ The two leading kernels are different implementations. The plain one accounts fo
 ### Where were the gaps?
 
 ```sh
-RAM_CUPTI_API=1 python3 bench/paired.py build/cupti-api --profile --prompt bench/code.txt \
+RAM_CUPTI_API=1 python3 bench/paired.py build/cupti-api --profile --prompt bench/prompts/code.txt \
   --tokens 128 --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand \
   --dflash2 build/prepared.gguf plain dflash2:3
 ```
@@ -154,21 +154,21 @@ The corrected build rejected the disabled-pinning control. A 1 MiB ring forced 2
 All runs below are cache-only (zero static routed layers), plain 5,856 MiB or DFlash2 depth 3 at 4,806 MiB, 8K context, the sampling above, one process at a time. Within each plan, every run produced the same output IDs, uploaded the same bytes and made the same number of copy calls. Plain code and letter IDs match `place-0` and `letter`. 64 MiB never wrapped during decode. Peak RSS rose by about 60 MiB. One discarded plain code process warmed the OS cache before the code sweeps; other caches were not controlled.
 
 ```sh
-python3 bench/paired.py build/stage-code-plain --prompt bench/code.txt --seed 42 --tokens 768 \
+python3 bench/paired.py build/stage-code-plain --prompt bench/prompts/code.txt --seed 42 --tokens 768 \
   --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand plain plain@64 plain@64 plain plain plain@64
-python3 bench/paired.py build/stage-code-d3 --prompt bench/code.txt --seed 42 --tokens 768 \
+python3 bench/paired.py build/stage-code-d3 --prompt bench/prompts/code.txt --seed 42 --tokens 768 \
   --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand --dflash2 build/prepared.gguf \
   dflash2:3 dflash2:3@64 dflash2:3@64 dflash2:3 dflash2:3 dflash2:3@64
-python3 bench/paired.py build/stage-letter --prompt bench/prose.txt --seed 101 --tokens 6144 \
+python3 bench/paired.py build/stage-letter --prompt bench/prompts/prose.txt --seed 101 --tokens 6144 \
   --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand --dflash2 build/prepared.gguf \
   plain@64 plain plain plain@64 dflash2:3@64 dflash2:3 dflash2:3 dflash2:3@64
-python3 bench/paired.py build/stage-math --prompt bench/math.txt --seed 211 --tokens 1024 \
+python3 bench/paired.py build/stage-math --prompt bench/prompts/math.txt --seed 211 --tokens 1024 \
   --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand --save-text plain plain@64 plain@64 plain
-python3 bench/paired.py build/stage-sql --prompt bench/sql.txt --seed 223 --tokens 1024 \
+python3 bench/paired.py build/stage-sql --prompt bench/prompts/sql.txt --seed 223 --tokens 1024 \
   --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand --save-text plain@64 plain plain plain@64
 ```
 
-Committed tok/s in order within each path, with decode storage reads in GB in parentheses. [Math](../../bench/math.txt) and [SQL](../../bench/sql.txt) were new prompts; their first runs had more reads, without deliberate cache eviction. Math reached EOG with the correct 7/22, checked by the complement. Letters reached EOG; SQL and code stopped at the token limit.
+Committed tok/s in order within each path, with decode storage reads in GB in parentheses. [Math](../../bench/prompts/math.txt) and [SQL](../../bench/prompts/sql.txt) were new prompts; their first runs had more reads, without deliberate cache eviction. Math reached EOG with the correct 7/22, checked by the complement. Letters reached EOG; SQL and code stopped at the token limit.
 
 | Workload | Plan | Direct | Staged 64 MiB | Host memcpy s, staged |
 |---|---|---|---|---:|
@@ -184,10 +184,10 @@ In the low-read subset (at most 0.06 GB **after rounding** to two decimals), sta
 **Traces.** Same CUPTI build and API tracing as above, 128 code tokens. All runs matched the first 128 IDs of the uninstrumented runs. The staged depth-3 trace in the first pass read 0.49 GB during decode, so the depth-3 pair was repeated. The table uses the plain pair and the last direct/staged depth-3 pair (rows 1, 2, 6 and 7 of the [traces](../../results/stage-cupti.jsonl), respectively 32.6, 3.1, 21.8 and 0 MB decode reads). Row 5 was another low-read staged depth-3 trace: 1,679 ms window, 353 ms H2D.
 
 ```sh
-RAM_CUPTI_API=1 python3 bench/paired.py build/stage-cupti --profile --prompt bench/code.txt --tokens 128 \
+RAM_CUPTI_API=1 python3 bench/paired.py build/stage-cupti --profile --prompt bench/prompts/code.txt --tokens 128 \
   --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand --dflash2 build/prepared.gguf \
   plain plain@64 dflash2:3 dflash2:3@64
-RAM_CUPTI_API=1 python3 bench/paired.py build/stage-cupti-d3 --profile --prompt bench/code.txt --tokens 128 \
+RAM_CUPTI_API=1 python3 bench/paired.py build/stage-cupti-d3 --profile --prompt bench/prompts/code.txt --tokens 128 \
   --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --demand --dflash2 build/prepared.gguf \
   dflash2:3@64 dflash2:3 dflash2:3@64
 ```
@@ -206,11 +206,11 @@ RAM_CUPTI_API=1 python3 bench/paired.py build/stage-cupti-d3 --profile --prompt 
 After the CUDA graph failure above, repeat with 1,306 MiB less expert cache on both paths. Same host, model, PLE, template, sampling and context as at the top of this page; one fresh process per path, no priming or deliberate page eviction. The desktop was active. These are functional checks under different memory conditions.
 
 ```sh
-python3 bench/paired.py build/audit-gpu --tokens 768 --prompt bench/code.txt --demand \
+python3 bench/paired.py build/audit-gpu --tokens 768 --prompt bench/prompts/code.txt --demand \
   --gpu-expert-layers 0 --cache 3500 --plain-cache 4550 --dflash2 build/prepared.gguf \
   plain plain@64 dflash2:3@64 dflash2:3
 RAM_CUPTI_API=1 python3 bench/paired.py build/audit-profile --profile --tokens 128 \
-  --prompt bench/code.txt --demand --gpu-expert-layers 0 --cache 3500 --plain-cache 4550 \
+  --prompt bench/prompts/code.txt --demand --gpu-expert-layers 0 --cache 3500 --plain-cache 4550 \
   --dflash2 build/prepared.gguf plain plain@64 dflash2:3@64 dflash2:3
 ```
 
@@ -225,17 +225,17 @@ All IDs matched the original code runs within plan. Plain uploaded 15,822,970,88
 
 ## Memory-limited host
 
-To simulate a host with less free memory, run each condition inside one user systemd scope with `MemoryMax` and `MemorySwapMax=0`. This constrains memory charged to the process tree, not total physical host RAM. Page cache stays charged to the cgroup that first read it, so [`bench/evict.py`](../../bench/evict.py) requests eviction of clean, unmapped pages of the model and PLE files with `posix_fadvise(DONTNEED)` (read-only; `fincore` then reported 0 B resident for the **main shard only**). [`bench/budget.sh`](../../bench/archive/budget.sh) discards one warm-up per placement, then runs cache-only (zero static layers, 5,856 MiB) and ten fixed layers (2,700 MiB) in ABBA order. All runs are plain, direct uploads, 8K context and the sampling above. Each limited scope reached its limit (`memory.peak` equals `memory.max`) without OOM kills; the unlimited scope peaked at 13.4 GiB. Every run matched the plain IDs of the earlier code and letter runs; letters reached EOG.
+To simulate a host with less free memory, run each condition inside one user systemd scope with `MemoryMax` and `MemorySwapMax=0`. This constrains memory charged to the process tree, not total physical host RAM. Page cache stays charged to the cgroup that first read it, so [`bench/evict.py`](../../bench/evict.py) requests eviction of clean, unmapped pages of the model and PLE files with `posix_fadvise(DONTNEED)` (read-only; `fincore` then reported 0 B resident for the **main shard only**). [`bench/budget.sh`](../../engines/qwen4/bench/archive/budget.sh) discards one warm-up per placement, then runs cache-only (zero static layers, 5,856 MiB) and ten fixed layers (2,700 MiB) in ABBA order. All runs are plain, direct uploads, 8K context and the sampling above. Each limited scope reached its limit (`memory.peak` equals `memory.max`) without OOM kills; the unlimited scope peaked at 13.4 GiB. Every run matched the plain IDs of the earlier code and letter runs; letters reached EOG.
 
 ```sh
 M=$(ls ~/.magnitude/models/hub/models--ISTA-DASLab--Qwen4-35B-A3B-GSQ-RCO-GGUF/snapshots/*/*IQ3_XXS-00001*.gguf)
 P=$(ls ~/.magnitude/models/hub/models--ISTA-DASLab--Qwen4-35B-A3B-GSQ-RCO-GGUF/snapshots/*/ngram/*.gguf)
 for B in infinity 10G 8G; do
   python3 bench/evict.py "$M" "$P"
-  systemd-run --user --scope -p MemoryMax=$B -p MemorySwapMax=0 bench/budget.sh build/budget-$B bench/code.txt 42 768
+  systemd-run --user --scope -p MemoryMax=$B -p MemorySwapMax=0 bench/budget.sh build/budget-$B bench/prompts/code.txt 42 768
 done
 python3 bench/evict.py "$M" "$P"
-systemd-run --user --scope -p MemoryMax=10G -p MemorySwapMax=0 bench/budget.sh build/budget-letter-10G bench/prose.txt 101 6144
+systemd-run --user --scope -p MemoryMax=10G -p MemorySwapMax=0 bench/budget.sh build/budget-letter-10G bench/prompts/prose.txt 101 6144
 ```
 
 Two processes per cell, in run order. Reads are `/proc/self/io` GB: initialization plus prompt, then decode.
@@ -259,12 +259,12 @@ Without a limit, cache-only led by about 2% in committed throughput and 0.5 s in
 
 `expert_readahead.decode_bytes` counts requested tensor bytes before page rounding, including resident pages. Compare against actual `read_bytes.decode` and `decode_major_faults`; neither is a direct measure of overlap. `expert_readahead.decode_s` includes time spent inside the hints, which can block under pressure. A warm process may pay for thousands of unnecessary system calls.
 
-[`bench/pressure.sh`](../../bench/archive/pressure.sh) requests eviction of the two read-only files once, runs the entire sequence of fresh processes in a swap-disabled systemd scope and saves its cgroup counters. The first process conditions the file cache; it stays visible in the results. [`bench/pairs_report.py`](../../bench/archive/pairs_report.py) checks matching prompts, output IDs, placement and generation settings before tabulating one or more such directories. It does not authenticate model files or enforce equal OS cache residency.
+[`bench/pressure.sh`](../../engines/qwen4/bench/archive/pressure.sh) requests eviction of the two read-only files once, runs the entire sequence of fresh processes in a swap-disabled systemd scope and saves its cgroup counters. The first process conditions the file cache; it stays visible in the results. [`bench/pairs_report.py`](../../engines/qwen4/bench/archive/pairs_report.py) checks matching prompts, output IDs, placement and generation settings before tabulating one or more such directories. It does not authenticate model files or enforce equal OS cache residency.
 
 ```sh
-bench/pressure.sh 8G build/read-code --prompt bench/code.txt --seed 42 --tokens 768 \
+bench/pressure.sh 8G build/read-code --prompt bench/prompts/code.txt --seed 42 --tokens 768 \
   --gpu-expert-layers 10 --cache 1550 --demand plain plain plain+read plain+read plain
-bench/pressure.sh 8G build/read-math --prompt bench/math.txt --seed 211 --tokens 1024 \
+bench/pressure.sh 8G build/read-math --prompt bench/prompts/math.txt --seed 211 --tokens 1024 \
   --gpu-expert-layers 10 --cache 1550 --demand plain plain+read plain plain plain+read
 ```
 
@@ -280,10 +280,10 @@ On the active desktop, reserve more VRAM headroom than in the earlier placement 
 All runs matched the earlier plain IDs and upload counts within workload. Code gained 9.6% in mean decode throughput but only 3.8% in wall time, with a 0.35 s higher mean post-init TTFT. Math gained 8.1% in throughput and saved 1.70 s through EOG, retaining the checked 7/22 answer. Hints cost 0.45 s on code and 0.62 s on math. Each 8 GiB scope hit its limit without OOM kills. Different reads, cache carryover, unlocked clocks and only two observations per condition limit attribution.
 
 ```sh
-python3 bench/paired.py build/read-logits --prompt bench/code.txt --tokens 64 --demand \
+python3 bench/paired.py build/read-logits --prompt bench/prompts/code.txt --tokens 64 --demand \
   --gpu-expert-layers 10 --cache 1550 --force build/depth-code/0.json plain plain+read
 cmp build/read-logits/0.bin build/read-logits/1.bin
-python3 bench/paired.py build/read-warm --prompt bench/code.txt --tokens 384 --demand \
+python3 bench/paired.py build/read-warm --prompt bench/prompts/code.txt --tokens 384 --demand \
   --gpu-expert-layers 10 --cache 1550 warm+read warm warm warm+read
 ```
 
@@ -292,7 +292,7 @@ Both forced dumps matched the original `97c8e8f9…` plain hash across 15,892,48
 ### DFlash2 under storage pressure
 
 ```sh
-bench/pressure.sh 8G build/read-d3 --prompt bench/code.txt --seed 42 --tokens 384 \
+bench/pressure.sh 8G build/read-d3 --prompt bench/prompts/code.txt --seed 42 --tokens 384 \
   --gpu-expert-layers 0 --cache 3500 --demand --dflash2 build/prepared.gguf \
   dflash2:3 dflash2:3+read dflash2:3 dflash2:3 dflash2:3+read
 ```
@@ -308,9 +308,9 @@ All five runs matched each other: 384 committed IDs, 231 accepted out of 452 pro
 `--expert-readahead-auto` (`+auto` in the paired harness) starts without hints. After every 16 committed decode gaps, the runner checks the increase in `/proc/self/io` `read_bytes`. At least 4 MiB switches hints on; at most 512 KiB switches them off. These initial thresholds separate the page-resident and heavily faulting cases above, not a fitted optimum. The counter includes non-expert I/O such as PLE reads; the policy cannot attribute reads to particular tensors. It never changes placement, routing, sampling or draft depth. Hinting only starts during measured generation, not prefill or priming. The stats report policy selection, switches and actual hint calls and bytes.
 
 ```sh
-bench/pressure.sh 8G build/read-letter --prompt bench/prose.txt --seed 101 --tokens 6144 \
+bench/pressure.sh 8G build/read-letter --prompt bench/prompts/prose.txt --seed 101 --tokens 6144 \
   --gpu-expert-layers 10 --cache 1550 --demand plain plain plain+auto plain+auto plain
-python3 bench/paired.py build/auto-warm --prompt bench/code.txt --tokens 384 --seed 42 \
+python3 bench/paired.py build/auto-warm --prompt bench/prompts/code.txt --tokens 384 --seed 42 \
   --gpu-expert-layers 10 --cache 1550 --demand warm warm+auto warm+auto warm
 ```
 
@@ -318,7 +318,7 @@ On the [8 GiB letter](../../results/read-letter.jsonl), both adaptive runs switc
 
 ## Checking the original run records
 
-From the repository root, `python3 bench/audit.py` checks the eight `stage-*` and `budget-*` result files and `forced-rebuild.json`. It needs the original ignored `build/` directories and a working `result/bin/qwen --render`. It reads the existing evidence without rerunning GPU inference. A different machine can repeat the commands in each section, but cannot recover the original raw logs from Git.
+From the repository root, `python3 engines/qwen4/bench/audit.py` checks the eight `stage-*` and `budget-*` result files and `forced-rebuild.json`. It needs the original ignored `build/` directories and a working `result/bin/qwen --render`. It reads the existing evidence without rerunning GPU inference. A different machine can repeat the commands in each section, but cannot recover the original raw logs from Git.
 
 The 51 recorded processes (28 generation, 7 CUPTI, 16 memory-budget) match the local runner JSON and stderr, including all committed token counts, throughput calculated from inter-token gaps, gap percentiles, and output hashes. Code and letter IDs match the earlier controls within each plan, with traces checked as prefixes. The memory rows match the scope files. The original command transcript also contains all 51 throughput/wall-time pairs and hash prefixes. The log lifetimes are consistent with sequential execution. There was no continuous host-idleness record; CPU and GPU availability were sampled. The draft prepared again from `6205f4e2` and the `97be0ad8` tokenizer matched `build/prepared.gguf` byte for byte.
 
@@ -331,11 +331,11 @@ The six forced dumps match their hashes. An independent float64 calculation from
 Use the first 64 committed IDs from the plain code control as a fixed continuation. Compare the target distribution at each prefix, including the initial one. `--qwen-sampling` estimates the distribution after top-k 20 and top-p .95 at temperature 1. This is an offline double-precision calculation, not a replay of GGML's float rounding, tie breaking or RNG. `support_changed` means at least one ID entered or left the retained set. TV is total variation distance; 0 means identical probabilities.
 
 ```sh
-python3 bench/paired.py build/force-cache --tokens 64 --prompt bench/code.txt --demand \
+python3 bench/paired.py build/force-cache --tokens 64 --prompt bench/prompts/code.txt --demand \
   --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --force build/depth-code/0.json \
   --dflash2 build/prepared.gguf plain dflash2:1 dflash2:3
-python3 tools/compare.py --qwen-sampling build/force-cache/0.bin build/force-cache/1.bin
-python3 tools/compare.py --qwen-sampling build/force-cache/0.bin build/force-cache/2.bin
+python3 engines/qwen4/bench/compare.py --qwen-sampling build/force-cache/0.bin build/force-cache/1.bin
+python3 engines/qwen4/bench/compare.py --qwen-sampling build/force-cache/0.bin build/force-cache/2.bin
 ```
 
 | DFlash2 | Top-1 agrees | Mean KL, raw (nats) | Mean / peak filtered TV | Changed support | Rollbacks |
@@ -348,16 +348,16 @@ Unlike the earlier 32 proof prefixes, both depths changed one top prediction. At
 **Isolation controls.** Changing only plain placement from ten fixed layers to zero left all 15,892,480 logits byte-identical. Then remove the drafter, append dummy IDs to each real target input and always roll back the dummy rows. Replacing ID 17 with 12345 left all retained logits byte-identical at each width, across 63 trims per run. Relative to plain, the one- and three-token probes reproduced **the same two top-1 flips at the same positions** as the corresponding DFlash2 runs. See [hashes and comparison summaries](../../results/forced-code-controls.json). Batched target evaluation with rollback is sufficient to reproduce the flips; this test does not distinguish individual kernels from recurrent replay or exclude other bugs in partially accepted blocks.
 
 ```sh
-python3 bench/paired.py build/forced-boundary-10 --tokens 64 --prompt bench/code.txt --demand \
+python3 bench/paired.py build/forced-boundary-10 --tokens 64 --prompt bench/prompts/code.txt --demand \
   --gpu-expert-layers 10 --cache 2700 --force build/depth-code/0.json plain
-python3 bench/paired.py build/forced-boundary-0 --tokens 64 --prompt bench/code.txt --demand \
+python3 bench/paired.py build/forced-boundary-0 --tokens 64 --prompt bench/prompts/code.txt --demand \
   --gpu-expert-layers 0 --cache 4806 --force build/depth-code/0.json \
   probe:1:17 probe:1:12345 probe:3:17 probe:3:12345
 cmp build/force-cache/0.bin build/forced-boundary-10/0.bin
 cmp build/forced-boundary-0/0.bin build/forced-boundary-0/1.bin
 cmp build/forced-boundary-0/2.bin build/forced-boundary-0/3.bin
 for i in 0 2; do
-  python3 tools/compare.py --qwen-sampling build/force-cache/0.bin "build/forced-boundary-0/$i.bin"
+  python3 engines/qwen4/bench/compare.py --qwen-sampling build/force-cache/0.bin "build/forced-boundary-0/$i.bin"
 done
 ```
 
@@ -366,11 +366,11 @@ done
 `--probe-rebuild` changes the probe so that no batched state is carried forward. Draw 0 scores the initial prefill. For each later draw, it clears sequence memory and rebuilds the history: the prompt as one batch, then each earlier forced ID except the last as a single-token step. With `--probe-suffix`, it then evaluates the last real ID as row 0 of a width-2 or width-4 probe batch and reads that row. The ordinary probe instead carries each batched row-0 state forward through rollback. The expert cache survives the sequence reset.
 
 ```sh
-python3 bench/paired.py build/forced-rebuild --tokens 64 --prompt bench/code.txt --demand \
+python3 bench/paired.py build/forced-rebuild --tokens 64 --prompt bench/prompts/code.txt --demand \
   --gpu-expert-layers 0 --cache 4806 --plain-cache 5856 --force build/depth-code/0.json \
   plain probe:1:17 probe:3:17 rebuild:1:17 rebuild:1:12345 rebuild:3:17
 for i in 1 2 3 5; do
-  python3 tools/compare.py --qwen-sampling build/forced-rebuild/0.bin "build/forced-rebuild/$i.bin"
+  python3 engines/qwen4/bench/compare.py --qwen-sampling build/forced-rebuild/0.bin "build/forced-rebuild/$i.bin"
 done
 ```
 
@@ -390,7 +390,7 @@ At draw 53 the rebuilt probes moved ID 606 from 50.6% to 33.6% (width 2) or 36.1
 The original plain comparison also changed the expert cache (5,856 vs 4,806 MiB) and recurrent replay capacity (`n_rs_seq=0` vs 1 or 3). Use `--probe-rebuild` without `--probe-suffix` (`serial:N`) to rebuild each prefix under the same replay setting as a batched probe, then evaluate its last real token alone. No drafter or rollback is involved in either rebuild mode.
 
 ```sh
-python3 bench/paired.py build/audit-prefix --tokens 64 --prompt bench/code.txt --demand \
+python3 bench/paired.py build/audit-prefix --tokens 64 --prompt bench/prompts/code.txt --demand \
   --gpu-expert-layers 0 --cache 4806 --force build/depth-code/0.json \
   plain probe:1:17 probe:3:17 serial:1 serial:3 rebuild:1:17 rebuild:3:12345
 sha256sum build/audit-prefix/*.bin

@@ -28,10 +28,10 @@ git status -sb
 mkdir -p build
 nix build .#server-sparse --builders '' -o build/server-sparse
 build/server-sparse/bin/ram-server --plan --auto-width --scratch-loan --agent
-python3 bench/loan_session.py build/server-sparse/bin/ram-server build/loan-check   # exact multi-turn parity, about 2 min; needs a new output path
+python3 engines/qwen4/bench/loan_session.py build/server-sparse/bin/ram-server build/loan-check   # exact multi-turn parity, about 2 min; needs a new output path
 ```
 
-Expect a `decision … selected` line and `static=0`. To time a profile, run `bash bench/wave6.sh setup` once if `build/w6/layout.json` is missing, then for example `bench/profile_run.sh NAME medium 2048 -- --auto-width --scratch-loan`. It waits for a quiet desktop (9,200 MiB free, under 8% outside CPU) and prints what it is waiting for. `NEED_MIB` and `BUSY_MAX` relax that for functional checks **only**: browser use invalidates timings, so check the reported outside load. [`bench/profile_rows.py`](../bench/profile_rows.py) collects runs into `results/`.
+Expect a `decision … selected` line and `static=0`. To time a profile, run `bash engines/qwen4/bench/wave6.sh setup` once if `build/w6/layout.json` is missing, then for example `engines/qwen4/bench/profile_run.sh NAME medium 2048 -- --auto-width --scratch-loan`. It waits for a quiet desktop (9,200 MiB free, under 8% outside CPU) and prints what it is waiting for. `NEED_MIB` and `BUSY_MAX` relax that for functional checks **only**: browser use invalidates timings, so check the reported outside load. [`engines/qwen4/bench/profile_rows.py`](../engines/qwen4/bench/profile_rows.py) collects runs into `results/`.
 
 For the older decode controls build `.#server-fused2` and use `--plan --decode`.
 
@@ -47,7 +47,7 @@ The matched warm 200K answer spent 350 of 549 seconds in prefill (64%). Its serv
 7. **Adaptive speculation.** Compare updated Dec-7 ISTA MTP and upstream `858a5fe` DFlash2 with adaptive depth and plain fallback. Verify sampling, rollback, EOG, cancellation and tool boundaries at equal total VRAM. Count only committed target tokens.
 8. **Persistent serving.** Test prefix reuse after edits, interruptions and reconnects, validated session restoration and branching, including save/load costs. Reduce cached follow-up latency and establish a 300K real code/tool transcript with room to complete an answer.
 
-**Code map.** [Launcher](../tools/serve) → [planner and embedded server](../engines/qwen4/src/server.cpp) → [lookup and upload hooks](../engines/qwen4/src/moe.patch) → [staging, readahead and async MoE](../engines/qwen4/src/staging.cpp) and [scratch loan](../engines/qwen4/src/loan.cpp) → [SM86 fusion v2 kernels](../engines/qwen4/kernels/fused2-kernels.cuh). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`.
+**Code map.** [Launcher](../engines/qwen4/serve) → [planner and embedded server](../engines/qwen4/src/server.cpp) → [lookup and upload hooks](../engines/qwen4/src/moe.patch) → [staging, readahead and async MoE](../engines/qwen4/src/staging.cpp) and [scratch loan](../engines/qwen4/src/loan.cpp) → [SM86 fusion v2 kernels](../engines/qwen4/kernels/fused2-kernels.cuh). [The flake](../flake.nix) builds the overrides and exposes `LLAMA_SRC` inside `nix develop`.
 
 **Last checks (22 December 2026):** `nix flake check` including the randomized loan test, exact seven-turn loan parity on CUDA, six live API checks, and a [pi coding session](serving.md#pi). Earlier: [repaired synthetic checker](archive/decode.md#synthetic-parity) matching 8,660,800 bytes across three builds, paired logits, full CUPTI profiles, short sessions and six live API checks. The Q8_0 trace confirmed both sparse kernels and 128 matching logit rows. Flake checks alone do not run CUDA.
 
@@ -94,7 +94,7 @@ The [multi-slot server](archive/parallel.md) supports two or four separate histo
 
 The [50K code and routing tests](archive/agent.md#short-turns-and-sustained-code) split the 33-position follow-up into 2 + 27 + 4. Earlier CUDA offload helped the middle batch; sustained coding decode stayed near 68 committed tok/s with automatic placement. Keep the thresholds experimental. The [repair benchmark](archive/repair.md) found large savings on one recurring validation bug, but forcing a single replacement for multiple failures hit the output limit. Next test a different coding task with independent failure modes and real edit-tool arguments. Compare time to a checked result, raw format, older rewinds and actual batch widths around 8, 16 and 32. Then repeat on larger real histories with the long profile. Keep lifecycle and routing outside inference.
 
-On the measurement host use the [agent report check](archive/agent.md#reproduce-and-check), `python3 bench/audit_server.py` for [HTTP evidence](serving.md#hardware-results) and `python3 bench/audit.py` for [runner controls](archive/tuning.md#checking-the-original-run-records).
+On the measurement host use the [agent report check](archive/agent.md#reproduce-and-check), `python3 engines/qwen4/bench/audit_server.py` for [HTTP evidence](serving.md#hardware-results) and `python3 engines/qwen4/bench/audit.py` for [runner controls](archive/tuning.md#checking-the-original-run-records).
 
 ## Additional controls and research
 

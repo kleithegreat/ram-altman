@@ -1,6 +1,6 @@
 # Single-request reference runner
 
-Use `qwen` for numerical comparisons and controlled experiments. For chat and agents use the [persistent server](../serving.md), which shares [weight discovery](../../tools/model-paths.sh) but has different defaults and flags.
+Use `qwen` for numerical comparisons and controlled experiments. For chat and agents use the [persistent server](../serving.md), which shares [weight discovery](../../engines/qwen4/model-paths.sh) but has different defaults and flags.
 
 ## Build
 
@@ -18,7 +18,7 @@ nix flake check
 ```sh
 result/bin/qwen --inspect > build/layout.json
 result/bin/qwen --gpu --demand --gpu-expert-layers 10 --cache-mib 2700 \
-  --tokens 512 --stats build/run.json < bench/proof.txt 2>build/run.log
+  --tokens 512 --stats build/run.json < bench/prompts/proof.txt 2>build/run.log
 ```
 
 The first backend build compiles GGML's CUDA kernels for SM86 only. The flake accepts NVIDIA's unfree toolchain. `qwen` finds a single ISTA IQ3_XXS snapshot in `~/.magnitude/models/hub` and uses its `ngram/...-Q8_0.gguf`. To override:
@@ -56,5 +56,5 @@ For a longer experimental run after [preparing the DFlash2 file](experiments.md#
 ```sh
 result/bin/qwen --gpu --demand --merge-effort --gpu-expert-layers 10 \
   --cache-mib 1650 --ctx 8192 --tokens 6144 --effort high \
-  --dflash2 build/prepared.gguf --depth 3 < bench/proof.txt 2>build/draft.log
+  --dflash2 build/prepared.gguf --depth 3 < bench/prompts/proof.txt 2>build/draft.log
 ```

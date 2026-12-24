@@ -22,7 +22,7 @@ nix run .#long    # long documents, 221K
 nix run .#max     # largest context that fits, slower
 ```
 
-These [presets](../tools/start) run `.#server-sparse` with `--auto-width --scratch-loan`; for a stable path use `nix build .#server-sparse -o build/server-sparse`. Extra options go after `--`: `nix run .#agent -- --plan` prints the choice and exits, and `-c` overrides the context.
+These [presets](../engines/qwen4/start) run `.#server-sparse` with `--auto-width --scratch-loan`; for a stable path use `nix build .#server-sparse -o build/server-sparse`. Extra options go after `--`: `nix run .#agent -- --plan` prints the choice and exits, and `-c` overrides the context.
 
 **Why not always use the maximum?** A bigger window takes VRAM from prefill width and the expert cache even when it is empty. Same 49,300-token prompt and 1,024 draws, single runs with a browser open (5–10% outside CPU), 23 December 2026:
 
@@ -51,12 +51,12 @@ Decode is about 11% slower at 128K. In [graded coding sessions](../results/orche
 ## Trying ISTA Q3_K_XL
 
 ```sh
-tools/fetch-q3-xl
+engines/qwen4/fetch-q3-xl
 nix run .#server -- --q3-xl --plan
 nix run .#server -- --q3-xl
 ```
 
-The [fetch helper](../tools/fetch-q3-xl) resumes into the user cache and verifies the 18,772,705,568-byte shard against Hugging Face's SHA-256 before installing it. `--q3-xl` selects it and the existing Q8_0 n-gram file. Set `PLE` if there are multiple tables. No second copy of the table is required. For a custom directory, set `MODEL` to the verified file, set `PLE` explicitly and omit `--q3-xl`. The same model ID `qwen4` lets clients use either quant.
+The [fetch helper](../engines/qwen4/fetch-q3-xl) resumes into the user cache and verifies the 18,772,705,568-byte shard against Hugging Face's SHA-256 before installing it. `--q3-xl` selects it and the existing Q8_0 n-gram file. Set `PLE` if there are multiple tables. No second copy of the table is required. For a custom directory, set `MODEL` to the verified file, set `PLE` explicitly and omit `--q3-xl`. The same model ID `qwen4` lets clients use either quant.
 
 [ISTA's model card](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/README.md) lists Q3_K_XL at 4.00 bits/weight vs IQ3_XXS at 3.25. Its first shard is 17.48 GiB vs 14.47 GiB. ISTA recommends the smaller Q3_K among the K builds. Its reported IQ and K averages cover different tasks. Averaging just the four shared columns (AIME25, GPQA-Diamond, LiveCodeBench v6, DeepSWE 1.1) gives 79.37 for IQ3_XXS, 79.26 for Q3_K and 79.16 for XL, well within reported uncertainty. Those are **publisher benchmarks** with BF16 PLE and `xhigh`, not measurements here with Q8_0 PLE and `high`.
 
@@ -170,11 +170,11 @@ For frequent small chat prefills, try `GGML_OP_OFFLOAD_MIN_BATCH=5 RAM_CACHE_MAX
 
 ```sh
 python3 bench/serve_smoke.py
-python3 bench/serve_context.py
+python3 engines/qwen4/bench/serve_context.py
 # On a fresh --long process; substantial prefill time:
-python3 bench/serve_context.py --filler 200000
+python3 engines/qwen4/bench/serve_context.py --filler 200000
 # On a fresh --long -c 307200 process:
-python3 bench/serve_context.py --filler 300000 --three
+python3 engines/qwen4/bench/serve_context.py --filler 300000 --three
 ```
 
 The smoke test uses a mock weather tool. The context check puts a word before repetitive filler and asks for it at the end. Inspect the actual prompt count, finish reason and recall separately. This easy retrieval task exercises allocation, ingest and decode; it cannot establish long-document quality or typical prefill throughput.
@@ -182,13 +182,13 @@ The smoke test uses a mock weather tool. The context check puts a word before re
 For a numerical check, [build the reference runner and plugin](archive/runner.md#build) with the server stopped, then send its exact input IDs to the native `/completion` route. This bypasses the HTTP chat template, parser and sampling variability. Use the same prompt for both files.
 
 ```sh
-result/bin/qwen --merge-effort --render < bench/code.txt > build/prompt.json
+result/bin/qwen --merge-effort --render < bench/prompts/code.txt > build/prompt.json
 result/bin/qwen --merge-effort --gpu --greedy --demand --gpu-expert-layers 6 \
   --cache-mib 1500 --ctx 65536 --tokens 128 --stats build/reference.json \
-  < bench/code.txt > /dev/null
+  < bench/prompts/code.txt > /dev/null
 nix run .#server -- --n-cpu-moe 34 --moe-cache-mib 1500 --ctx-checkpoints 0
 # In a second shell:
-python3 bench/serve_ids.py build/prompt.json build/reference.json
+python3 engines/qwen4/bench/serve_ids.py build/prompt.json build/reference.json
 ```
 
 With those F16 settings all 128 greedy IDs matched. For routine chat, the four checkpoints help reuse prefixes after an edit or a tool call. They also change the prefill batch boundaries: in the pinned server, `server-context.cpp` breaks four tokens before the end. The same 64-token request with checkpoints used 60 + 4 rather than 64 and first differed at generated token 17 (2388 in the reference, 64 on the server). Disable checkpoints for this reference check. Identical greedy IDs would not by themselves prove identical logits.
@@ -199,7 +199,7 @@ Adding only `-ctk q8_0 -ctv q8_0` to the 65,536-token server with checkpoints of
 
 [Compact records](../results/native-server.jsonl), 19 December 2026. i5-11400, 16 GB RAM, desktop RTX 3080 10 GB. ISTA IQ3_XXS `97be0ad8caca2bdc547333da095d8551bc8019c2` and Q3_K_XL `38e9fe264223145a2c0b52e77d569da0a1161e9f` shared the Q8_0 PLE (`537fac73…`) and identical embedded Jinja templates. Plain high-effort sampling as above, seed 42, one slot, four checkpoints, demand paging, direct uploads and adaptive readahead. No eviction or deliberate priming of OS caches. Decode rates use `(completion_tokens - 1) / predicted_seconds` from server timings; the first token comes from prefill. They count reasoning. Single observations, with desktop activity and no clock locks.
 
-On the measurement host run `python3 bench/audit_server.py` to reconcile these records with the ignored HTTP responses, properties, traces and server logs under `build/`. It checks token counts, elapsed decode time, cache use, message hashes where available, and the math request and memory records. The large retrieval probes save only summaries. The audit cannot independently recover omitted prompts or prove answer quality.
+On the measurement host run `python3 engines/qwen4/bench/audit_server.py` to reconcile these records with the ignored HTTP responses, properties, traces and server logs under `build/`. It checks token counts, elapsed decode time, cache use, message hashes where available, and the math request and memory records. The large retrieval probes save only summaries. The audit cannot independently recover omitted prompts or prove answer quality.
 
 ### Chat and long context
 
@@ -213,7 +213,7 @@ The larger `--long -c 307200` run processed **300,076 uncached prompt tokens**, 
 
 ### Quant comparison
 
-The [code prompt](../bench/code.txt) ran twice per server, IQ first. `--n-cpu-moe 34`, 65,536 F16, batch 256. Free VRAM at plan time was 8,554 vs 8,545 MiB, and **projected** allocations including dynamic caches were 7,653 vs 7,645 MiB. The larger K weights left less room for experts at the same placement. The pinned server reused 60 of 64 prompt tokens on both repeats. Within each quant the complete assistant message hashed identically on repeat.
+The [code prompt](../bench/prompts/code.txt) ran twice per server, IQ first. `--n-cpu-moe 34`, 65,536 F16, batch 256. Free VRAM at plan time was 8,554 vs 8,545 MiB, and **projected** allocations including dynamic caches were 7,653 vs 7,645 MiB. The larger K weights left less room for experts at the same placement. The pinned server reused 60 of 64 prompt tokens on both repeats. Within each quant the complete assistant message hashed identically on repeat.
 
 | Weights | Expert cache MiB | First prefill s | First decode tok/s | Repeat prefill s | Repeat decode tok/s |
 |---|---:|---:|---:|---:|---:|
@@ -222,7 +222,7 @@ The [code prompt](../bench/code.txt) ran twice per server, IQ first. `--n-cpu-mo
 
 All four requests reached the 512-token cap during reasoning. XL's repeated decode was 29% slower. This compares usable configurations, including different token paths, cache sizes and paging. It does not isolate kernel performance or measure answer quality.
 
-For a complete answer, we reversed order and ran the same [probability problem](../bench/math.txt) on each fresh server. Both returned **7/22** and checked the complement correctly. Both requests had 70 prompt tokens and no reused prefix. Same settings as the code pair, with 1,276 MiB (XL) and 2,032 MiB (IQ) dynamic caches. The request hashes match.
+For a complete answer, we reversed order and ran the same [probability problem](../bench/prompts/math.txt) on each fresh server. Both returned **7/22** and checked the complement correctly. Both requests had 70 prompt tokens and no reused prefix. Same settings as the code pair, with 1,276 MiB (XL) and 2,032 MiB (IQ) dynamic caches. The request hashes match.
 
 | Weights | Prefill s | First output s | First visible answer s | Generated tokens | Decode tok/s | Total s | Reads GB | Peak RSS GiB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -236,6 +236,6 @@ First output includes reasoning. First output, first visible answer and total ar
 nix run .#server -- --n-cpu-moe 34
 # Second shell; use a different output path for each quant. Raw traces include reasoning.
 python3 tools/chat_bench.py --base-url http://127.0.0.1:18080/v1 --profile openai \
-  --model qwen4 --effort high --seed 42 --max-tokens 8192 --prompt-file bench/math.txt \
+  --model qwen4 --effort high --seed 42 --max-tokens 8192 --prompt-file bench/prompts/math.txt \
   --json build/math-iq.json
 ```

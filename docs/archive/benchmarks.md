@@ -6,7 +6,7 @@ Host: NixOS, i5-11400 (6C/12T), 15.48 GiB physical, zstd zram excluded from capa
 
 ## Qwen4 decode
 
-Local ISTA `97be0ad8caca2bdc547333da095d8551bc8019c2` IQ3_XXS with Q8_0 PLE. `bench/proof.txt`, one user message including the trailing LF, effort high, temperature 1, top-k 20, top-p .95, no penalties, seed 42. Runs stop at the token budget, which can be entirely thinking tokens. No reasoning-quality conclusion follows.
+Local ISTA `97be0ad8caca2bdc547333da095d8551bc8019c2` IQ3_XXS with Q8_0 PLE. `bench/prompts/proof.txt`, one user message including the trailing LF, effort high, temperature 1, top-k 20, top-p .95, no penalties, seed 42. Runs stop at the token budget, which can be entirely thinking tokens. No reasoning-quality conclusion follows.
 
 Runner: pinned llama.cpp 1.1.1, 6 threads, 2,048 context unless noted, F16 KV, 256 batch/ubatch, fresh process per sample, no prefix reuse or drafter. Decode rate is `(emitted tokens - 1) / elapsed between first and last sample`. TTFT starts **after** model/context initialization. `/proc/self/io` read_bytes counts storage reads attributed to the process, including readahead. It is neither logical expert traffic nor a GPU counter. Peak RSS includes mmap pages and can exceed private resident bytes.
 
@@ -14,7 +14,7 @@ Runner: pinned llama.cpp 1.1.1, 6 threads, 2,048 context unless noted, F16 KV, 2
 
 ```sh
 result/bin/qwen --gpu --gpu-expert-layers 10 --cache-mib 2700 --ctx 8192 \
-  --tokens 4096 --stats build/extended.json < bench/proof.txt 2>build/extended.log
+  --tokens 4096 --stats build/extended.json < bench/prompts/proof.txt 2>build/extended.log
 ```
 
 ```sh
@@ -65,15 +65,15 @@ Set `MODEL` to the first shard. CPUID exposed AVX2, FMA, BMI2, AVX-512 F/BW/DQ/V
 - CPU versus GPU with 15 static expert layers: top-1 ID 16 on both, KL 0.00152 nats, total variation 0.00310, max absolute logit delta 2.285.
 - Same GPU placement, stock vs opt-in VNNI: all 248,320 first-step logits matched. A single step is insufficient to certify long-run equivalence.
 
-Use `--logits build/a.bin` on identical prompts and `python3 tools/compare.py build/a.bin build/b.bin`. For multiple matched prefixes, feed both runs the same token IDs:
+Use `--logits build/a.bin` on identical prompts and `python3 engines/qwen4/bench/compare.py build/a.bin build/b.bin`. For multiple matched prefixes, feed both runs the same token IDs:
 
 ```sh
 for mode in 0 1; do
   RAM_VNNI=$mode result/bin/qwen --gpu --gpu-expert-layers 19 --tokens 32 \
     --force build/confirm/0-layers_19.json --logits "build/forced$mode.bin" \
-    < bench/proof.txt 2>"build/forced$mode.log"
+    < bench/prompts/proof.txt 2>"build/forced$mode.log"
 done
-python3 tools/compare.py build/forced0.bin build/forced1.bin
+python3 engines/qwen4/bench/compare.py build/forced0.bin build/forced1.bin
 ```
 
 `--force` takes stats from a prior generation with the same prompt and emits one full vocabulary row before each forced token. Keep instrumentation out of timing runs.
@@ -99,8 +99,8 @@ nix develop -c python3 bench/storage.py "$MODEL" > build/storage.jsonl
 
 ```sh
 result/bin/qwen --gpu --gpu-expert-layers 19 --tokens 96 \
-  --trace build/routes.jsonl --stats build/traced.json < bench/proof.txt
-python3 tools/replay.py build/layout.json build/traced.json build/routes.jsonl
+  --trace build/routes.jsonl --stats build/traced.json < bench/prompts/proof.txt
+python3 engines/qwen4/bench/replay.py build/layout.json build/traced.json build/routes.jsonl
 ```
 
 The final FFN only runs where logits are requested; the simulation begins at the last prompt position and skips 16 warm-up positions in scoring. Each logical cache tier uses the same number of slots per layer, charged at actual per-layer GGUF bytes. Each step looks up all eight experts simultaneously. The oracle allows bypass and keeps nearest future uses. It bounds hit bytes under this partition, not a global variable-size cache or latency. GGML itself groups compatible layers and uses frequency classes; these are alternative policies.

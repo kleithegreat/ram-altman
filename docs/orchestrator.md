@@ -36,7 +36,7 @@
 2. **Telemetry.** One compact record per request and phase: uncached tokens, width, prefill and decode time, expert hits and fill bytes, reads, faults, free VRAM and outside load. No token IDs or prompt text. Reuse existing counters; add no GPU synchronization. Measure the overhead with it on and off.
 3. **Phase loan (opt-in, done).** Safe across follow-ups, cancellation and rewinds. Two or more slots are untested.
 4. **Better use of the loan (done for retention).** Next, weigh bank size against loan size for the same VRAM.
-5. **Learned costs.** Fit per-machine cost estimates from the records and use [offline cache replay](../bench/cache_replay.cpp) to score alternative policies without slowing live requests. Replay covers cache lookups only, **not** bulk prefill traffic. Keep it only if it beats the fixed rules.
+5. **Learned costs.** Fit per-machine cost estimates from the records and use [offline cache replay](../engines/qwen4/bench/cache_replay.cpp) to score alternative policies without slowing live requests. Replay covers cache lookups only, **not** bulk prefill traffic. Keep it only if it beats the fixed rules.
 
 ## Measured · 22 December 2026
 
@@ -106,7 +106,7 @@ All 36 retrieval answers were correct. Every baseline session needed a repair tu
 - The last few-token prompt batch can bind a larger graph than decode does. Once the loan fills, it extends down to the current graph's edge without dropping entries.
 - It rejects staging and async MoE. The `uploads` counter still means logical fills; `ram: loan … sent=` is what crossed PCIe.
 
-**Parity.** All 512 full FP32 rows matched with the loan on and off (9,979-token prompt, width 1024, 840 MiB cache), while early decode went 41.29 → 54.87 tok/s (first FIFO version; later versions were checked with the session below). A [scripted session](../results/orchestrator-session.json) matched every token and top-10 probability over seven turns, covering reuse, a bulk tool result, cancellation during decode and prefill, and a rewind: 45.10 → 60.95 tok/s. The build runs a [randomized content test](../tests/loan.cpp) that overwrites the arena between uploads.
+**Parity.** All 512 full FP32 rows matched with the loan on and off (9,979-token prompt, width 1024, 840 MiB cache), while early decode went 41.29 → 54.87 tok/s (first FIFO version; later versions were checked with the session below). A [scripted session](../results/orchestrator-session.json) matched every token and top-10 probability over seven turns, covering reuse, a bulk tool result, cancellation during decode and prefill, and a rewind: 45.10 → 60.95 tok/s. The build runs a [randomized content test](../engines/qwen4/tests/loan.cpp) that overwrites the arena between uploads.
 
 **Retention, measured.** [Same settings and capped requests](../results/orchestrator-loan.jsonl) as the profile rule picks (50K: width 4096, 2,933–2,943 MiB cache; 200K: width 2048, 587–597 MiB, 221,184 positions), 2,048 draws, fresh servers. The desktop was quiet except for the starred run. All runs of each prompt returned the same text. FIFO/swap ran in mirrored order; the extended runs followed as a second batch with one swap control at 200K.
 
@@ -126,7 +126,7 @@ At 200K the extension grew the loan 1,842 → 2,212 MiB. At 50K capacity and tra
 ```bash
 nix build .#server-sparse -o build/server-sparse
 build/server-sparse/bin/ram-server --plan --auto-width --scratch-loan --long -c 221184
-python3 bench/loan_session.py build/server-sparse/bin/ram-server build/loan-session
+python3 engines/qwen4/bench/loan_session.py build/server-sparse/bin/ram-server build/loan-session
 ```
 
 `-c 221184` instead of the 262,144 default is what lets `--long` reach 2048; at 262,144 the rule stops at 1024.

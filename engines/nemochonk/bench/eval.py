@@ -69,7 +69,7 @@ def run_arm(
             io_ready = harness.proc_io_mem(proc.pid)
 
             for task in ("math", "code"):
-                prompt = (REPO_ROOT / f"bench/{task}.txt").read_text()
+                prompt = (REPO_ROOT / f"bench/prompts/{task}.txt").read_text()
                 payload = {
                     "model": "nemochonk",
                     "messages": [{"role": "user", "content": prompt}],

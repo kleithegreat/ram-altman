@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the first Python block from a saved bench/code.txt answer inside the check_turns sandbox."""
+"""Check the first Python block from a saved bench/prompts/code.txt answer inside the check_turns sandbox."""
 import argparse
 import ast
 import hashlib

@@ -28,7 +28,7 @@ From `engines/nemochonk/bench/inspect_gguf.py --scan-zeros` across all 28 MoE la
 
 ## Gate 1 benchmark results
 
-Six serial fresh-server arms on [bench/math.txt](../bench/math.txt) then [bench/code.txt](../bench/code.txt) ([results/nemochonk-gate1.jsonl](../results/nemochonk-gate1.jsonl), [results/nemochonk-intervals.jsonl](../results/nemochonk-intervals.jsonl)). Committed throughput uses server `(predicted_n - 1) / (predicted_ms / 1000)`. All 12 requests stopped naturally.
+Six serial fresh-server arms on [bench/prompts/math.txt](../bench/prompts/math.txt) then [bench/prompts/code.txt](../bench/prompts/code.txt) ([results/nemochonk-gate1.jsonl](../results/nemochonk-gate1.jsonl), [results/nemochonk-intervals.jsonl](../results/nemochonk-intervals.jsonl)). Committed throughput uses server `(predicted_n - 1) / (predicted_ms / 1000)`. All 12 requests stopped naturally.
 
 | Arm (`n_cpu_moe / cache MiB / DIO`) | `math.txt` tok/s (HTTP s) | `code.txt` tok/s (HTTP s) | `code.txt` gen / 1st vis s | `code.txt` gap p50/p95/p99 ms | Arm hit % / upload GiB | `code.txt` reads GB / faults | Swap MiB | End expert RAM GiB |
 |---|---:|---:|---:|---|---:|---:|---:|---:|

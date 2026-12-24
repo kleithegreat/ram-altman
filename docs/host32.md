@@ -23,7 +23,7 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 
 The desktop powered off instantly (owner's observation) about 00:10:22 local and booted again at 00:11:53. **Cause unknown.** It came after 29.5 hours of uptime and most of a day of inference runs.
 
-- **Running:** `bench/profile_run.sh x131 medium 1024 -- --auto-width --scratch-loan --long -c 131072`, started seconds earlier (its log and load samples were never written to disk), with a browser open. `nix run .#chat` was started just before; its API checks did not run because of a wrong option. The planned width was 4,096 with 2,338 MiB of compute scratch and 1,280 MiB reserve. This combination had not been run before.
+- **Running:** `engines/qwen4/bench/profile_run.sh x131 medium 1024 -- --auto-width --scratch-loan --long -c 131072`, started seconds earlier (its log and load samples were never written to disk), with a browser open. `nix run .#chat` was started just before; its API checks did not run because of a wrong option. The planned width was 4,096 with 2,338 MiB of compute scratch and 1,280 MiB reserve. This combination had not been run before.
 - **Logs:** no shutdown sequence, Xid, machine check, out-of-memory, lockup or I/O error. A sudden reset can lose the last seconds of log, so this does not rule out any of them.
 - **Repeat:** the same command completed at 00:34 with the stock limit. GPU draw sampled about every 50 ms: median 204, p99 283, maximum 284 W, 50 °C. Sampling this slow cannot see millisecond spikes. One pass does not establish stability.
 - **Second power-off, 00:50:02,** about 38 minutes later: seed 44 of a graded `--agent -c 131072 -ctk q8_0 -ctv q8_0` session, roughly 10 s after its server started, during 50K prefill at width 4,096. That is the same phase and context as the first. The 100 ms power log survived: 226–278 W in the last seconds, 302 W maximum over 13 minutes, 52 °C. Again no logged error.
@@ -151,14 +151,14 @@ Warming reduced request reads **15.72 → 5.29 GB** and major faults **14,260 �
 - [F16 diagnostic](../results/host32-short-logits.jsonl): 65,536 positions, 256/256 batch, `server-fused2` plugin, 0 + **3,400** MiB. All 512 FP32 rows matched the [16 GB digest](../results/wave3-logits.jsonl) `5d659a98…` despite the different cache budget. The original 4,400 MiB plan required more free VRAM than available.
 - [Four uninstrumented short sessions](../results/host32-short.jsonl) at that smaller budget matched the original prompts and all 16 generated token sequences. Pooled warm decode **88.22 committed tok/s**, 27.54 s mean HTTP for the three warm turns. The last three processes recorded zero request reads and major faults. Uploads were 113.87 GB/process versus 74.93 GB at 4,400 MiB. Do not interpret the difference from 105.01 tok/s as a RAM speed effect.
 
-For F16 run `bench/serve_decode.py` as in the [short protocol](archive/decode.md#matched-short-decode-21-december-2026) with the Wave 3 dense plugin, `--n-cpu-moe 40 --moe-cache-mib 3400`, 768 tokens for timing and 128 with `probe.so` and `RAM_PROBE_LOGITS` for the separate diagnostic. Use `bench/decode_report.py` on each group. For Q8_0 follow the [9,979-token control](archive/decode.md#long-context-ab-protocol) with `probe.so` instead of `trace.so` and compare with `bench/long_logits.py`.
+For F16 run `engines/qwen4/bench/serve_decode.py` as in the [short protocol](archive/decode.md#matched-short-decode-21-december-2026) with the Wave 3 dense plugin, `--n-cpu-moe 40 --moe-cache-mib 3400`, 768 tokens for timing and 128 with `probe.so` and `RAM_PROBE_LOGITS` for the separate diagnostic. Use `engines/qwen4/bench/decode_report.py` on each group. For Q8_0 follow the [9,979-token control](archive/decode.md#long-context-ab-protocol) with `probe.so` instead of `trace.so` and compare with `engines/qwen4/bench/long_logits.py`.
 
 ## 200K protocol
 
 Use the [frozen archive](archive/decode.md#long-context-ab-protocol) and the 20,480-token generation budget. Run serially on an idle host. Check `systemctl --user is-active magnitude-serve.service`, other inference and stress processes and GPU use before starting. Record any interruptions. `MODEL` and `PLE` are the original weight paths. Generate the layout once with `result/bin/qwen --inspect >build/layout.json` using those same files. Use a fresh output root.
 
 ```sh
-source tools/model-paths.sh
+source engines/qwen4/model-paths.sh
 resolve_weights
 export MODEL PLE
 snapshot=$(mktemp -d)
@@ -166,13 +166,13 @@ git archive 00209ff | tar -xf - -C "$snapshot"
 for session in 01-dense 02-sparse 03-sparse 04-dense; do
     case $session in *dense) arm=w3-backend;; *sparse) arm=w3-sparse;; esac
     GGML_BACKEND_PATH="$PWD/build/$arm/lib/ggml-cuda.so" \
-    python3 -B bench/long_decode.py --out "build/b32-full/$session" \
+    python3 -B engines/qwen4/bench/long_decode.py --out "build/b32-full/$session" \
         --host-layout build/layout.json --repo-dir "$snapshot" --quote-chat-markers \
         --target-tokens 200000 --chars-per-token 3.155368652422251 --seed 43 \
         --tokens 20480 --timeout 7200 -- --long -c 221184 --n-cpu-moe 40 \
         --moe-cache-mib 2048 -b 512 -ub 512 --fit-target 768 || exit
 done
-python3 -B bench/long_decode.py --audit build/b32-full
+python3 -B engines/qwen4/bench/long_decode.py --audit build/b32-full
 ```
 
 `--host-layout` uses Linux `mincore` on private mappings of read-only files before launch, before the request and after the request, outside HTTP timing. Count only tensor bytes covered by resident file pages, including partial boundary pages. The 120 routed tensors in blocks 0–39 total 11,548 MiB; block 40 is the draft head. PLE is a separate 21,760,487,424-byte embedding. `main_cached` includes experts; do not add them twice. Residency is a point-in-time page-cache observation, not process RSS, GPU hits or per-file disk traffic.
@@ -190,8 +190,8 @@ Use the same `MODEL`, `PLE` and `build/layout.json` as above, with the short den
 ```sh
 export GGML_BACKEND_PATH="$PWD/build/w3-backend/lib/ggml-cuda.so"
 nix build .#probe --builders '' -o build/probe
-python3 -B bench/host_trials.py logits build/host-logits >build/host-logits.jsonl
-python3 -B bench/host_trials.py short build/host-short >build/host-short.jsonl
+python3 -B engines/qwen4/bench/host_trials.py logits build/host-logits >build/host-logits.jsonl
+python3 -B engines/qwen4/bench/host_trials.py short build/host-short >build/host-short.jsonl
 ```
 
 The short run measures base, async direct (`RAM_ASYNC_MOE=1 RAM_ASYNC_DIRECT=1`), touch only, both, and six static layers, then reverses order. Dynamic-only arms use 3,400 MiB; the mixed arm uses 1,504 MiB plus six layers, within 10 MiB of the same projected total. Compare identical token sequences and uploads for transfer changes. Use the 128-token diagnostic to check FP32 rows separately from the 768-token timing runs. Session `ready_s` excludes expert prewarming, which is charged separately in `host.touch_s`. Repeated warm turns omit each process's first request.
@@ -215,7 +215,7 @@ The [pinned ISTA release](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-R
 To inspect the verified shard in a separate experiment directory, start with the original `MODEL` and `PLE` resolved above:
 
 ```sh
-q4=$(tools/fetch-ista Q4_K_S build/weights/38e9fe264223145a2c0b52e77d569da0a1161e9f) || exit
+q4=$(engines/qwen4/fetch Q4_K_S build/weights/38e9fe264223145a2c0b52e77d569da0a1161e9f) || exit
 MODEL="$q4" PLE="$PLE" result/bin/qwen --inspect >build/layout-q4.json
 MODEL="$q4" PLE="$PLE" build/server-fused2/bin/ram-server --plan --n-cpu-moe 40
 ```
@@ -224,7 +224,7 @@ MODEL="$q4" PLE="$PLE" build/server-fused2/bin/ram-server --plan --n-cpu-moe 40
 
 ### Graded short answers
 
-[Two fresh servers](../results/host32-quants.jsonl), IQ3_XXS `97be0ad8…` then Q4_K_S `38e9fe26…`, same Wave 3 dense plugin, lazy Q8_0 PLE, template and sampler as above except seed 42. One 65,536 F16 slot, 256/256 batch, no static layers, 896 MiB reserve. IQ used 3,400 MiB cache (7,136 MiB projected); Q4 used 2,820 MiB (7,138 MiB projected). Model and PLE files were cold at each launch. Each server took [math](../bench/math.txt) then [code](../bench/code.txt); Linux and GPU expert caches carried over. We excluded an initial IQ trial with 13 reused template tokens. The recorded pairs match request hashes, have zero cached prompt tokens and stopped naturally before 8,192 tokens.
+[Two fresh servers](../results/host32-quants.jsonl), IQ3_XXS `97be0ad8…` then Q4_K_S `38e9fe26…`, same Wave 3 dense plugin, lazy Q8_0 PLE, template and sampler as above except seed 42. One 65,536 F16 slot, 256/256 batch, no static layers, 896 MiB reserve. IQ used 3,400 MiB cache (7,136 MiB projected); Q4 used 2,820 MiB (7,138 MiB projected). Model and PLE files were cold at each launch. Each server took [math](../bench/prompts/math.txt) then [code](../bench/prompts/code.txt); Linux and GPU expert caches carried over. We excluded an initial IQ trial with 13 reused template tokens. The recorded pairs match request hashes, have zero cached prompt tokens and stopped naturally before 8,192 tokens.
 
 | Task / quant | Generated | Committed tok/s | First visible s | HTTP s | Request reads GB | Major faults |
 |---|---:|---:|---:|---:|---:|---:|
@@ -242,9 +242,9 @@ To reproduce, set `MODEL`, `PLE`, `q4` and both layouts as above. Use unmapped f
 ```sh
 export GGML_BACKEND_PATH="$PWD/build/w3-backend/lib/ggml-cuda.so"
 python3 -B bench/evict.py "$MODEL" "$PLE"
-python3 -B bench/quant_session.py build/quant/iq --layout build/layout.json --cache-mib 3400
+python3 -B engines/qwen4/bench/quant_session.py build/quant/iq --layout build/layout.json --cache-mib 3400
 python3 -B bench/evict.py "$q4" "$PLE"
-MODEL="$q4" python3 -B bench/quant_session.py build/quant/q4 --layout build/layout-q4.json --cache-mib 2820
+MODEL="$q4" python3 -B engines/qwen4/bench/quant_session.py build/quant/q4 --layout build/layout-q4.json --cache-mib 2820
 python3 -B bench/check_intervals.py build/quant/{iq,q4}/code.json
 ```
 

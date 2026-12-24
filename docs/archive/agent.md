@@ -7,10 +7,10 @@ Run from the repository root with the GPU free. Each invocation starts a fresh [
 ```sh
 mkdir -p build
 nix build .#server -o build/server
-python3 bench/serve_agent.py build/agent
+python3 engines/qwen4/bench/serve_agent.py build/agent
 ```
 
-By default the [benchmark](../../bench/serve_agent.py) asks IQ3_XXS to inspect `tools/chat_bench.py`. It accepts only one `read_file` call for that exact path and returns the file with the matching call ID. No model-generated code runs. The next requests preserve the assistant's reasoning and tool history.
+By default the [benchmark](../../engines/qwen4/bench/serve_agent.py) asks IQ3_XXS to inspect `tools/chat_bench.py`. It accepts only one `read_file` call for that exact path and returns the file with the matching call ID. No model-generated code runs. The next requests preserve the assistant's reasoning and tool history.
 
 | Turn | What changes | Required result |
 |---|---|---|
@@ -30,7 +30,7 @@ Each answer must stop naturally. This is a file lookup and prefix-reuse test, no
 ## Repository history
 
 ```sh
-python3 bench/serve_agent.py --repo build/repo-4a --n-cpu-moe 34 --moe-cache-mib 1664 --ctx-checkpoints 4
+python3 engines/qwen4/bench/serve_agent.py --repo build/repo-4a --n-cpu-moe 34 --moe-cache-mib 1664 --ctx-checkpoints 4
 python3 bench/agent_report.py --detailed build/repo-4a
 ```
 
@@ -89,10 +89,10 @@ At 1,024 / eight checkpoints / zero spacing, the `off/on/on/off` readahead contr
 Use a new output directory for each run. The first 13 sessions pin placement; to reproduce them use the flags below, varying checkpoint, spacing, batch and `RAM_READAHEAD=auto|on|off` as in the table and records. For the automatic comparison run the final two commands in both orders, renaming the outputs.
 
 ```sh
-python3 bench/serve_agent.py --repo build/fixed-1024 --n-cpu-moe 34 --moe-cache-mib 1664 \
+python3 engines/qwen4/bench/serve_agent.py --repo build/fixed-1024 --n-cpu-moe 34 --moe-cache-mib 1664 \
   --ctx-checkpoints 8 --checkpoint-min-step 0 -b 1024 -ub 1024
-python3 bench/serve_agent.py --repo build/auto-agent --agent
-python3 bench/serve_agent.py --repo build/auto-chat
+python3 engines/qwen4/bench/serve_agent.py --repo build/auto-agent --agent
+python3 engines/qwen4/bench/serve_agent.py --repo build/auto-chat
 ```
 
 On the measurement host, with a matching server running after the tests, regenerate the original records in order (Bash):
@@ -159,7 +159,7 @@ The [live repair benchmark](repair.md) continues this history with one optional 
 
 ```sh
 GGML_OP_OFFLOAD_MIN_BATCH=16 RAM_CACHE_MAX_BATCH=8 \
-  python3 bench/serve_agent.py --repo-code --seed 43 build/new-code --agent
+  python3 engines/qwen4/bench/serve_agent.py --repo-code --seed 43 build/new-code --agent
 python3 bench/agent_report.py --detailed build/new-code
 nix develop -c python3 bench/check_turns.py build/new-code
 ```
@@ -215,12 +215,12 @@ set -e
 for i in 0 1 2 3; do
   args=(--moe-cache-mib 1664)
   if (( i == 1 || i == 2 )); then args=(--lean-host --moe-cache-mib 1060); fi
-  python3 bench/serve_agent.py build/agent-abba-$i "${args[@]}"
+  python3 engines/qwen4/bench/serve_agent.py build/agent-abba-$i "${args[@]}"
 done
 for i in 0 1 2 3; do
   args=(--n-cpu-moe 32 --moe-cache-mib 1060)
   if (( i == 1 || i == 2 )); then args=(--n-cpu-moe 34 --moe-cache-mib 1664); fi
-  python3 bench/serve_agent.py --lookup build/agent-abba-0/lookup.json build/agent-fixed-$i "${args[@]}"
+  python3 engines/qwen4/bench/serve_agent.py --lookup build/agent-abba-0/lookup.json build/agent-fixed-$i "${args[@]}"
 done
 ```
 

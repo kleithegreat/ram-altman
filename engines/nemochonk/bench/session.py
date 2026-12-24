@@ -76,8 +76,8 @@ def main():
                     g = grade(text)
                     rec["code_cases"] = [g["passed"], g["total"]]
                     return g["passed"] == g["total"]
-                ask("math", [dict(role="user", content=(ROOT / "bench/math.txt").read_text())], lambda s: re.search(r"7\s*/\s*22|frac\{7\}\{22\}", s))
-                ask("code", [dict(role="user", content=(ROOT / "bench/code.txt").read_text())], code_ok)
+                ask("math", [dict(role="user", content=(ROOT / "bench/prompts/math.txt").read_text())], lambda s: re.search(r"7\s*/\s*22|frac\{7\}\{22\}", s))
+                ask("code", [dict(role="user", content=(ROOT / "bench/prompts/code.txt").read_text())], code_ok)
             if a.long:
                 q = "\n\nWhat are the access codes of Marlow, Ondine and Tavish? Give the three codes in that order."
                 m = [dict(role="user", content=long_text(url, a.long) + q)]
