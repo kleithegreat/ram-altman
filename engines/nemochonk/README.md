@@ -38,7 +38,7 @@ Edits to `src/*.h` land in this repository directly. `$dev/tree snapshot NAME` f
 
 - **CUDA kernels** (`0001`, any `.cu` file) are written by GPT-6.3 Astra subagents only.
 - **Output must not change.** Compare builds at the same `--moe-cache-mib`, because [cache size alone changes logits](../../docs/nemochonk-tuning.md#scratch).
-- **One model process at a time**, and only with `gpu_unlock` off ([why](../../docs/host32.md)).
+- **One model process at a time**, never during a build, and only in the [known clean host setup](../../docs/host32.md#abrupt-resets): unlock off, 180 W limit, 2133 MT/s.
 - Changing buffer sizes means updating the profile table in `serve`: measure with `dev/buffers`.
 
 ## Checks

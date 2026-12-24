@@ -17,7 +17,7 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 **Next:** the first open item under [Planned work](#planned-work).
 
-**Before any GPU run**, read [host status](host32.md#abrupt-resets): `gpu_unlock` must be off.
+**GPU queue stopped.** The host [reset again](host32.md#abrupt-resets) on 24 December with `gpu_unlock` off, at 320 W during a build. Restart only in the known clean setup described there.
 
 ## Planned work
 

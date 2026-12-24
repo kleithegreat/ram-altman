@@ -3,6 +3,8 @@
 set -euo pipefail
 server=${1:?usage: buffers SERVER CONTEXT/WIDTH...}
 shift
+limit=$(nvidia-smi --query-gpu=enforced.power.limit --format=csv,noheader,nounits)
+(( ${limit%.*} <= ${MAX_POWER_W:-180} )) || { echo "GPU limit is $limit W; see docs/host32.md#abrupt-resets" >&2; exit 1; }
 log=$(mktemp)
 pid=
 trap '[[ -z $pid ]] || kill "$pid" 2>/dev/null || true; rm -f "$log"' EXIT

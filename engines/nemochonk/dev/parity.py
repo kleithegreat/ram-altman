@@ -10,7 +10,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
-from bench import harness, long_agent
+from bench import gpu_meter, harness, long_agent
 
 URL = "http://127.0.0.1:18094"
 
@@ -27,6 +27,7 @@ def ask(prompt, tokens):
 
 def run(a):
     """A long import with 128 greedy tokens, then a short follow-up on the same prefix."""
+    gpu_meter.check_limit(a.max_power_w)
     text = long_agent.corpus()[:a.chars] + "\n\nSummarize the files above."
     command = [a.server, "--context", str(a.context), "--width", str(a.width), "--host-pool", str(a.host_pool),
                "--port", "18094", "--verbosity", "4", *a.options]
@@ -77,6 +78,7 @@ def main():
     r.add_argument("--width", type=int, default=4096)
     r.add_argument("--host-pool", default="22528")
     r.add_argument("--chars", type=int, default=200000, help="prompt length; 200000 is about 57K tokens")
+    r.add_argument("--max-power-w", type=float, default=180, help="refuse to start above this GPU limit")
     r.add_argument("options", nargs="*", help="after --: server options such as --moe-cache-mib 1024")
     r.set_defaults(call=run)
     c = sub.add_parser("compare", help="exit 1 unless two recordings are identical")

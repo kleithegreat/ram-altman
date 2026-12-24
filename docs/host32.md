@@ -1,6 +1,6 @@
 # Host: hardware, triage and resets
 
-Current state on 24 December: i5-11400, RTX 3080 10 GB, 32 GB mixed DDR4, NixOS. `gpu_unlock` is an opt-in GRUB entry and off by default. The GPU limit returns to the stock 320 W at every boot; `sudo nvidia-smi -pl 180` restores the limit used by every run after the third reset. The memory speed since the 24 December reboot has not been checked.
+Current state on 24 December: i5-11400, RTX 3080 10 GB, 32 GB mixed DDR4, NixOS. `gpu_unlock` is an opt-in GRUB entry and off by default. The GPU limit returns to the stock 320 W at every boot; `sudo nvidia-smi -pl 180` restores the limit used by every clean run without the unlock. The memory speed since the 24 December reboot has not been checked.
 
 ## Hardware change · 21 December 2026
 
@@ -23,16 +23,24 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 
 ## Abrupt resets
 
-On 23 December the PC reset five times without any logged error, each within about 35 s of a server launch and, where the phase is known, during loading or early in a large prompt. [Full log](archive/resets.md).
+**GPU queue stopped since 24 December.** The PC has reset six times without any logged error, each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt. [Full log](archive/resets.md).
 
-- **Leading cause: `gpu_unlock`.** It was on in all five. With it off, [29 of 29 launches](../results/reset-trials-unlock-off.jsonl) and every later session, up to 180K tokens, passed. At the earlier rate of about one reset in ten, 29 clean launches would happen about 5% of the time by chance. This supports the cause; it does not prove it. [Another user](https://github.com/Zagitta/gpu-unlock/issues/407) reports the same symptom on two similar cards.
-- **Ruled out as sufficient fixes:** a 180 W GPU limit and 2133 MT/s memory each still reset with the unlock on.
-- **No visible speed cost.** The unlock doubles FP16/BF16 matrix products with FP32 accumulation (118.6 against 59.4 TFLOP/s). NemoChonk was not slower without it on the same 8K prompt, though the two sets of runs were not closely matched.
+| | `gpu_unlock` | GPU limit | Memory | Other load | Result |
+|---|---|---|---|---|---|
+| Resets 1–3 | on | 320 W | 3200 | light | reset |
+| Reset 4 | on | 180 W | 3200 | light | reset |
+| Reset 5 | on | 180 W | 2133 | light | 1 reset in 10 launches |
+| [Trials](../results/reset-trials-unlock-off.jsonl) and later sessions | off | 180 W | 2133 | quiet | no reset, 29 of 29 launches and every session up to 180K |
+| Reset 6 | **off** | 320 W | not checked | CUDA build | reset |
 
-**Before GPU runs**, check that this prints nothing:
+**The cause is open again.** Turning off the unlock is not enough by itself. The pattern fits a sudden load change that power delivery cannot follow, from the supply, its cables or the board; the mixed memory kits also remain possible. The unlock may raise the risk, and [another user](https://github.com/Zagitta/gpu-unlock/issues/407) reports resets that stopped without it.
+
+**Only known clean setup:** unlock off, 180 W limit, 2133 MT/s, no other heavy load. Before any GPU run, confirm all four; the limit returns to 320 W at every boot. The first command must print nothing:
 
 ```sh
 journalctl -k -b | grep 'gpu_unlock: unlocked'
+nvidia-smi --query-gpu=enforced.power.limit --format=csv,noheader   # 180.00 W; set with sudo nvidia-smi -pl 180
+sudo dmidecode -t memory | grep 'Configured Memory Speed'           # 2133 MT/s
 ```
 
-**Change one thing at a time** when raising memory speed or the GPU limit, and repeat the 8K smoke session about 30 times after each. If a reset happens without the unlock, stop the queue, save the logs and check the power supply and cables next, then the original Corsair pair.
+Change one thing at a time, with about 30 repeats of the 8K smoke session after each. Do not build or compile during GPU runs. The unlock doubles FP16/BF16 products with FP32 accumulation (118.6 against 59.4 TFLOP/s) but showed no visible gain for NemoChonk.

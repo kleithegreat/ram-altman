@@ -1,6 +1,6 @@
-# Abrupt resets · 23 December 2026
+# Abrupt resets · 23–24 December 2026
 
-Full log of the five resets and the trials that followed. [Current status and rules](../host32.md#abrupt-resets) are in the host guide.
+Full log of the six resets and the trials that followed. [Current status and rules](../host32.md#abrupt-resets) are in the host guide.
 
 ## First two resets
 
@@ -52,3 +52,10 @@ This breaks the association with a single model, width or 131K allocation. The o
 - Not matched: a browser was busy during the unlocked trials, while the desktop was mostly quiet here. The pinned pool was on in all 29, but only in r05–r09 of the unlocked trials (r10 not recorded).
 
 **Next, one change at a time, unlock still off:** restore 3200 MT/s, then the stock 320 W limit, repeating the 8K trials after each. Make the change permanent by removing `gpu_unlock.targets=all` from the host configuration; until then **every normal boot turns the unlock back on**. If a reset occurs without it, check the supply and cables next, then the original Corsair pair.
+
+## Sixth reset, `gpu_unlock` off · 24 December, about 01:42
+
+- **Running:** a parity check of the previous NemoChonk package, 65,536 positions, width 4096, pool off, 1,024 MiB expert cache. The server was created at 01:41:36 and accepted an uncached 6,903-token prompt at 01:41:43. **A CUDA package build was compiling at the same time**, and a browser was playing video.
+- **Host:** booted 01:22:24 without the unlock (no kernel parameter, no `unlocked` message). GPU limit at the **stock 320 W**. Memory speed not recorded. No power telemetry: this tool did not use the meter or check the limit.
+- **End:** last write 01:42:02, next kernel 01:42:34 after about 18 s of firmware and loader, so the reset came roughly 20 to 40 s after launch, during prompt import. No Xid, machine check, OOM kill, panic or shutdown sequence.
+- **Meaning:** the unlock is not necessary for a reset. Every clean run without it had the 180 W limit, 2133 MT/s memory and little CPU load. At least two of these differed here, so this run cannot say which one matters. Git objects and commits verified.
