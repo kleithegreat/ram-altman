@@ -1,6 +1,6 @@
 # ram-altman
 
-Local inference on an i5-11400, RTX 3080 10 GB and [32 GB DDR4-3200](docs/host32.md). The main goal is **fast, correct NemoChonk sessions with large working histories**. [Nemotron Labs Cascade 3 30B A3B](docs/cascade.md) is a second, agent-only investigation.
+Local inference on an i5-11400, RTX 3080 10 GB and [32 GB DDR4-3200](docs/host32.md). The main goal is **fast, correct NemoChonk sessions with large working histories**.
 
 ## Serve NemoChonk Nano on NixOS
 
@@ -21,7 +21,6 @@ In tested agent sessions it imports a 50K prompt in 36 s and a 180K prompt in 20
 | Path | What is there |
 |---|---|
 | [`engines/nemochonk/`](engines/nemochonk/README.md) | The main engine: source files, patches, launcher, development tools and benchmarks |
-| [`engines/cascade/`](engines/cascade/README.md) | Launcher and pinned quants on the unmodified upstream engine |
 | [`engines/qwen4/`](engines/qwen4/README.md) | Retired engine with its own benchmarks and tests |
 | `nix/`, `flake.nix` | Shared upstream build; each engine's `package.nix` returns its packages, apps and checks |
 | `tools/` | Shared by the launchers and benchmarks: model lock, VRAM sizing, chat client |

@@ -1,5 +1,5 @@
 {
-  description = "Local long-context LLM serving on an RTX 3080: NemoChonk, Cascade 3 and the retired Qwen4 engine";
+  description = "Local long-context LLM serving on an RTX 3080: NemoChonk and the retired Qwen4 engine";
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     llama-upstream = {
@@ -23,7 +23,6 @@
       upstream = import ./nix/upstream.nix { inherit pkgs cuda cudaFlags; source = llama-upstream; };
       engines = [
         (import ./engines/nemochonk/package.nix { inherit pkgs upstream; })
-        (import ./engines/cascade/package.nix { inherit upstream; })
         (import ./engines/qwen4/package.nix { inherit pkgs cuda cudaFlags python-tests; })
       ];
       collect = kind: lib.mergeAttrsList (map (engine: engine.${kind}) engines);

@@ -23,7 +23,7 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 
 ## Abrupt resets
 
-**GPU queue closed since the eighth reset, 24 December, 13:58.** The PC has reset eight times without any logged error, each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt. [Full log](archive/resets.md). The wall outlet alone does not prevent it. The owner decides when and with which settings to resume.
+**GPU queue open again since 24 December, 14:03, at the owner's request,** at stock limits and 3200 MT/s until the next reset. The PC has reset eight times without any logged error, each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt. [Full log](archive/resets.md). The wall outlet alone does not prevent it.
 
 | | `gpu_unlock` | GPU limit | Memory | Other load | Result |
 |---|---|---|---|---|---|

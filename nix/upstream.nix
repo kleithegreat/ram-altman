@@ -1,5 +1,5 @@
 # llama.cpp at the pinned upstream revision with SM86 CUDA, and the wrapper that puts a launcher in front of it.
-# Shared by NemoChonk (patched) and Cascade (stock). Qwen4 uses the older nixpkgs release instead.
+# NemoChonk builds on it with patches. Qwen4 uses the older nixpkgs release instead.
 { pkgs, cuda, cudaFlags, source }:
 rec {
   engine = pkgs.stdenv.mkDerivation {

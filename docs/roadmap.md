@@ -4,7 +4,7 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 ## Resume here
 
-**24 December 2026.** Primary: make [NemoChonk Nano](nemochonk-tuning.md) fast and reliable at **occupied** long contexts, including follow-ups. Secondary: [Nemotron Labs Cascade 3 30B A3B](cascade.md) for agent workflows only. [Qwen4 is retired](archive/qwen4-roadmap.md).
+**24 December 2026.** Primary: make [NemoChonk Nano](nemochonk-tuning.md) fast and reliable at **occupied** long contexts, including follow-ups. [Qwen4 is retired](archive/qwen4-roadmap.md).
 
 | NemoChonk now | Import | Decode | Follow-up starts in |
 |---|---:|---:|---:|
@@ -13,11 +13,11 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 | 100K prompt, 204,800 slot | 97 s | 35–39 tok/s | 0.4–0.5 s |
 | 180K prompt, 204,800 slot | 204 s | 30–31 tok/s | 0.4–0.6 s |
 
-[One session each](long-agent.md#50k-to-180k-sessions): UD-Q2_K_XL `230bd636…`, engine `e251ff1f` plus [our patches](../engines/nemochonk/README.md), embedded template, no PLE or speculation, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005, seed 42. Measured with `gpu_unlock` off, 2133 MT/s memory, a 180 W limit and a 1,440 MHz clock cap, so they are provisional: re-measure after a host setting changes. Cascade has no speed baseline.
+[One session each](long-agent.md#50k-to-180k-sessions): UD-Q2_K_XL `230bd636…`, engine `e251ff1f` plus [our patches](../engines/nemochonk/README.md), embedded template, no PLE or speculation, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005, seed 42. Measured with `gpu_unlock` off, 2133 MT/s memory, a 180 W limit and a 1,440 MHz clock cap, so they are provisional: re-measure after a host setting changes.
 
 **Next:** the first open item under [Planned work](#planned-work).
 
-**GPU queue closed.** The host [reset for the eighth time](host32.md#abrupt-resets) on 24 December at 13:58, on the wall outlet at stock limits with 3200 MT/s memory. Do not start model runs until the owner reopens the queue. The next work is Cascade: its first speed baseline was starting when the PC reset, so there is still none.
+**GPU queue open at the owner's request, 24 December, 14:03,** at stock limits and 3200 MT/s after the [eighth reset](host32.md#abrupt-resets). The next reset stops the queue.
 
 ## Planned work
 
@@ -26,13 +26,11 @@ In priority order; the [optimization order](#optimization-order) and [adaptive o
 1. **SSD reads during replies.** [Ten guesses instead of 24](nemochonk-tuning.md#decode-steps) halved them and sped up decode by up to 15%. What is left: keep wrong guesses from displacing experts in the pool by inserting them as the first to be evicted, and let the import's counts weigh in eviction during the reply. *Done when* a paired session decodes faster, or both are rejected.
 2. **Smaller pool.** 21,504 instead of 22,528 MiB costs 3–5% of decode at 131,072. Measure the curve only if the desktop needs the RAM.
 3. **Adaptive orchestration.** Follow the [decision table](#adaptive-orchestration): log pool waits and borrowed slots per turn first, then shadow-score policies. *Done when* a policy beats the best fixed setting on held-out sessions, or is rejected.
-4. **Cascade 3, agent work only.** [IQ4_NL](cascade.md#180-w-cache-comparison--23-december) passed retrieval at 3072 MiB but hit the token cap before calling the tool at 4864. Explain the divergence, then compare Q5_0 at the passing budget.
 
 ## Optimization order
 
 1. **NemoChonk first.** Separate the cost of reserving 205K from processing 100K and 180K real inputs. At each depth record initial import, tool round trip, cached continuation, then exercise cancellations, edits and reconnects. Preserve space for reasoning and tool results. Move beyond 205K only after demonstrating useful completion, memory margin and prefix reuse. Profile depth-dependent attention/indexing vs expert transfer, storage misses and prompt recomputation before changing kernels.
 2. **Adaptive orchestration.** Compare the policy below to the best fixed configuration at equal context, reserve, quality and cache state. A running desktop matters; count host reads, pressure and interactive stalls, not just GPU utilization.
-3. **Cascade agents.** Screen actual tensor layouts first, then one reference quant on stock upstream. Validate template, tool calls, reasoning retention, checkpoint rollback and grading before comparing quantizations or porting patches. Compare on the same tasks and output budgets, including deep follow-ups. No standalone chat or short decode leaderboard.
 
 ## Adaptive orchestration
 

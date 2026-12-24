@@ -7,7 +7,6 @@ shift 2
 (( $# > 0 )) || { echo "choose cells: smoke short long mid deep full" >&2; exit 2; }
 case "$engine" in
     nemochonk) unset MODEL ;;
-    cascade) test -f "${MODEL:?export the verified Cascade GGUF}" ;;
     *) exit 2 ;;
 esac
 command -v bwrap >/dev/null || { echo "Use nix develop for bwrap" >&2; exit 2; }
@@ -27,8 +26,6 @@ for cell in "$@"; do
     esac
     if [[ ${BUDGET:-0} == 1 ]]; then opts+=(--budget); fi
     if [[ ${CPU_POWER:-0} == 1 ]]; then opts+=(--cpu-power); fi
-    if [[ ${WIDE:-0} == 1 ]]; then opts+=(--wide); fi
-    if [[ -n ${CACHE_MIB:-} ]]; then opts+=(--cache-mib "$CACHE_MIB"); fi
     if [[ -n ${WIDTH:-} ]]; then opts+=(--width "$WIDTH"); fi
     if [[ -n ${HOST_POOL:-} ]]; then opts+=(--host-pool "$HOST_POOL"); fi
     dest="$out/$cell"

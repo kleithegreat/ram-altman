@@ -170,19 +170,10 @@ def session(a, proc, record, save):
     template = props.get("chat_template_tool_use") or props["chat_template"]
     record.update(build=props["build_info"], model_file=Path(props["model_path"]).name,
                   template_sha256=digest(template))
-    if a.model == "cascade":
-        from engines.cascade.quants import PINS, TEMPLATE
-        matches = [pin for q, pin in PINS.items() if record["model_file"] == f"Nemotron-Labs-Cascade-3-30B-A3B-{q}.gguf"]
-        if len(matches) != 1 or TEMPLATE not in (digest(template), digest(template + "\n")):
-            raise ValueError("expected a pinned Cascade quant and template")
-        record["gguf_template_sha256"] = TEMPLATE
-        record["revision"] = matches[0]["revision"]
-    else:
-        if record["model_file"] != "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf":
-            raise ValueError("expected the NemoChonk UD-Q2_K_XL control")
-        record["revision"] = "230bd63684ec5070de38c6feecec8ce2767de429"
-    sampling = dict(top_k=40, top_p=1., min_p=.005) if a.model == "nemochonk" else dict(top_k=0, top_p=.95, min_p=0.)
-    record["sampling"] = dict(temperature=1., seed=a.seed, **sampling)
+    if record["model_file"] != "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf":
+        raise ValueError("expected the NemoChonk UD-Q2_K_XL control")
+    record["revision"] = "230bd63684ec5070de38c6feecec8ce2767de429"
+    record["sampling"] = dict(temperature=1., seed=a.seed, top_k=40, top_p=1., min_p=.005)
     params = dict(model=a.model, stream=True, stream_options={"include_usage": True},
                   tools=[TOOL], max_tokens=CAP, **record["sampling"])
 
@@ -264,34 +255,26 @@ def session(a, proc, record, save):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("model", choices=("nemochonk", "cascade"))
+    ap.add_argument("model", choices=("nemochonk",))
     ap.add_argument("out", type=Path)
     ap.add_argument("--tokens", type=int, choices=(8000, 50000, 100000, 180000), required=True)
     ap.add_argument("--context", type=int, choices=(65536, 131072, 204800), required=True)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--port", type=int, default=18094)
-    ap.add_argument("--budget", action="store_true", help="use experimental NemoChonk admission")
-    ap.add_argument("--host-pool", help="NemoChonk control: auto, off or fixed MiB")
-    ap.add_argument("--width", type=int, choices=(2048, 3072, 4096, 6144, 8192), help="NemoChonk control: prompt batch width without --budget")
-    ap.add_argument("--wide", action="store_true", help="test Cascade's wider agent profile")
-    ap.add_argument("--cache-mib", type=int, help="fixed Cascade GPU expert cache for paired comparisons")
+    ap.add_argument("--budget", action="store_true", help="use experimental admission")
+    ap.add_argument("--host-pool", help="control: auto, off or fixed MiB")
+    ap.add_argument("--width", type=int, choices=(2048, 3072, 4096, 6144, 8192), help="control: prompt batch width without --budget")
     ap.add_argument("--monitor", action="store_true", help="sample outside CPU and memory every five seconds")
     ap.add_argument("--max-power-w", type=int, default=180, help="require this GPU power ceiling or lower")
     ap.add_argument("--cpu-power", action="store_true", help="also log CPU package power")
     ap.add_argument("--edit", action="store_true", help="branch to a sandboxed repair and a stale-value rewind")
     a = ap.parse_args()
-    if a.tokens + 3 * CAP + 1024 > a.context or ((a.budget or a.host_pool) and a.model != "nemochonk"):
-        ap.error("incompatible profile or insufficient context")
-    if a.context == 131072 and a.model != "nemochonk":
-        ap.error("131072 requires NemoChonk")
-    if a.width and (a.budget or a.model != "nemochonk"):
-        ap.error("--width requires NemoChonk without --budget")
+    if a.tokens + 3 * CAP + 1024 > a.context:
+        ap.error("insufficient context")
+    if a.width and a.budget:
+        ap.error("--width conflicts with --budget")
     if a.host_pool and not re.fullmatch("auto|off|[1-9][0-9]*", a.host_pool):
         ap.error("invalid pool setting")
-    if (a.wide or a.cache_mib is not None) and a.model != "cascade":
-        ap.error("--wide and --cache-mib require Cascade")
-    if a.cache_mib is not None and a.cache_mib <= 0:
-        ap.error("expected a positive cache size")
     if any(k.startswith(("LLAMA_MOE_CACHE_", "LLAMA_ARG_")) or k == "GGML_OP_OFFLOAD_MIN_BATCH" for k in os.environ):
         ap.error("clear inherited server configuration before benchmarking")
     with socket.socket() as sock:
@@ -303,10 +286,6 @@ def main():
         options.extend(["--host-pool", a.host_pool])
     if a.width:
         options.extend(["--width", str(a.width)])
-    if a.wide:
-        options.append("--wide")
-    if a.cache_mib:
-        options.extend(["--cache-mib", str(a.cache_mib)])
     cmd = [str(server), *options, "--port", str(a.port), "--verbosity", "4"]
     limit = gpu_meter.check_limit(a.max_power_w)
     if a.cpu_power:

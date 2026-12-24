@@ -8,23 +8,21 @@ This is a **tool and memory gate** with an optional graded edit. Unlike the earl
 
 ## VRAM target
 
-Both active launchers [size the expert cache](../tools/vram.sh) after acquiring the model lock. Aim for **9.5 GiB (9,728 MiB) total occupied** on the 10 GiB 3080. Count `total − free`, including driver reservations and the desktop. Leave at least 512 MiB in the projection. Subtract the profile's estimated non-cache cost from current free memory minus reserve; round the remaining cache down to 32 MiB. Scratch loans reuse compute memory. Don't count them twice.
+The launcher [sizes the expert cache](../tools/vram.sh) after acquiring the model lock. Aim for **9.5 GiB (9,728 MiB) total occupied** on the 10 GiB 3080. Count `total − free`, including driver reservations and the desktop. Leave at least 512 MiB in the projection. Subtract the profile's estimated non-cache cost from current free memory minus reserve; round the remaining cache down to 32 MiB. Scratch loans reuse compute memory. Don't count them twice.
 
 | Engine / slot | Prompt width | Estimated non-cache MiB |
 |---|---|---|
 | NemoChonk UD-Q2_K_XL 65,536 | 256 / 1024 / 2048 / 4096 / 6144 / 8192 | 4,864 / 5,312 / 5,792 / 6,816 / 7,664 / 8,640 |
 | NemoChonk UD-Q2_K_XL 131,072 | 3072 / 4096 / 6144 | 7,056 / 7,648 / 8,800 |
 | NemoChonk UD-Q2_K_XL 204,800 | 2048 / 3072 / 4096 | 7,040 / 7,776 / 8,512 |
-| Cascade IQ4_NL 65,536 | 512 / 2048 | 3,136 / 3,200 |
-| Cascade adjustments | Q5_0 / 204,800 | add 512 each, cumulative |
 
-These are **estimates**, rounded up from earlier allocation and free-memory deltas with room for CUDA overhead. For example, a prior NemoChonk width-4096 session started at 9,336 MiB free and ended at 850 with 1,255 MiB cached (7,231 other); the long startup check used about 7,287 other. The Cascade adjustments allow for 0.40 GiB more non-routed weights and 433.5 MiB more KV respectively. Width 4096 was raised from 7,296 after [29 quiet launches](../results/reset-trials-unlock-off.jsonl) used 7,402–7,423 MiB besides the cache and left only 397–435 free. The 204,800 profile was raised from 7,488 after a 50K session used 7,570 MiB and dipped to 465 free. All NemoChonk rows then fell with the [scratch savings](nemochonk-tuning.md#scratch), by the measured change in free memory; 65,536/8192 and 131,072/6144 still leave too little cache and are refused on a 9,625 MiB desktop. Validate them at depth. The estimates assume standard profiles; custom upstream flags, different weights and desktop growth can invalidate them. No runtime resizing or hard VRAM limit.
+These are **estimates**, rounded up from earlier allocation and free-memory deltas with room for CUDA overhead. For example, a prior NemoChonk width-4096 session started at 9,336 MiB free and ended at 850 with 1,255 MiB cached (7,231 other); the long startup check used about 7,287 other. Width 4096 was raised from 7,296 after [29 quiet launches](../results/reset-trials-unlock-off.jsonl) used 7,402–7,423 MiB besides the cache and left only 397–435 free. The 204,800 profile was raised from 7,488 after a 50K session used 7,570 MiB and dipped to 465 free. All NemoChonk rows then fell with the [scratch savings](nemochonk-tuning.md#scratch), by the measured change in free memory; 65,536/8192 and 131,072/6144 still leave too little cache and are refused on a 9,625 MiB desktop. Validate them at depth. The estimates assume standard profiles; custom upstream flags, different weights and desktop growth can invalidate them. No runtime resizing or hard VRAM limit.
 
-Below a projected 512 MiB NemoChonk / 1,024 MiB Cascade expert cache, launch fails rather than reducing context. Explicit `--moe-cache-mib N` or Cascade `--cache-mib N` controls must fit. Match actual cache sizes or record them as a variable. See the `ram: vram` decision and the measured `gpu` summary.
+Below a projected 512 MiB expert cache, launch fails rather than reducing context. An explicit `--moe-cache-mib N` must fit. Match actual cache sizes or record them as a variable. See the `ram: vram` decision and the measured `gpu` summary.
 
 ## Run one cell
 
-Read [host triage](host32.md#abrupt-resets) first. Build outside timing, stop other servers and check that the GPU is idle. The runner starts and stops **one** server; never start a separate `nix run` alongside it. Both active packaged launchers take the same nonblocking lock. Raw upstream binaries and unrelated services do not use this lock.
+Read [host triage](host32.md#abrupt-resets) first. Build outside timing, stop other servers and check that the GPU is idle. The runner starts and stops **one** server; never start a separate `nix run` alongside it. Packaged launchers take the same nonblocking lock. Raw upstream binaries and unrelated services do not use this lock.
 
 ```sh
 nix build .#server-nemochonk -o build/server-nemochonk --builders ''
@@ -32,7 +30,7 @@ python3 bench/idle.py wait 8700
 nix develop -c python3 bench/long_agent.py nemochonk build/nemo-tool-8k --context 65536 --tokens 8000 --monitor --edit
 ```
 
-Use a new output directory per run. Review `record.json` and `server.log` before advancing. For [Cascade](cascade.md#stock-control-and-reuse-boundary), build `.#server-cascade` as `build/server-cascade`, export the verified `MODEL`, then substitute `cascade` and a fresh output path. Use the pinned filenames; revision labels assume the verified downloads. Do not export Cascade's `MODEL` for NemoChonk.
+Use a new output directory per run. Review `record.json` and `server.log` before advancing.
 
 | Order per engine | `--context` | `--tokens` | What this checks |
 |---|---:|---:|---|
@@ -46,7 +44,7 @@ For NemoChonk, repeat a passing cell with `--budget` to exercise [experimental s
 
 Audit from the repository root: `nix develop -c python3 bench/long_agent_report.py build/nemo-tool-8k`. The reporter checks the raw response digests, regrades edits and verifies release counts, prefill and decode times against the server log. The server prints *all* predicted tokens on its eval line but the committed decode numerator excludes the first. `small_hit_pct` and `small_upload_mib` are shutdown counters across all small batches including startup, not per-request PCIe traffic. The full turn files under `build/` are temporary.
 
-For serial runs, `nix develop -c bench/agent_wave.sh nemochonk build/nemo-wave smoke short long deep full` selects rows 1–5 above; `mid` is 100K at 131,072. Supply one or more named cells. `SEED`, `BUDGET=1` and `HOST_POOL` select controls. Use `cascade` with `MODEL` for one verified quant, optionally `WIDE=1` and `CACHE_MIB` for placement experiments. `TOOLS_ONLY=1` stops after the three retrieval turns and cannot establish repair or rewind quality. The queue waits up to two minutes for an idle host per cell (default `NEED_MIB=8700`), requires a fresh directory, audits each session and stops on any failure, under 512 MiB sampled free GPU memory, over 9,728 MiB occupied, under 1 GiB available host RAM, or over 8% outside CPU at p95 during import. Do not run parallel queues.
+For serial runs, `nix develop -c bench/agent_wave.sh nemochonk build/nemo-wave smoke short long deep full` selects rows 1–5 above; `mid` is 100K at 131,072. Supply one or more named cells. `SEED`, `BUDGET=1` and `HOST_POOL` select controls. `TOOLS_ONLY=1` stops after the three retrieval turns and cannot establish repair or rewind quality. The queue waits up to two minutes for an idle host per cell (default `NEED_MIB=8700`), requires a fresh directory, audits each session and stops on any failure, under 512 MiB sampled free GPU memory, over 9,728 MiB occupied, under 1 GiB available host RAM, or over 8% outside CPU at p95 during import. Do not run parallel queues.
 
 **Power:** `bench/long_agent.py` verifies the driver's enforced power limit before launch (default `--max-power-w 180`, queue `MAX_POWER_W`). It does not set it. Recheck after a reboot. The [meter](../bench/gpu_meter.py) writes `gpu.csv` synchronously every ~100 ms from before startup through shutdown, independent of `--monitor`. A lost meter, changed limit, bad reading or GPU temperature ≥90 °C stops the server. Instantaneous draw may exceed the enforced limit briefly. This is GPU telemetry, not wall draw or a transient detector. Keep capped runs separate from old stock measurements. `--cpu-power` (queue `CPU_POWER=1`) also writes CPU package power to `cpu.csv` every ~100 ms. After each boot, grant access with `sudo chmod a+r /sys/class/powercap/intel-rapl:0/energy_uj`.
 

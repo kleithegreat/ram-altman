@@ -11,7 +11,6 @@ Active guides describe the current state. Everything else is in `archive/`, froz
 | [nemochonk-tuning.md](nemochonk-tuning.md) | Running NemoChonk, how it got fast, what did not help |
 | [engines/nemochonk/README.md](../engines/nemochonk/README.md) | Changing NemoChonk's engine: parts, patches, development loop, checks |
 | [long-agent.md](long-agent.md) | The agent session benchmark, VRAM target and results at 8K to 180K |
-| [cascade.md](cascade.md) | Cascade 3: agent-only intake, quant audit and open questions |
 
 ## Archive
 
@@ -44,4 +43,4 @@ Numbers from the original 16 GB host (before 21 December) are valid controls but
 - **Results:** only audited JSON/JSONL summaries go in `results/`, kept flat.
 - **Raw output** stays in `build/` and is temporary. Delete logits, traces and server logs once their summaries and digests are committed, and prune stale Nix symlinks so old CUDA builds can be collected.
 - **Docs:** when work ends, move its log to `archive/` and leave the conclusion in the guide. The roadmap holds only current state and planned work.
-- **Engine pins are separate.** Qwen4 uses the nixpkgs `llama.cpp` release; NemoChonk and Cascade use the upstream revision in `flake.nix`.
+- **Engine pins are separate.** Qwen4 uses the nixpkgs `llama.cpp` release; NemoChonk uses the upstream revision in `flake.nix`.
