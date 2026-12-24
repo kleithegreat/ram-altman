@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One launcher profile on the frozen Wave 6 prompt: NAME PROMPT(short|medium|long) DRAWS -- server options. See docs/orchestrator.md.
+# One launcher profile on the frozen Wave 6 prompt: NAME PROMPT(short|medium|long) DRAWS -- server options. See docs/archive/orchestrator.md.
 set -euo pipefail
 name=${1:?name} size=${2:?short, medium or long} draws=${3:?draws}
 [[ $name =~ ^[[:alnum:]][[:alnum:]_-]*$ && ${4:-} == -- ]] || { echo "usage: NAME short|medium|long DRAWS -- OPTIONS" >&2; exit 2; }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one local coding conversation on a fresh single-slot server. See docs/agent.md."""
+"""Run one local coding conversation on a fresh single-slot server. See docs/archive/agent.md."""
 import argparse
 from contextlib import contextmanager
 import hashlib

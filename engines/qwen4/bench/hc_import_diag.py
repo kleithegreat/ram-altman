@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare one CUDA plugin with HC dispatch enabled vs disabled on 50K imports; see docs/decode.md."""
+"""Compare one CUDA plugin with HC dispatch enabled vs disabled on 50K imports; see docs/archive/decode.md."""
 import argparse
 import hashlib
 import json

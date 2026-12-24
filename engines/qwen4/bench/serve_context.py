@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Probe long-context recall through the actual chat route. See docs/serving.md."""
+"""Probe long-context recall through the actual chat route. See docs/archive/serving.md."""
 import argparse
 import json
 import re

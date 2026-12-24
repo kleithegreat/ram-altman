@@ -1,4 +1,4 @@
-// Bounded pinned staging for MoE cache expert uploads (docs/tuning.md#pinned-staging).
+// Bounded pinned staging for MoE cache expert uploads (docs/archive/tuning.md#pinned-staging).
 #pragma once
 
 #include "ggml-backend.h"

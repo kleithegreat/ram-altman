@@ -1,4 +1,4 @@
-// CUPTI window for the warm code turn or a single long-context request (docs/decode.md).
+// CUPTI window for the warm code turn or a single long-context request (docs/archive/decode.md).
 #pragma once
 #include "profile.hpp"
 #include <charconv>

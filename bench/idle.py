@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wait for a quiet desktop, or sample other processes' load during a run. See docs/wave6.md."""
+"""Wait for a quiet desktop, or sample other processes' load during a run. See docs/archive/wave6.md."""
 import argparse
 import json
 from pathlib import Path

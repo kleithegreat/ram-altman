@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run or re-audit two CUDA plugins at fixed placement and budget. See docs/decode.md."""
+"""Run or re-audit two CUDA plugins at fixed placement and budget. See docs/archive/decode.md."""
 import argparse
 import hashlib
 import json

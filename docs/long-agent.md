@@ -1,6 +1,6 @@
 # Long-context agent gate
 
-[Runner](../bench/long_agent.py) · [offline tests](../tests/test_long_agent.py) · [single GPU queue](roadmap.md#next-wave-ownership-and-dependencies)
+[Runner](../bench/long_agent.py) · [offline tests](../tests/test_long_agent.py) · [single GPU queue](roadmap.md#gpu-queue)
 
 This is a **tool and memory gate** with an optional graded edit. Unlike the earlier [NemoChonk session](nemochonk-tuning.md#checks), the input comes from a fixed Git tree predating this benchmark. Extending a working-tree glob to 180K could include the test's own answer key.
 
@@ -24,7 +24,7 @@ Below a projected 512 MiB NemoChonk / 1,024 MiB Cascade expert cache, launch fai
 
 ## Run one cell
 
-Read [host triage](host32.md#unexplained-reset--23-december-2026) first. Build outside timing, stop other servers and check that the GPU is idle. The runner starts and stops **one** server; never start a separate `nix run` alongside it. Both active packaged launchers take the same nonblocking lock. Raw upstream binaries and unrelated services do not use this lock.
+Read [host triage](host32.md#abrupt-resets) first. Build outside timing, stop other servers and check that the GPU is idle. The runner starts and stops **one** server; never start a separate `nix run` alongside it. Both active packaged launchers take the same nonblocking lock. Raw upstream binaries and unrelated services do not use this lock.
 
 ```sh
 nix build .#server-nemochonk -o build/server-nemochonk --builders ''

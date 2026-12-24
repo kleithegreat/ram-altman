@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect audited engines/qwen4/bench/profile_run.sh runs into one JSONL: OUT NAME... See docs/orchestrator.md."""
+"""Collect audited engines/qwen4/bench/profile_run.sh runs into one JSONL: OUT NAME... See docs/archive/orchestrator.md."""
 import json
 import re
 import sys

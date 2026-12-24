@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One fresh, fixed-placement session at a time. See docs/wave6.md.
+# One fresh, fixed-placement session at a time. See docs/archive/wave6.md.
 set -euo pipefail
 
 idle() {
@@ -13,7 +13,7 @@ idle() {
 root="$PWD/build/w6"
 server="$root/server-sparse/bin/ram-server"
 export GGML_BACKEND_PATH="$root/backend-sparse/lib/ggml-cuda.so"
-mode=${1:?see docs/wave6.md}
+mode=${1:?see docs/archive/wave6.md}
 case $mode in
     setup|plan|smoke|pin-smoke|probe|pin-probe|trace|pin-trace|time|pin-time|full|pin-full) ;;
     *) echo "unknown mode" >&2; exit 2 ;;

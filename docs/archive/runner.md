@@ -1,6 +1,6 @@
 # Single-request reference runner
 
-Use `qwen` for numerical comparisons and controlled experiments. For chat and agents use the [persistent server](../serving.md), which shares [weight discovery](../../engines/qwen4/model-paths.sh) but has different defaults and flags.
+Use `qwen` for numerical comparisons and controlled experiments. For chat and agents use the [persistent server](serving.md), which shares [weight discovery](../../engines/qwen4/model-paths.sh) but has different defaults and flags.
 
 ## Build
 

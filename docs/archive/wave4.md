@@ -1,6 +1,6 @@
 # Wave 4 · Where the 200K request spends time
 
-Use the [32 GB host and fixed model](../host32.md#what-the-comparison-can-tell-us) and [Wave 3 snapshot protocol](decode.md#long-context-ab-protocol). All probes below are **instrumented, capped, single-slot diagnostics**. Use [completed answers](../host32.md#post-shutdown-200k-controls) for committed throughput, reasoning and recall. Never run diagnostics alongside each other, Magnitude or a memory stress test.
+Use the [32 GB host and fixed model](host32-baselines.md#what-the-comparison-can-tell-us) and [Wave 3 snapshot protocol](decode.md#long-context-ab-protocol). All probes below are **instrumented, capped, single-slot diagnostics**. Use [completed answers](host32-baselines.md#post-shutdown-200k-controls) for committed throughput, reasoning and recall. Never run diagnostics alongside each other, Magnitude or a memory stress test.
 
 ## Reproduce
 
@@ -78,7 +78,7 @@ To repeat, use `RAM_POOL_ROW=5714` for both sparse runs, adding `RAM_POOL_LAYER=
 
 For the placement comparison use only `LD_PRELOAD=…/probe.so` and `RAM_PROBE_LOGITS=…/logits.bin`. `python3 -B engines/qwen4/bench/long_logits.py --placement LEFT RIGHT` requires the same plugin, projected MiB, request, prompt IDs and batch boundaries, and reports each arm's actual route patterns on the common history. Without this flag, different routes are an error. `L` is an expert-cache projection, `C` a CPU projection and `G` another GPU projection. These are scheduled nodes, not cache hits. In particular, [layer 39 of a bulk batch without outputs](decode.md#prefill-width-sweep) has no FFN output rows.
 
-**[Same sparse plugin, 7,742 MiB projected](../../results/wave4-placement.jsonl)**: `run LEFT 128 221184 40 2048` then `run RIGHT 128 221184 37 1095`, offload minimum and lookup maximum both 32. All 248,320 first logits differed (max absolute change 6.11886); all six matched-history rows differed. The first five sampled IDs matched. The two 128-draw reasoning prefixes (402 / 454 characters) each exactly matched the start of the corresponding [completed dynamic / mixed answer](../host32.md#post-shutdown-200k-controls), sharing only 23 characters across placements.
+**[Same sparse plugin, 7,742 MiB projected](../../results/wave4-placement.jsonl)**: `run LEFT 128 221184 40 2048` then `run RIGHT 128 221184 37 1095`, offload minimum and lookup maximum both 32. All 248,320 first logits differed (max absolute change 6.11886); all six matched-history rows differed. The first five sampled IDs matched. The two 128-draw reasoning prefixes (402 / 454 characters) each exactly matched the start of the corresponding [completed dynamic / mixed answer](host32-baselines.md#post-shutdown-200k-controls), sharing only 23 characters across placements.
 
 The route differences start **before** generation. The first 13 positions scheduled 15 vs 13 CPU projections, including a change at layer 37. The last four prompt positions used cache lookups on all 40 layers in the dynamic arm; the smaller mixed cache scheduled layers **1, 2, 12, 26 and 35** on CPU. The one-token steps used GPU projections in both arms. A 512-token bulk batch alone would miss this. The differing schedule prevents treating the two placements as a repeatability pair.
 

@@ -1,4 +1,4 @@
-// Compare exact attention rows across plugins; see docs/decode.md.
+// Compare exact attention rows across plugins; see docs/archive/decode.md.
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 

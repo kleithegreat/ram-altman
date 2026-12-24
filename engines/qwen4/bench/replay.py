@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay one-token-at-a-time expert demand. Assumptions: docs/benchmarks.md."""
+"""Replay one-token-at-a-time expert demand. Assumptions: docs/archive/benchmarks.md."""
 import argparse
 import json
 from collections import Counter, defaultdict, deque

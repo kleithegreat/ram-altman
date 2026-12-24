@@ -1,4 +1,4 @@
-// Offline single-device IQ3_XXS cache replay. See docs/wave5.md.
+// Offline single-device IQ3_XXS cache replay. See docs/archive/wave5.md.
 #include "ggml.h"
 #include <algorithm>
 #include <array>

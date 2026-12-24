@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Warm two fresh native slots with the exact shared chat prefix. See docs/parallel.md."""
+"""Warm two fresh native slots with the exact shared chat prefix. See docs/archive/parallel.md."""
 import argparse
 import hashlib
 import json

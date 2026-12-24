@@ -9,7 +9,9 @@ Overnight work on 23 December 2026, `UD-Q2_K_XL` on the [32 GB host](host32.md) 
 | Prefill, 50K-token prompt | not measured (157 tok/s at 8K) | **1,001 tok/s**, 50 s |
 | Short follow-up or new question, time in prefill | 3 to 8 s once a pool holds the memory | **0.4 to 0.6 s** |
 
-The engine is upstream `e251ff1f` plus two source files and a short patch series; [its README](../engines/nemochonk/README.md) explains the parts and how to change them. `.#server-nemochonk` builds it. `.#llama-upstream` stays stock as the control, and the Qwen4 stack is not touched. [Gate 1](nemochonk.md) has the model, the settings and the first measurements.
+Later work made long imports 30 to 40% faster: see [current sessions at 50K to 180K](long-agent.md#50k-to-180k-sessions), [scratch](#scratch) and [read-ahead](#read-ahead).
+
+The engine is upstream `e251ff1f` plus two source files and a short patch series; [its README](../engines/nemochonk/README.md) explains the parts and how to change them. `.#server-nemochonk` builds it. `.#llama-upstream` stays stock as the control, and the Qwen4 stack is not touched. [Gate 1](archive/nemochonk-gate1.md) has the model, the settings and the first measurements.
 
 ## Running it
 
@@ -20,9 +22,9 @@ nix run .#nemochonk -- --host-pool 26624     # about 5% faster, leaves little me
 nix run .#nemochonk -- --host-pool off       # no pinned memory
 ```
 
-Open [Llama Chat](http://127.0.0.1:18080/) or use model `nemochonk` with the [same API addresses as Qwen4](serving.md#clients). Both models use port 18080, so stop one before starting the other. The page is built from the pinned upstream source and embedded in the server. Serving it with `--path` was rejected: Nix dates every file 1970 and that route sends no cache rule, so a browser could keep one model's page after a switch. The GGUF lists a 1,048,576-position context; the limits here are what fits in VRAM.
+Open [Llama Chat](http://127.0.0.1:18080/) or use model `nemochonk` with the [same API addresses as Qwen4](archive/serving.md#clients). Both models use port 18080, so stop one before starting the other. The page is built from the pinned upstream source and embedded in the server. Serving it with `--path` was rejected: Nix dates every file 1970 and that route sends no cache rule, so a browser could keep one model's page after a switch. The GGUF lists a 1,048,576-position context; the limits here are what fits in VRAM.
 
-The launcher's own options must come before any llama-server option. By default the server **pins the available memory minus 4 GiB** (24 to 25 GiB on an idle desktop) and keeps it until it stops. Pinned memory cannot be swapped out. About 2.5 to 3 GiB stayed available during the runs, so stop the server before heavy desktop work. Startup takes 17 to 24 s instead of 2 to 7. Generation also reads about 12 MB per token from the SSD, against 1 MB for the stock engine with a warm page cache.
+The launcher's own options must come before any llama-server option. By default the server **pins the available memory minus 4 GiB, at most 22 GiB** (20 GiB at 204,800 positions) and keeps it until it stops. Pinned memory cannot be swapped out. About 4 to 5.5 GB stayed available during the latest sessions, so stop the server before heavy desktop work. Startup takes 17 to 24 s instead of 2 to 7. Generation also reads about 12 MB per token from the SSD, against 1 MB for the stock engine with a warm page cache.
 
 **A small pool is worse than none.** The pool takes memory from the page cache and misses go to the SSD. One short run each on 23 December, desktop in use, `math` for 100 tokens then `code` for 300, greedy:
 

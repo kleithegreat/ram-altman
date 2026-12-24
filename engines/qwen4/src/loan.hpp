@@ -1,4 +1,4 @@
-// Keep evicted expert slices in compute scratch that the bound graph leaves idle. See docs/orchestrator.md.
+// Keep evicted expert slices in compute scratch that the bound graph leaves idle. See docs/archive/orchestrator.md.
 #pragma once
 
 #include "ggml-backend.h"

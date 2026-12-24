@@ -1,6 +1,6 @@
 # Adaptive orchestration
 
-**Qwen4 reference, frozen 23 December.** This records the original implementation and uncompleted plans. Continue the [control and measurement work on NemoChonk](roadmap.md#adaptive-orchestration). The two engines have different memory managers.
+**Qwen4 reference, frozen 23 December.** This records the original implementation and uncompleted plans. Continue the [control and measurement work on NemoChonk](../roadmap.md#adaptive-orchestration). The two engines have different memory managers.
 
 **Goal, adopted 22 December 2026:** one controller picks and coordinates optimizations for the hardware, desktop and request at hand, instead of a growing set of flags. Observe often, reconfigure rarely. Each new optimization should register as a capability the controller can manage.
 
@@ -18,9 +18,9 @@
 
 | Capability | Class | Earliest safe point | State today |
 |---|---|---|---|
-| Storage readahead | performance | every 16 decode gaps, with hysteresis | shipped, automatic ([staging](../engines/qwen4/src/staging.cpp)) |
+| Storage readahead | performance | every 16 decode gaps, with hysteresis | shipped, automatic ([staging](../../engines/qwen4/src/staging.cpp)) |
 | Expert eviction | performance | every lookup, by decayed frequency and recency | upstream `llama-moe-cache` |
-| Static layers vs expert cache | performance on single-token decode; [routes differ on narrow batches](archive/wave4.md#placement) | startup | shipped, automatic |
+| Static layers vs expert cache | performance on single-token decode; [routes differ on narrow batches](wave4.md#placement) | startup | shipped, automatic |
 | Prefill width | numerical | startup | opt-in `--auto-width` |
 | CUDA kernels | performance, parity-tested | startup | separate builds; the plain server has none |
 | Scratch lent to the expert cache | performance | any graph binding | opt-in [`--scratch-loan`](#the-scratch-loan) |
@@ -36,7 +36,7 @@
 2. **Telemetry.** One compact record per request and phase: uncached tokens, width, prefill and decode time, expert hits and fill bytes, reads, faults, free VRAM and outside load. No token IDs or prompt text. Reuse existing counters; add no GPU synchronization. Measure the overhead with it on and off.
 3. **Phase loan (opt-in, done).** Safe across follow-ups, cancellation and rewinds. Two or more slots are untested.
 4. **Better use of the loan (done for retention).** Next, weigh bank size against loan size for the same VRAM.
-5. **Learned costs.** Fit per-machine cost estimates from the records and use [offline cache replay](../engines/qwen4/bench/cache_replay.cpp) to score alternative policies without slowing live requests. Replay covers cache lookups only, **not** bulk prefill traffic. Keep it only if it beats the fixed rules.
+5. **Learned costs.** Fit per-machine cost estimates from the records and use [offline cache replay](../../engines/qwen4/bench/cache_replay.cpp) to score alternative policies without slowing live requests. Replay covers cache lookups only, **not** bulk prefill traffic. Keep it only if it beats the fixed rules.
 
 ## Measured · 22 December 2026
 
@@ -44,7 +44,7 @@ IQ3_XXS `97be0ad8…`, lazy Q8_0 PLE `537fac73…`, embedded Jinja `32f281fe…`
 
 ### 200,376-token prompt
 
-[Records](../results/orchestrator-200k.jsonl). The first row is the shipped `--long`. The loan rows used explicit placement.
+[Records](../../results/orchestrator-200k.jsonl). The first row is the shipped `--long`. The loan rows used explicit placement.
 
 | Width | Context | Expert cache MiB | Loan | Prefill s | Early decode tok/s | HTTP s |
 |---:|---:|---:|---|---:|---:|---:|
@@ -59,7 +59,7 @@ Widening alone trades decode for prefill, because the wider arena displaces expe
 
 ### 49,300-token prompt, 65,536 F16 positions
 
-[Records](../results/orchestrator-50k.jsonl):
+[Records](../../results/orchestrator-50k.jsonl):
 
 | Profile | Width | Expert cache MiB | Prefill s | Early decode tok/s | HTTP s | Free after MiB |
 |---|---:|---:|---:|---:|---:|---:|
@@ -73,7 +73,7 @@ All three 4096 runs returned the same text. **4096 broke the 896 MiB reserve**: 
 
 ### Complete 200K answers
 
-[Four seeds](../results/orchestrator-200k-full.jsonl) with `--auto-width --scratch-loan --long -c 221184` and the final pool allowance: width 2048, 587–597 MiB of expert cache, 1,254–1,268 MiB free afterwards. All stopped naturally, untruncated, with 3/3 labeled codes in order.
+[Four seeds](../../results/orchestrator-200k-full.jsonl) with `--auto-width --scratch-loan --long -c 221184` and the final pool allowance: width 2048, 587–597 MiB of expert cache, 1,254–1,268 MiB free afterwards. All stopped naturally, untruncated, with 3/3 labeled codes in order.
 
 | Seed | Prefill s | Generated | Committed tok/s | Reasoning / answer chars | HTTP s | HTTP s at 512 ([Wave 6](wave6.md#complete-answers)) |
 |---:|---:|---:|---:|---:|---:|---:|
@@ -86,7 +86,7 @@ Decode runs about 12% slower than the 512 control (65 tok/s), whose expert cache
 
 ### Graded 50K repository session
 
-[Six sessions](../results/orchestrator-agent.jsonl) of the [repository benchmark](archive/agent.md#repository-results): six questions with known answers, then a coding task run against seven sandboxed cases, with one repair turn if it fails or is fenced. `--agent` (1024, 10 static layers) against `--auto-width --scratch-loan --agent` (4096, 2,943 MiB cache), order AB BA AB.
+[Six sessions](../../results/orchestrator-agent.jsonl) of the [repository benchmark](agent.md#repository-results): six questions with known answers, then a coding task run against seven sandboxed cases, with one repair turn if it fails or is fenced. `--agent` (1024, 10 static layers) against `--auto-width --scratch-loan --agent` (4096, 2,943 MiB cache), order AB BA AB.
 
 | Seed | First prefill s, agent → auto | Code tok/s | Coding attempt 1, agent → auto | Session HTTP s |
 |---:|---:|---:|---|---:|
@@ -98,7 +98,7 @@ All 36 retrieval answers were correct. Every baseline session needed a repair tu
 
 ## The scratch loan
 
-[`engines/qwen4/src/loan.cpp`](../engines/qwen4/src/loan.cpp), opt-in `--scratch-loan`. It replaces the [Wave 5 hook](archive/wave5.md#live-eviction-experiment)'s separate allocation. The compute arena stays allocated; decode uses about 30 MiB of it. The idle remainder holds evicted expert slices, copied on the compute stream. A restored slice swaps places with the bank's victim, so nothing is held twice; the least recently evicted slice goes first.
+[`engines/qwen4/src/loan.cpp`](../../engines/qwen4/src/loan.cpp), opt-in `--scratch-loan`. It replaces the [Wave 5 hook](wave5.md#live-eviction-experiment)'s separate allocation. The compute arena stays allocated; decode uses about 30 MiB of it. The idle remainder holds evicted expert slices, copied on the compute stream. A restored slice swaps places with the bank's victim, so nothing is held twice; the least recently evicted slice goes first.
 
 - **No allocation or free**, so nothing can fail, and no other process can take the memory in between.
 - The server overrides `ggml_gallocr_alloc_graph` and measures how much of the arena each newly bound graph owns. If a graph reaches the loan, synchronize and drop every entry before its inputs are written. KV growth and total VRAM are unaffected.
@@ -106,9 +106,9 @@ All 36 retrieval answers were correct. Every baseline session needed a repair tu
 - The last few-token prompt batch can bind a larger graph than decode does. Once the loan fills, it extends down to the current graph's edge without dropping entries.
 - It rejects staging and async MoE. The `uploads` counter still means logical fills; `ram: loan … sent=` is what crossed PCIe.
 
-**Parity.** All 512 full FP32 rows matched with the loan on and off (9,979-token prompt, width 1024, 840 MiB cache), while early decode went 41.29 → 54.87 tok/s (first FIFO version; later versions were checked with the session below). A [scripted session](../results/orchestrator-session.json) matched every token and top-10 probability over seven turns, covering reuse, a bulk tool result, cancellation during decode and prefill, and a rewind: 45.10 → 60.95 tok/s. The build runs a [randomized content test](../engines/qwen4/tests/loan.cpp) that overwrites the arena between uploads.
+**Parity.** All 512 full FP32 rows matched with the loan on and off (9,979-token prompt, width 1024, 840 MiB cache), while early decode went 41.29 → 54.87 tok/s (first FIFO version; later versions were checked with the session below). A [scripted session](../../results/orchestrator-session.json) matched every token and top-10 probability over seven turns, covering reuse, a bulk tool result, cancellation during decode and prefill, and a rewind: 45.10 → 60.95 tok/s. The build runs a [randomized content test](../../engines/qwen4/tests/loan.cpp) that overwrites the arena between uploads.
 
-**Retention, measured.** [Same settings and capped requests](../results/orchestrator-loan.jsonl) as the profile rule picks (50K: width 4096, 2,933–2,943 MiB cache; 200K: width 2048, 587–597 MiB, 221,184 positions), 2,048 draws, fresh servers. The desktop was quiet except for the starred run. All runs of each prompt returned the same text. FIFO/swap ran in mirrored order; the extended runs followed as a second batch with one swap control at 200K.
+**Retention, measured.** [Same settings and capped requests](../../results/orchestrator-loan.jsonl) as the profile rule picks (50K: width 4096, 2,933–2,943 MiB cache; 200K: width 2048, 587–597 MiB, 221,184 positions), 2,048 draws, fresh servers. The desktop was quiet except for the starred run. All runs of each prompt returned the same text. FIFO/swap ran in mirrored order; the extended runs followed as a second batch with one swap control at 200K.
 
 | Prompt | Retention | Early decode tok/s | Sent over PCIe GB | Saved on device GB | HTTP s |
 |---|---|---:|---:|---:|---:|
@@ -121,7 +121,7 @@ All 36 retrieval answers were correct. Every baseline session needed a repair tu
 
 \* Invalid timing: outside CPU load reached 30.5% (p95) and VRAM dropped by about 290 MiB. Its text and transfers still match.
 
-At 200K the extension grew the loan 1,842 → 2,212 MiB. At 50K capacity and transfers were unchanged. The profile tables and quality checks above used the FIFO; the loan does not change output. [Replay](archive/wave5.md#cache-replay-method) of captured routes predicted the direction: frequency-weighted order helped at 200K with a short half-life but hurt at 50K, so it was not adopted. A single larger bank would still send less (92 GB at 200K, simulated), without device copies.
+At 200K the extension grew the loan 1,842 → 2,212 MiB. At 50K capacity and transfers were unchanged. The profile tables and quality checks above used the FIFO; the loan does not change output. [Replay](wave5.md#cache-replay-method) of captured routes predicted the direction: frequency-weighted order helped at 200K with a short half-life but hurt at 50K, so it was not adopted. A single larger bank would still send less (92 GB at 200K, simulated), without device copies.
 
 ```bash
 nix build .#server-sparse -o build/server-sparse

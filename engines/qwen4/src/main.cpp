@@ -358,7 +358,7 @@ int main(int argc, char ** argv) try {
         const int remaining = o.tokens-i-1;
         if (!remaining) break;
         if (o.rebuild) {
-            // Match cache and replay settings with and without the dummy suffix (docs/tuning.md).
+            // Match cache and replay settings with and without the dummy suffix (docs/archive/tuning.md).
             llama_memory_clear(llama_get_memory(ctx.get()),true);
             pos = 0;
             prefill(ids);
@@ -437,7 +437,7 @@ int main(int argc, char ** argv) try {
             gaps.push_back(std::chrono::duration<double>(now-prev).count());
             decode_s += gaps.back();
             if (o.auto_read && gaps.size() % 16 == 0) {
-                // Decode-only storage pressure with hysteresis (docs/tuning.md#adaptive-readahead).
+                // Decode-only storage pressure with hysteresis (docs/archive/tuning.md#adaptive-readahead).
                 const auto reads = disk_reads();
                 const auto delta = reads-last_reads;
                 last_reads = reads;

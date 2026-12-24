@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit bounded prefill and decode CUPTI windows from long_decode. See docs/wave4.md."""
+"""Audit bounded prefill and decode CUPTI windows from long_decode. See docs/archive/wave4.md."""
 import argparse
 import hashlib
 import json

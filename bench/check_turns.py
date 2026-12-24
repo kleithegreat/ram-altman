@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Score saved repository code answers in a disposable NixOS sandbox. See docs/agent.md."""
+"""Score saved repository code answers in a disposable NixOS sandbox. See docs/archive/agent.md."""
 import argparse
 import hashlib
 import json

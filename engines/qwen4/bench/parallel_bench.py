@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure serial vs overlapping HTTP streams on one warm server. See docs/parallel.md."""
+"""Measure serial vs overlapping HTTP streams on one warm server. See docs/archive/parallel.md."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json

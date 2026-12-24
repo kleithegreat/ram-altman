@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare first-sample logits and observed MoE routes across placements. See docs/decode.md."""
+"""Compare first-sample logits and observed MoE routes across placements. See docs/archive/decode.md."""
 import argparse
 from array import array
 import json

@@ -1,16 +1,23 @@
 # Inference roadmap
 
+Current state and planned work only. Finished work belongs in the guides and [`results/`](../results); history is in the [index](INDEX.md#archive).
+
 ## Resume here
 
-**23 December 2026.** Primary: make [NemoChonk Nano](nemochonk-tuning.md) fast and reliable at **occupied** long contexts, including follow-ups. Secondary: [Nemotron Labs Cascade 3 30B A3B](cascade.md) for agent workflows only. [Qwen4 is retired](qwen4-roadmap.md); its code, measurements, decisions and uncompleted ideas remain as references. No weight dependency on it for either active track.
+**24 December 2026.** Primary: make [NemoChonk Nano](nemochonk-tuning.md) fast and reliable at **occupied** long contexts, including follow-ups. Secondary: [Nemotron Labs Cascade 3 30B A3B](cascade.md) for agent workflows only. [Qwen4 is retired](archive/qwen4-roadmap.md).
 
-**GPU queue open only with `gpu_unlock` off.** [Five abrupt resets](host32.md#unexplained-reset--23-december-2026) all had it on; 29 of 29 repeat launches passed with it off at 2133 MT/s and 180 W. The host configuration now makes it a separate boot entry, which takes effect once that configuration is rebuilt and booted, so still check `journalctl -k -b | grep 'gpu_unlock: unlocked'` is empty before each queue. Memory speed and power limit are still reduced: treat speeds measured now as provisional, not new baselines.
+| NemoChonk now | Import | Decode | Follow-up starts in |
+|---|---:|---:|---:|
+| 50K prompt, 65,536 slot | 45 s | 37–48 tok/s | 0.3–0.5 s |
+| 100K prompt, 131,072 slot | 105 s | 33–41 tok/s | 0.4–0.5 s |
+| 100K prompt, 204,800 slot | 114 s | 31–38 tok/s | 0.8–0.9 s |
+| 180K prompt, 204,800 slot | 232 s | 26–30 tok/s | 0.8–0.9 s |
 
-**Host:** i5-11400, RTX 3080 10 GB, 32 GB DDR4-3200. Target [**9.5 GiB total VRAM**](long-agent.md#vram-target) including desktop and driver across both active engines. Stop other model servers including Magnitude, keep the desktop quiet and run **one model process at a time**, including startup and smoke tests. Never overlap timings with builds, downloads, other benchmarks or stress tests. Preserve failed runs for triage.
-
-**Baseline:** tuned NemoChonk `UD-Q2_K_XL`, `230bd636…`, patched `e251ff1f`, embedded template, no PLE, one 65,536 Q8_0 slot, width 4096, no speculation, temperature 1 / top-p 1 / top-k 40 / min-p .005 / seed 42. [Recorded session](nemochonk-tuning.md#checks): 49,845-token import at ~1,001 prompt tok/s, 57.1 committed tok/s answering and 54.2 on a cached follow-up, vs 64.0 on short code. The 131,072 and 204,800 profiles have only been measured with the unlock off at reduced memory speed and power. Cascade has no local inference baseline.
+[One session each](long-agent.md#50k-to-180k-sessions): UD-Q2_K_XL `230bd636…`, engine `e251ff1f` plus [our patches](../engines/nemochonk/README.md), embedded template, no PLE or speculation, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005, seed 42. Measured with `gpu_unlock` off, 2133 MT/s memory and a 180 W limit, so they are provisional: re-measure after a host setting changes. Cascade has no speed baseline.
 
 **Next:** the first open item under [Planned work](#planned-work).
+
+**Before any GPU run**, read [host status](host32.md#abrupt-resets): `gpu_unlock` must be off.
 
 ## Planned work
 
@@ -23,15 +30,6 @@ In priority order; the [optimization order](#optimization-order) and [adaptive o
 5. **Cascade 3, agent work only.** [IQ4_NL](cascade.md#180-w-cache-comparison--23-december) passed retrieval at 3072 MiB but hit the token cap before calling the tool at 4864. Explain the divergence, then compare Q5_0 at the passing budget.
 6. **Sparse attention kernel for NemoChonk**, only if profiling in item 1 shows attention matters. Upstream's was [4% faster on import but not repeatable](nemochonk-tuning.md#scratch). Any new kernel is written by a GPT-6.3 Astra subagent.
 
-### Repository layout (proposed, not started)
-
-Independent of the list above; each step is its own commit.
-
-1. **Split `engine.patch`.** Move the two new headers (`llama-moe-host-pool.h`, `llama-moe-read-ahead.h`) to `engines/nemochonk/src/` as ordinary files. Turn the edits to upstream files into a short numbered series, one concern each: CUDA kernels, allocator and scheduler, expert cache, read-ahead hooks, NemoChonk graph. *Done when* the patched source tree is byte-identical to today's, which means no new GPU validation.
-2. **Track the development loop.** The build, export, parity, session and read-ahead stress scripts exist only in ignored `build/`. Move the useful ones to `engines/nemochonk/dev/` and add an engine README covering files, invariants and required checks.
-3. **Group by engine.** Move launchers, engine-specific benchmarks and tests beside their engine, keep only shared ones in `bench/` and `tools/`, and split `flake.nix` per engine. Qwen4 code moves but is not deleted; fix the links to it.
-4. **Separate state from history in the docs.** Keep the roadmap to current state and planned work, retire its finished preparation lanes, and update the README's old long-context claims.
-
 ## Optimization order
 
 1. **NemoChonk first.** Separate the cost of reserving 205K from processing 100K and 180K real inputs. At each depth record initial import, tool round trip, cached continuation, then exercise cancellations, edits and reconnects. Preserve space for reasoning and tool results. Move beyond 205K only after demonstrating useful completion, memory margin and prefix reuse. Profile depth-dependent attention/indexing vs expert transfer, storage misses and prompt recomputation before changing kernels.
@@ -40,7 +38,7 @@ Independent of the list above; each step is its own commit.
 
 ## Adaptive orchestration
 
-Carry forward the [original design](orchestrator.md#rules), not its Qwen-specific memory allocator. Observe often; change settings only where safe.
+Carry forward the [original design](archive/orchestrator.md#rules), not its Qwen-specific memory allocator. Observe often; change settings only where safe.
 
 | Decision point | Current NemoChonk behavior | Next test |
 |---|---|---|
@@ -52,17 +50,12 @@ Carry forward the [original design](orchestrator.md#rules), not its Qwen-specifi
 
 Require predicted savings **greater than switching cost plus uncertainty**. Compare counterfactual replay with live counters first; Qwen's route replay does not model NemoChonk's pool or bulk prefill. Reject policies that lose to strong fixed rules. Never let desktop load change precision, routing math, template, reasoning or sampling mid-request. Width, fusion, checkpoint policy and speculation need separate numerical and quality gates. Reusing reserved scratch does not give VRAM back to the desktop.
 
-## Next wave: ownership and dependencies
+## GPU queue
 
-| Lane | Ready in parallel during preparation | Handoff |
-|---|---|---|
-| A · NemoChonk | Audit host admission, instrument pool/borrow counters, design fixed-vs-adaptive A/B | Freeze one build and a control before timing |
-| B · Agent evaluation | Offline fixture and SSE tests; add sandboxed, graded edits, stale-file traps, retries and rewind checks | Freeze inputs, expected results and caps before comparing models |
-| C · Cascade | Header, tokenizer and template review; check hybrid state, parser and cache paths on stock pin | Pick one quant; stage and verify it outside timing windows |
-| D · Single GPU owner | No parallel model jobs | Serial order: NemoChonk smoke → capacity pair → depth ladder → bottleneck-specific A/B → Cascade smoke → agent ladder → second quant if justified |
+One model process at a time across all engines, including startup and smoke tests; the launchers share a lock. Stop other model servers including Magnitude, keep the desktop quiet, and never time anything during builds, downloads, benchmarks or stress tests. Stay within the [9.5 GiB VRAM target](long-agent.md#vram-target).
 
-Between runs review evidence before escalating. During timing, other lanes pause local work. Stop the server, confirm GPU/host memory is back and check for any new errors before switching. A failed gate goes back to its owner; do not automatically start the next job.
+Order for a new build or model: smoke → 50K → 100K → 180K → the A/B that tests its bottleneck. Review each session before the next. Before switching models, stop the server, confirm GPU and host memory are free and check for new kernel errors. Keep failed runs for triage; a failed gate stops the queue.
 
-### Engineering targets
+## Engineering targets
 
 Rank by successful task completion and wall time through the last correct answer, including retries. Report first output vs visible content, p95/p99 streaming gaps, evaluated vs reused tokens, committed decode rate, read bytes, faults, swap, minimum free VRAM/RAM and failure counts. Capture model revision, template hash, engine build, context, width, KV, sampling, speculation and cache warmth. Compare multiple seeds and reversed run order. Shorter sampled reasoning is not an engine speedup. Retain compact audited summaries in `results/` and keep raw output in ignored `build/`.

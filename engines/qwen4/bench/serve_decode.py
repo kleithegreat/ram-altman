@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare resident single-slot decode on identical rendered prompts. See docs/serving.md."""
+"""Compare resident single-slot decode on identical rendered prompts. See docs/archive/serving.md."""
 import argparse
 import json
 from pathlib import Path

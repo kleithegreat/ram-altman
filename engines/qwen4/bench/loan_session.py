@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run one scripted multi-turn session per server option set and require identical tokens and probabilities.
 
-Covers prefix reuse, a bulk tool result, cancellation during prefill and decode, and a rewind. See docs/orchestrator.md.
+Covers prefix reuse, a bulk tool result, cancellation during prefill and decode, and a rewind. See docs/archive/orchestrator.md.
 """
 import argparse
 import hashlib
@@ -88,18 +88,18 @@ def session(server, options, port, log):
             return post(port, "/tokenize", dict(content=text))["tokens"]
 
         rows = {}
-        base = ids("docs/decode.md", 30000)
+        base = ids("docs/archive/decode.md", 30000)
         out, rows["import"] = turn(port, base, 256, 1)
         chat = base + out
         out, rows["follow_up"] = turn(port, chat + note("\n\nNow explain the main tradeoff in one paragraph.\n"), 256, 2)
         chat += note("\n\nNow explain the main tradeoff in one paragraph.\n") + out
-        big = chat + note("\n\nTool result:\n") + ids("docs/tuning.md", 24000)
+        big = chat + note("\n\nTool result:\n") + ids("docs/archive/tuning.md", 24000)
         out, rows["tool_result"] = turn(port, big, 256, 3)
         body = dict(n_predict=512, seed=4, cache_prompt=True, ignore_eos=True, temperature=1.0)
         cancel(port, dict(body, prompt=big + out + note("\nContinue.\n")), 60)
         idle(port)
         out2, rows["after_decode_cancel"] = turn(port, big + note("\nList three risks.\n"), 256, 5)
-        cancel(port, dict(body, prompt=big + ids("docs/agent.md", 40000)), 0, delay=1.5)
+        cancel(port, dict(body, prompt=big + ids("docs/archive/agent.md", 40000)), 0, delay=1.5)
         idle(port)
         _, rows["after_prefill_cancel"] = turn(port, big + note("\nList three risks.\n") + out2, 256, 6)
         _, rows["rewind"] = turn(port, base + note("\nSummarize the above.\n"), 256, 7)

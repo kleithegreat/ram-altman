@@ -66,7 +66,7 @@ static bool decode_headroom() {
 static common_memory_breakdown_row measure(common_params & p, uint32_t * limit = nullptr) {
     auto mp = common_model_params_to_llama(p);
     auto cp = common_context_params_to_llama(p);
-    // Match server_output_limits for one plain slot; see docs/wave5.md.
+    // Match server_output_limits for one plain slot; see docs/archive/wave5.md.
     if (std::getenv("RAM_SERVER_FIT")) cp.n_outputs_max = cp.n_outputs_max_per_seq = 1;
     uint32_t trained, actual;
     auto rows = common_fit_measure(p.model.get_paths(), &mp, &cp, &trained, &actual, GGML_LOG_LEVEL_ERROR);
@@ -99,7 +99,7 @@ static void plan(common_params & p) {
         return (row.free - fixed) / MiB - reserve - pools;
     };
 
-    // Largest context that leaves room for 512-wide prefill; see docs/serving.md.
+    // Largest context that leaves room for 512-wide prefill; see docs/archive/serving.md.
     if (std::getenv("RAM_MAX_CONTEXT")) {
         constexpr int step = 8192;
         const auto batch = std::pair(p.n_batch, p.n_ubatch);
@@ -124,7 +124,7 @@ static void plan(common_params & p) {
 
     int layers = 0;
     common_memory_breakdown_row row;
-    // Prefer wide prefill while the expert cache keeps its floor; see docs/orchestrator.md.
+    // Prefer wide prefill while the expert cache keeps its floor; see docs/archive/orchestrator.md.
     bool widened = false;
     if (std::getenv("RAM_AUTO_WIDTH")) {
         const int batch = p.n_batch, ubatch = p.n_ubatch;

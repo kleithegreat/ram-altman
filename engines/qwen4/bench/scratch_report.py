@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize CUDA0 graph allocator measurements for one long_decode session. See docs/wave5.md."""
+"""Summarize CUDA0 graph allocator measurements for one long_decode session. See docs/archive/wave5.md."""
 import argparse
 import hashlib
 import json

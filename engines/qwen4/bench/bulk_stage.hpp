@@ -1,4 +1,4 @@
-// Benchmark-only same-stream staging for a single CUDA backend. See docs/wave6.md.
+// Benchmark-only same-stream staging for a single CUDA backend. See docs/archive/wave6.md.
 #pragma once
 #include "bulk_weight.hpp"
 #include "ggml-cpp.h"

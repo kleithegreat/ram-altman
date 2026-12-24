@@ -1,4 +1,4 @@
-// Compare raw routed projection outputs from two CUDA plugins (docs/decode.md).
+// Compare raw routed projection outputs from two CUDA plugins (docs/archive/decode.md).
 #define GGML_COMMON_DECL_CPP
 #include "ggml-common.h"
 #include <ggml-backend.h>

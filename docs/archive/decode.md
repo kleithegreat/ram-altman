@@ -1,6 +1,6 @@
 # Single-agent decode measurements
 
-Use [`--decode`](../serving.md#single-agent-decode) when most of the wait is generation. At nearly identical projected VRAM it raised warm throughput **17.6%** on the short prompts. With a 50K repository it saved about a second on a coding request but cost nearly eight seconds on the first prefill. For one import and a short coding session, prefer `--agent` alone.
+Use [`--decode`](serving.md#single-agent-decode) when most of the wait is generation. At nearly identical projected VRAM it raised warm throughput **17.6%** on the short prompts. With a 50K repository it saved about a second on a coding request but cost nearly eight seconds on the first prefill. For one import and a short coding session, prefer `--agent` alone.
 
 ## Wave 3: matcher coverage
 
@@ -39,7 +39,7 @@ The separate [64-step CUPTI window](../../results/wave3-trace.jsonl) ran B then 
 | GPU busy union | 7.089 ms | 6.852 ms |
 | Pre-router waits | 5.513 ms | 5.310 ms |
 
-`server-fused2 --decode` also passed all six [live API checks](../serving.md#live-checks) with automatic 0 + 4,605 MiB placement (8,345 MiB projected). This is a different budget from the timings. To reproduce the pairs, keep the old plugin under a separate name and use the same server host:
+`server-fused2 --decode` also passed all six [live API checks](serving.md#live-checks) with automatic 0 + 4,605 MiB placement (8,345 MiB projected). This is a different budget from the timings. To reproduce the pairs, keep the old plugin under a separate name and use the same server host:
 
 ```sh
 nix build .#server --builders '' -o build/server
@@ -255,7 +255,7 @@ By task: SQL 98.58 → 104.10, prose 98.35 → 104.52, repeated code 99.37 → 1
 
 Mean coding first output / first content was 678 / 2,085 → 684 / 1,997 ms; mean client p95 / p99 output gaps 23.8 / 28.9 → 22.8 / 27.7 ms; import reads averaged 3.99 → 3.34 GB.
 
-**Live API and realistic 39.6K multi-file check.** `server-fused2 --decode` with automatic placement (`static=0, cache=4,605 MiB`, projected 8,345 MiB) passed all six [live API checks](../serving.md#live-checks). On [`engines/qwen4/bench/long_decode.py`](../../engines/qwen4/bench/long_decode.py) (`--target-tokens 32768 --tokens 256`, [record](../../results/long-decode-32k.jsonl)), a **39,630-token** multi-file repository prompt with three depth-spaced needles (`MARIGOLD-5506`, `VERDIGRIS-5012`, `FJORD-4657`) prefilled in **79.51 s** and decoded **256 tokens at 82.94 committed tok/s** (`p95=16.5 ms`, `p99=22.3 ms`, 2.69 GB reads, 27,849 major faults, 579 MiB swap). All **3/3 needles** appeared inside reasoning (`reasoning_found=[true,true,true]`, 851 reasoning chars), but the 256-token cap stopped (`finish="length"`) before visible content (`content_chars=0`); use `--tokens 1024+` when grading end-to-end recall at high effort.
+**Live API and realistic 39.6K multi-file check.** `server-fused2 --decode` with automatic placement (`static=0, cache=4,605 MiB`, projected 8,345 MiB) passed all six [live API checks](serving.md#live-checks). On [`engines/qwen4/bench/long_decode.py`](../../engines/qwen4/bench/long_decode.py) (`--target-tokens 32768 --tokens 256`, [record](../../results/long-decode-32k.jsonl)), a **39,630-token** multi-file repository prompt with three depth-spaced needles (`MARIGOLD-5506`, `VERDIGRIS-5012`, `FJORD-4657`) prefilled in **79.51 s** and decoded **256 tokens at 82.94 committed tok/s** (`p95=16.5 ms`, `p99=22.3 ms`, 2.69 GB reads, 27,849 major faults, 579 MiB swap). All **3/3 needles** appeared inside reasoning (`reasoning_found=[true,true,true]`, 851 reasoning chars), but the 256-token cap stopped (`finish="length"`) before visible content (`content_chars=0`); use `--tokens 1024+` when grading end-to-end recall at high effort.
 
 ## SM86 decode fusion
 
@@ -303,7 +303,7 @@ A cleaner follow-up **[0 + 4,400 MiB ABBA comparison](../../results/hc-vs-fused-
 | 42 AB | 71.96 → 76.45 | 19.58 → 18.50 | 61.23 → 62.30 | 84.10 → 84.44 | 415 → 470 | 1,007 → 826 |
 | Pooled / mean | 73.97 → 71.44 | 16.83 → 17.62 | 61.79 → 64.25 | 82.19 → 87.15 | 354 → 870 | 1,007 → 1,246 |
 
-Seed 43 `repo-0` (B) hit a 1.27 GB read and 1.25 GiB swap spike during coding, dominating the pooled mean. On the cleaner seed 42 pair (415 vs 470 MB reads), fused improved coding **71.96 → 76.45 tok/s (+6.2%)**. All six [live API checks](../serving.md#live-checks) and an 8,749-token recall check (84.5 tok/s) passed on `server-fused --decode` with automatic `static=0, cache=4,605 MiB`.
+Seed 43 `repo-0` (B) hit a 1.27 GB read and 1.25 GiB swap spike during coding, dominating the pooled mean. On the cleaner seed 42 pair (415 vs 470 MB reads), fused improved coding **71.96 → 76.45 tok/s (+6.2%)**. All six [live API checks](serving.md#live-checks) and an 8,749-token recall check (84.5 tok/s) passed on `server-fused --decode` with automatic `static=0, cache=4,605 MiB`.
 
 ### Async MoE upload experiment (`RAM_ASYNC_MOE=1`)
 
@@ -374,7 +374,7 @@ done
 
 ## SM86 routed experts
 
-`nix run .#server-routed -- --decode` adds single-token routed expert fusion to `server-hc`. On the RTX 3080 with six fixed layers and a 2,304 MiB cache it raised warm decode **79.74 → 82.57 committed tok/s (+3.6%)**. With six fixed layers and 1,400 MiB, 50K coding improved **63.98 → 66.18 (+3.4%)**. These are comparisons within each placement. Host memory was below the [automatic dynamic-only threshold](../serving.md#single-agent-decode); the previous 93.75 tok/s result used a different placement.
+`nix run .#server-routed -- --decode` adds single-token routed expert fusion to `server-hc`. On the RTX 3080 with six fixed layers and a 2,304 MiB cache it raised warm decode **79.74 → 82.57 committed tok/s (+3.6%)**. With six fixed layers and 1,400 MiB, 50K coding improved **63.98 → 66.18 (+3.4%)**. These are comparisons within each placement. Host memory was below the [automatic dynamic-only threshold](serving.md#single-agent-decode); the previous 93.75 tok/s result used a different placement.
 
 ### What changed
 
@@ -416,7 +416,7 @@ Mean coding first output / first content was 708 / 2,293 → 715 / 2,251 ms; mea
 
 ### Reproduce the routed comparison
 
-The [direct graph check](../../engines/qwen4/bench/archive/routed.cpp) matched 10,223,616 FP32 values byte-for-byte across all six formats, including offset views, adjacent weights, visible gate results, different slot tensors and padded expert strides. The six [live checks](../serving.md#live-checks) passed with `server-routed --decode` on automatic fallback (10 + 1,258 MiB). To repeat with an idle GPU, from the repo root in Bash:
+The [direct graph check](../../engines/qwen4/bench/archive/routed.cpp) matched 10,223,616 FP32 values byte-for-byte across all six formats, including offset views, adjacent weights, visible gate results, different slot tensors and padded expert strides. The six [live checks](serving.md#live-checks) passed with `server-routed --decode` on automatic fallback (10 + 1,258 MiB). To repeat with an idle GPU, from the repo root in Bash:
 
 ```bash
 set -euo pipefail
@@ -494,7 +494,7 @@ Coding decode improved in all four pairs. Mean first output / first content was 
 
 ### Reproduce the HC comparison
 
-The [direct graph test](../../engines/qwen4/bench/archive/hc.cpp) matched 3,212,288 FP32 values byte-for-byte across the regular path, a nonzero view offset and externally visible intermediates. It includes zero, negative zero, random and large inputs. [Full vocabulary logits](../../results/hc-logits.jsonl) matched before sampling on all 512 rows. Both diagnostic workloads matched the uninstrumented ID prefixes. The six [live API checks](../serving.md#live-checks) passed on `server-hc --decode` with an automatic 4,764 MiB cache.
+The [direct graph test](../../engines/qwen4/bench/archive/hc.cpp) matched 3,212,288 FP32 values byte-for-byte across the regular path, a nonzero view offset and externally visible intermediates. It includes zero, negative zero, random and large inputs. [Full vocabulary logits](../../results/hc-logits.jsonl) matched before sampling on all 512 rows. Both diagnostic workloads matched the uninstrumented ID prefixes. The six [live API checks](serving.md#live-checks) passed on `server-hc --decode` with an automatic 4,764 MiB cache.
 
 Run in Bash with the GPU idle. The [pair driver](../../engines/qwen4/bench/backend_pair.py) checks plugin hashes, budgets, instrumentation, identical fills and the underlying decode or agent reports. It prints JSONL on stdout. `--audit` rechecks existing runs without timing. Use separate output directories for reversed repository pairs.
 
@@ -643,7 +643,7 @@ Warm rates pool SQL, prose and repeated code across two processes per placement:
 | Same, `--fit-target 1700` | 6 → 0 | 1,909 → 3,801 | 7,539 → 7,539 | 69.83 → 80.21 | 35.42 → 29.93 | 144.5 → 89.5 |
 | Manual 4,400 MiB expert budget | 10 → 0 | 1,244 → 4,400 | 8,134 → 8,138 | 66.62 → 84.16 | 36.10 → 28.75 | 179.2 → 69.8 |
 
-At the default reserve the first code request ran at 69.4 and 70.3 tok/s versus 73.8 and 82.6 with `--decode`. The warm requests averaged 672 versus 717 MB of process reads per session. The maximum sampled process swap after a warm turn rose from 499 to 744 MiB. `MemAvailable` at readiness was 13,174–13,493 MiB. The drop in GPU uploads need not imply fewer storage reads. The [memory guard](../serving.md#single-agent-decode) is conservative; the 1,700 MiB GPU reserve test did not constrain host RAM. A 10 GiB `MemoryMax` scope and a 2,300 MiB GPU reserve each triggered the expected fallback in separate `--plan` checks.
+At the default reserve the first code request ran at 69.4 and 70.3 tok/s versus 73.8 and 82.6 with `--decode`. The warm requests averaged 672 versus 717 MB of process reads per session. The maximum sampled process swap after a warm turn rose from 499 to 744 MiB. `MemAvailable` at readiness was 13,174–13,493 MiB. The drop in GPU uploads need not imply fewer storage reads. The [memory guard](serving.md#single-agent-decode) is conservative; the 1,700 MiB GPU reserve test did not constrain host RAM. A 10 GiB `MemoryMax` scope and a 2,300 MiB GPU reserve each triggered the expected fallback in separate `--plan` checks.
 
 ## Repository and tool calls
 

@@ -1,4 +1,4 @@
-// Compare both HC paths and fallback boundaries across CUDA plugins (docs/decode.md).
+// Compare both HC paths and fallback boundaries across CUDA plugins (docs/archive/decode.md).
 #define GGML_COMMON_DECL_CPP
 #include "ggml-common.h"
 #include <ggml-alloc.h>

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reconcile the staging, memory and rebuild results with local run artifacts (docs/tuning.md)."""
+"""Reconcile the staging, memory and rebuild results with local run artifacts (docs/archive/tuning.md)."""
 import array
 import hashlib
 import json

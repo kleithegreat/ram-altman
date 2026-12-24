@@ -1,24 +1,24 @@
 # Why start with llama.cpp on the RTX 3080?
 
-*Source review, 17–18 December 2026. See [local measurements](archive/benchmarks.md) and the [current serving priorities](roadmap.md#optimization-order).*
+*Source review, 17–18 December 2026. See [local measurements](benchmarks.md) and the [current serving priorities](../roadmap.md#optimization-order).*
 
 ## Decision
 
 - **Current build.** nixpkgs llama.cpp **v1.1.1** with bundled **GGML 1.2.0**, run as a native CPU backend plus a separately built **CUDA sm86 plugin** (CUDA 13.5 dev environment). It already runs the Qwen4 graph with lazy PLE and either static or cached experts. All correctness references come from this build.
 - **Candidate upgrade.** Upstream [`858a5fe`](https://github.com/ggml-org/llama.cpp/commit/858a5fe92ce14f6609dedddaec987290147a7cac) has native DFlash2 tap handling and NemoChonk support. It is not a drop-in replacement.
 - **First challenger.** Magnitude [`fec4024`](https://github.com/magnitudedev/magnitude/commit/fec4024a5d158c6f66be1c96cf9d698fe7568926).
-- **Memory constraint.** The expert working set exceeds VRAM. Expert hits can avoid both PCIe and disk traffic. Measure placement and page faults across [agent turns](archive/agent.md) before replacing individual kernels.
+- **Memory constraint.** The expert working set exceeds VRAM. Expert hits can avoid both PCIe and disk traffic. Measure placement and page faults across [agent turns](agent.md) before replacing individual kernels.
 
 | Item | Pin | Role |
 |---|---|---|
 | llama.cpp | nixpkgs v1.1.1 / GGML 1.2.0 | Current build and reference |
-| llama.cpp | `858a5fe` | Candidate for native DFlash2 taps and Nano; the pin uses a [backport](archive/experiments.md#3-native-mtp-and-dflash2) |
+| llama.cpp | `858a5fe` | Candidate for native DFlash2 taps and Nano; the pin uses a [backport](experiments.md#3-native-mtp-and-dflash2) |
 | ISTA GGUF | [`97be0ad8`](https://huggingface.co/api/models/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/tree/97be0ad8caca2bdc547333da095d8551bc8019c2?recursive=true): shard 1 15,537,914,144 B; Q8_0 PLE 21,760,487,616 B | User baseline |
 | ISTA card | [`38e9fe26`](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/README.md) | Five IQ tasks, four K tasks; MTP patch; optional Q3_K_XL |
 | BF16 PLE | 40,960,917,696 B | Quality reference |
 | gpu-unlock | source reviewed at [`7eb51bc`](https://github.com/Zagitta/gpu-unlock/tree/7eb51bccae0a0b7e599e084d971170e9a1e82d0c) | Installed |
 
-**On file hashes.** The local IQ3_XXS shard predates ISTA's 7 December MTP update. The old and new hashes for verification are in ISTA's [patch manifest](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/mtp-patch/mtp-patch-20261207.json). The [XL fetcher](../engines/qwen4/fetch-q3-xl) checks the separate K build against its pinned SHA-256. The [HTTP comparison](serving.md#quant-comparison) used plain decoding and a shared Q8_0 PLE.
+**On file hashes.** The local IQ3_XXS shard predates ISTA's 7 December MTP update. The old and new hashes for verification are in ISTA's [patch manifest](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/blob/38e9fe264223145a2c0b52e77d569da0a1161e9f/mtp-patch/mtp-patch-20261207.json). The [XL fetcher](../../engines/qwen4/fetch-q3-xl) checks the separate K build against its pinned SHA-256. The [HTTP comparison](serving.md#quant-comparison) used plain decoding and a shared Q8_0 PLE.
 
 **Version caveat.** This runner uses mmap and the [v1.1.1 host-side cache](https://github.com/ggml-org/llama.cpp/blob/v1.1.1/src/llama-moe-cache.cpp). Port the loader, cache and draft path together when testing newer upstream. Keep llama.cpp's MIT notice with redistributions, including the IQ3 codebook compiled from its header.
 
@@ -73,7 +73,7 @@ ISTA states plainly that **Q8_0 PLE was not benchmarked**. The honest summary is
 
 ## gpu-unlock is installed and the cap appears lifted
 
-Local measurements (see [benchmarks](archive/benchmarks.md)):
+Local measurements (see [benchmarks](benchmarks.md)):
 
 - **118.56 TFLOP/s** with FP16 inputs and FP32 accumulation.
 - **118.60 TFLOP/s** with FP16 inputs and FP16 accumulation.
@@ -103,7 +103,7 @@ The 1.5 MiB microbenchmark does not reflect scattered ~1.1 MiB expert records or
 
 **Expert fan-out.** A draft of depth 3 can touch up to 32 distinct experts per layer, which strains a 10 GB cache.
 
-**DFlash2.** The [RadixArk drafter](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (Apache-2.0) has 5 layers and 395M parameters, and borrows the target's embedding and output head. llama.cpp fixed tap handling in [#33695](https://github.com/ggml-org/llama.cpp/pull/33695) and [#34791](https://github.com/ggml-org/llama.cpp/pull/34791). The pin lacks those fixes. The [experimental backport](archive/experiments.md) requires a prepared GGUF carrying `dflash.target_feature_tap=attn_input`. ik_llama.cpp uses a different key, `dflash.target_tap`.
+**DFlash2.** The [RadixArk drafter](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (Apache-2.0) has 5 layers and 395M parameters, and borrows the target's embedding and output head. llama.cpp fixed tap handling in [#33695](https://github.com/ggml-org/llama.cpp/pull/33695) and [#34791](https://github.com/ggml-org/llama.cpp/pull/34791). The pin lacks those fixes. The [experimental backport](experiments.md) requires a prepared GGUF carrying `dflash.target_feature_tap=attn_input`. ik_llama.cpp uses a different key, `dflash.target_tap`.
 
 **Published DFlash2 results:**
 
@@ -148,7 +148,7 @@ Speculation can therefore be break-even or worse. Each configuration must be com
 
 ### Unsloth Dynamic GGUF breakdown (`230bd636`)
 
-Parsed directly from the GGUF tensor headers at `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF` (revision `230bd63684ec5070de38c6feecec8ce2767de429`). Transfer ceilings are upper bounds assuming 0% cache hits at the [measured desktop rates](archive/benchmarks.md#gpu-and-nvme) (24.45 GB/s PCIe H2D; Crucial P3 Gen3×4 NVMe 3.49 GB/s QD8 / 2.06 GB/s QD1).
+Parsed directly from the GGUF tensor headers at `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF` (revision `230bd63684ec5070de38c6feecec8ce2767de429`). Transfer ceilings are upper bounds assuming 0% cache hits at the [measured desktop rates](benchmarks.md#gpu-and-nvme) (24.45 GB/s PCIe H2D; Crucial P3 Gen3×4 NVMe 3.49 GB/s QD8 / 2.06 GB/s QD1).
 
 | Quant | File GB | Routed pool | Active / tok | Dense + out (emb on CPU) | Routed types | Unsloth Top-1 / KLD | 0%-hit PCIe | 0%-hit NVMe (QD8 / QD1) |
 |---|---:|---:|---:|---:|---|---|---:|---:|

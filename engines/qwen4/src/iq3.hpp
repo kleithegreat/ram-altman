@@ -6,7 +6,7 @@
 #include <immintrin.h>
 #include <cstring>
 
-// IQ3_S x GGML Q8_K (activation codes in [-127,127]); see docs/benchmarks.md.
+// IQ3_S x GGML Q8_K (activation codes in [-127,127]); see docs/archive/benchmarks.md.
 inline float iq3_vnni(int n, const block_iq3_s * w, const block_q8_K * x) {
     __m256 total = _mm256_setzero_ps();
     for (int b = 0; b < n/256; ++b) {

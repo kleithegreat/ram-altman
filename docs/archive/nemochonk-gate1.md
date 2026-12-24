@@ -1,8 +1,8 @@
 # NemoChonk-Nano-95B-A7B-Preview (`UD-Q2_K_XL`) — Gate 1 evaluation
 
-> **Later work:** the engine was tuned on 23 December and decodes about twice as fast. See [nemochonk-tuning.md](nemochonk-tuning.md) for current numbers and usage. This page describes the stock engine.
+> **Later work:** the engine was tuned on 23 December and decodes about twice as fast. See [nemochonk-tuning.md](../nemochonk-tuning.md) for current numbers and usage. This page describes the stock engine.
 
-Measured 22 December 2026 on the idle [32 GB DDR4-3200 / i5-11400 / RTX 3080 10 GB host](host32.md) (`magnitude-serve.service` inactive, 9,402 MiB free VRAM, 26 GiB available RAM, no concurrent workloads or memory stress tests).
+Measured 22 December 2026 on the idle [32 GB DDR4-3200 / i5-11400 / RTX 3080 10 GB host](../host32.md) (`magnitude-serve.service` inactive, 9,402 MiB free VRAM, 26 GiB available RAM, no concurrent workloads or memory stress tests).
 
 ## Provenance & configuration
 
@@ -14,7 +14,7 @@ Measured 22 December 2026 on the idle [32 GB DDR4-3200 / i5-11400 / RTX 3080 10 
 
 ## Full-file local zero-weight audit
 
-From `engines/nemochonk/bench/inspect_gguf.py --scan-zeros` across all 28 MoE layers (recorded in [results/nemochonk-gate1.jsonl](../results/nemochonk-gate1.jsonl)):
+From `engines/nemochonk/bench/inspect_gguf.py --scan-zeros` across all 28 MoE layers (recorded in [results/nemochonk-gate1.jsonl](../../results/nemochonk-gate1.jsonl)):
 
 - **Routed pool:** **31.95 GiB** (`32,712.0 MiB`), **638.9 MiB active/token** (10/512). Types: 27 `IQ3_XXS`, 16 `IQ3_S`, 8 `IQ2_S`, 3 `IQ2_XS`, 2 `Q2_K`.
 - **Dense (non-emb):** 2,764.0 MiB; `token_embd`: 528.0 MiB; `output`: 528.0 MiB.
@@ -28,7 +28,7 @@ From `engines/nemochonk/bench/inspect_gguf.py --scan-zeros` across all 28 MoE la
 
 ## Gate 1 benchmark results
 
-Six serial fresh-server arms on [bench/prompts/math.txt](../bench/prompts/math.txt) then [bench/prompts/code.txt](../bench/prompts/code.txt) ([results/nemochonk-gate1.jsonl](../results/nemochonk-gate1.jsonl), [results/nemochonk-intervals.jsonl](../results/nemochonk-intervals.jsonl)). Committed throughput uses server `(predicted_n - 1) / (predicted_ms / 1000)`. All 12 requests stopped naturally.
+Six serial fresh-server arms on [bench/prompts/math.txt](../../bench/prompts/math.txt) then [bench/prompts/code.txt](../../bench/prompts/code.txt) ([results/nemochonk-gate1.jsonl](../../results/nemochonk-gate1.jsonl), [results/nemochonk-intervals.jsonl](../../results/nemochonk-intervals.jsonl)). Committed throughput uses server `(predicted_n - 1) / (predicted_ms / 1000)`. All 12 requests stopped naturally.
 
 | Arm (`n_cpu_moe / cache MiB / DIO`) | `math.txt` tok/s (HTTP s) | `code.txt` tok/s (HTTP s) | `code.txt` gen / 1st vis s | `code.txt` gap p50/p95/p99 ms | Arm hit % / upload GiB | `code.txt` reads GB / faults | Swap MiB | End expert RAM GiB |
 |---|---:|---:|---:|---|---:|---:|---:|---:|

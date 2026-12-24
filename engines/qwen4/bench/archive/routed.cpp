@@ -1,4 +1,4 @@
-// Compare routed SwiGLU and down results across CUDA plugins (docs/decode.md).
+// Compare routed SwiGLU and down results across CUDA plugins (docs/archive/decode.md).
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 

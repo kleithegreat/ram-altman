@@ -1,4 +1,4 @@
-// Diagnostic for one fresh, sequential Qwen4 Q8_0 request; see docs/wave5.md.
+// Diagnostic for one fresh, sequential Qwen4 Q8_0 request; see docs/archive/wave5.md.
 #include "llama-batch.h"
 #include "ggml-backend-impl.h"
 #include <cuda.h>

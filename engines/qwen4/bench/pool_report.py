@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit Qwen4 one-token pool cuts and compare membership on matched histories. See docs/wave4.md."""
+"""Audit Qwen4 one-token pool cuts and compare membership on matched histories. See docs/archive/wave4.md."""
 import argparse
 from array import array
 import hashlib

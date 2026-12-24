@@ -1,4 +1,4 @@
-// Check membership, not output order, at the QSA top-512 boundary. See docs/decode.md.
+// Check membership, not output order, at the QSA top-512 boundary. See docs/archive/decode.md.
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 

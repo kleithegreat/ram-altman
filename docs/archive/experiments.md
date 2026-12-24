@@ -1,6 +1,6 @@
 # Startup, matched requests and speculative verification
 
-The 8K setups here are historical controls. Use the [persistent server](../serving.md) for chat and follow the [optimization order](../roadmap.md#optimization-order) for new experiments.
+The 8K setups here are historical controls. Use the [persistent server](serving.md) for chat and follow the [optimization order](../roadmap.md#optimization-order) for new experiments.
 
 Run [the runner build steps](runner.md#build) first. Use a fresh output directory for each command. Unless noted, these experiments use the same hardware, driver and gpu-unlock configuration as [the original measurements](benchmarks.md), ISTA `97be0ad8` with lazy Q8_0 PLE, the embedded Qwen4 Jinja template, high reasoning, temperature 1, top-k 20, top-p .95, min-p 0, no penalties and seed 42. The runner uses 6 threads, 8,192 context, F16 KV, batch and ubatch 256 and 10 static GPU expert layers. Output budgets include reasoning. Raw prompts, responses, token IDs and logits stay under `build/`.
 

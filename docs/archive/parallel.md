@@ -14,9 +14,9 @@ nix run .#server -- --agent --parallel 2 -c 131072       # 65,536 each
 
 The default is one slot. `--parallel 4` splits the default 65,536 into four 16,384-position slots. Use launcher flags such as `--agent` **first**. `--plan` prints the per-slot context; `/props` reports `total_slots` and `default_generation_settings.n_ctx` per slot. The total `-c` must be a multiple of 256 times the slot count. Each slot needs room for the entire prompt, reasoning and answer. KV streams are separate; there is no borrowing capacity from an idle peer. Weights and the expert cache are shared. Recurrent state and checkpoints grow with the slot count.
 
-Use the [usual API](../serving.md#clients). For local Chat Completions, set the llama.cpp extension `id_slot` to a different zero-based index per active history to favor reuse, or let the server choose. Send complete histories including reasoning and tool results. A slot number is a scheduling hint, not authentication or durable storage. Extra requests may queue. Keep a single slot for lowest individual generation latency.
+Use the [usual API](serving.md#clients). For local Chat Completions, set the llama.cpp extension `id_slot` to a different zero-based index per active history to favor reuse, or let the server choose. Send complete histories including reasoning and tool results. A slot number is a scheduling hint, not authentication or durable storage. Extra requests may queue. Keep a single slot for lowest individual generation latency.
 
-With an otherwise idle server, run `python3 engines/qwen4/bench/serve_parallel.py`. It needs `/slots` enabled (default). The [probe](../../engines/qwen4/bench/serve_parallel.py) checks distinct identifiers across concurrent conversations and reuse of at least the previous prompt. It disconnects a stream while two slots are generating, requires the cancelled slot to go idle while its peer remains active, reuses it and checks the peer's natural stop. Passed on both `--agent --parallel 2 -c 131072` and `--parallel 4`. The standard [six HTTP checks](../serving.md#live-checks) also passed on the two-slot and default profiles.
+With an otherwise idle server, run `python3 engines/qwen4/bench/serve_parallel.py`. It needs `/slots` enabled (default). The [probe](../../engines/qwen4/bench/serve_parallel.py) checks distinct identifiers across concurrent conversations and reuse of at least the previous prompt. It disconnects a stream while two slots are generating, requires the cancelled slot to go idle while its peer remains active, reuses it and checks the peer's natural stop. Passed on both `--agent --parallel 2 -c 131072` and `--parallel 4`. The standard [six HTTP checks](serving.md#live-checks) also passed on the two-slot and default profiles.
 
 ## Independent long histories
 
@@ -36,7 +36,7 @@ nix run .#server -- --plan "${opts[@]}"
 nix run .#server -- "${opts[@]}"
 ```
 
-This changes the attention and index cache, keeping IQ3_XXS weights and Q8_0 PLE. Q4_0 can change model outputs. It is experimental for coding and reasoning. At this size Q8_0 failed the budget. Even Q4_0 did not fit two 307,200-position slots with the long-profile reserve. The [300K single-slot result](../serving.md#chat-and-long-context) doesn't carry over to multiple agents.
+This changes the attention and index cache, keeping IQ3_XXS weights and Q8_0 PLE. Q4_0 can change model outputs. It is experimental for coding and reasoning. At this size Q8_0 failed the budget. Even Q4_0 did not fit two 307,200-position slots with the long-profile reserve. The [300K single-slot result](serving.md#chat-and-long-context) doesn't carry over to multiple agents.
 
 **Capacity check, 19 December 2026.** Same host, revision, Jinja, high reasoning, sampling and plain decoding as the initial measurements below. Fresh server, separate streams, no priming, 128-token batches, four checkpoints, demand paging, automatic readahead. The planner saw 8,674 MiB free, projected 3,731 MiB of context state and left 1,458 MiB spare with the minimum 512 MiB expert cache. Check the plan against current desktop usage.
 

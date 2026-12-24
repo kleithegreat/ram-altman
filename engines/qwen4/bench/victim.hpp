@@ -1,4 +1,4 @@
-// One-shot FIFO for evicted IQ3_XXS weight slices, backed by released scratch. See docs/wave5.md.
+// One-shot FIFO for evicted IQ3_XXS weight slices, backed by released scratch. See docs/archive/wave5.md.
 #pragma once
 #include <deque>
 #include <unordered_map>

@@ -1,6 +1,6 @@
 # Qwen4 engine (retired)
 
-Frozen on 23 December 2026: the weights were removed, and the code, checks and results are kept as references. Do not schedule runs. [Final state and unfinished ideas](../../docs/qwen4-roadmap.md); [how to restore it](../../docs/serving.md).
+Frozen on 23 December 2026: the weights were removed, and the code, checks and results are kept as references. Do not schedule runs. [Final state and unfinished ideas](../../docs/archive/qwen4-roadmap.md); [how to restore it](../../docs/archive/serving.md).
 
 It interposes hooks on the nixpkgs `llama.cpp` release instead of patching upstream, so nothing here is shared with NemoChonk's engine.
 

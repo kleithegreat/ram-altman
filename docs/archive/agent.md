@@ -2,7 +2,7 @@
 
 For the latest single-agent placement comparison, see [50K repository decode](decode.md#repository-and-tool-calls). Use `--agent` for large imports and compare `--agent --decode` when sustained generation dominates.
 
-Run from the repository root with the GPU free. Each invocation starts a fresh [native server](../serving.md) on port 18081, keeps one slot across streaming Chat Completions requests and shuts down. Use a new output directory each time.
+Run from the repository root with the GPU free. Each invocation starts a fresh [native server](serving.md) on port 18081, keeps one slot across streaming Chat Completions requests and shuts down. Use a new output directory each time.
 
 ```sh
 mkdir -p build

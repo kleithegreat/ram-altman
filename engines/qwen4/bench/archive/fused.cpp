@@ -1,4 +1,4 @@
-// Write exact FP32 graph outputs for comparison across plugins (docs/decode.md).
+// Write exact FP32 graph outputs for comparison across plugins (docs/archive/decode.md).
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit saved engines/qwen4/bench/serve_decode.py sessions offline; print one JSON line each. See docs/serving.md."""
+"""Audit saved engines/qwen4/bench/serve_decode.py sessions offline; print one JSON line each. See docs/archive/serving.md."""
 import argparse
 import hashlib
 import json

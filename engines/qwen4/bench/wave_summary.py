@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize short, trace, and repo benchmark JSONL files as Markdown tables. See docs/decode.md."""
+"""Summarize short, trace, and repo benchmark JSONL files as Markdown tables. See docs/archive/decode.md."""
 from __future__ import annotations
 
 import argparse

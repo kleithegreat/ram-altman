@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One memory scope for a whole paired sweep; see docs/tuning.md#expert-readahead.
+# One memory scope for a whole paired sweep; see docs/archive/tuning.md#expert-readahead.
 set -euo pipefail
 if (( $# < 3 )); then
   echo "usage: $0 MEMORY_MAX OUT [paired.py options] PLAN ..." >&2

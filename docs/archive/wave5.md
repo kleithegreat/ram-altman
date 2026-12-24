@@ -2,7 +2,7 @@
 
 ## Graph scratch
 
-Use the [32 GB controls](../host32.md#what-the-comparison-can-tell-us), sparse plugin `265d74c5…`, one slot and a fresh, uncached HTTP request per server. These probes measure allocator demand, **not throughput**. Keep private prompt IDs and raw captures under ignored `build/`.
+Use the [32 GB controls](host32-baselines.md#what-the-comparison-can-tell-us), sparse plugin `265d74c5…`, one slot and a fresh, uncached HTTP request per server. These probes measure allocator demand, **not throughput**. Keep private prompt IDs and raw captures under ignored `build/`.
 
 Build `.#server-sparse`, `.#probe` and `.#scratch` as `build/w5-server`, `build/w4-probe` and `build/w5-scratch`. Set `MODEL`, `PLE`, `GGML_BACKEND_PATH` and create `snapshot` as in [Wave 4](wave4.md#reproduce). Run serially with Magnitude inactive and no memory tests.
 
@@ -91,7 +91,7 @@ For the **simulation only**, add whole free slots to each group's existing lists
 
 **[Measured on the 3080](../../results/wave5-growth.jsonl).** The 16K control mapped 160 → 260 MiB of KV/index in two steps and cut graph scratch from 196.90 to 64 MiB. At 221,184 positions the virtual spans total 2,900 MiB. **25 growth steps** mapped 160 MiB initially, 860 MiB through 65,536 positions, 1,720 MiB through 131,072 and 2,700 MiB through 204,800. The last 200K batch needing growth started at 196,109. The 2,700 MiB covered both the remaining prompt and the capped generation. Both arenas were released. Eager Q8_0 payload is 13,600 bytes/position (20 × 544 + 10 × 272), or 2,868.75 MiB at full context before padding. Two-MiB page rounding per tensor costs about 31 MiB at full occupancy; the planner still sizes the eager layout.
 
-At position 200,376 the synchronized trim **released 874.99 MiB** (938.99 → 64). All 1,023 decode steps fit; nine bindings peaked at 29.81 MiB. Post-request free VRAM was 2,290 MiB, including desktop variation. This diagnostic read 3.14 GB. [Parity](../../results/wave5-parity.jsonl): all 128 common FP32 rows matched the untrimmed control. All **1,024 sampled IDs**, text and 81,044,275,200 cache-fill bytes matched the [same-cap sampler-clock control](../host32.md#post-shutdown-200k-controls); that control did not capture logits.
+At position 200,376 the synchronized trim **released 874.99 MiB** (938.99 → 64). All 1,023 decode steps fit; nine bindings peaked at 29.81 MiB. Post-request free VRAM was 2,290 MiB, including desktop variation. This diagnostic read 3.14 GB. [Parity](../../results/wave5-parity.jsonl): all 128 common FP32 rows matched the untrimmed control. All **1,024 sampled IDs**, text and 81,044,275,200 cache-fill bytes matched the [same-cap sampler-clock control](host32-baselines.md#post-shutdown-200k-controls); that control did not capture logits.
 
 **Decode growth control.** Use `--target-tokens 6900 --tokens 1024` on the 16K control, default seed 42, `--server-fit` on both arms. The 7,472-token prompt left room for 720 decode steps before crossing 8,192. With `RAM_TRIM_AT=7472` the scratch shrink preceded a further **160 → 260 MiB** mapping at position 8,192. All **1,024 FP32 rows** matched the eager arm (`1029c058…`), including after the boundary.
 
@@ -171,7 +171,7 @@ For a complete answer, set `--tokens 20480`. Keep `--server-fit` on both sides a
 
 ## Complete 200K answers
 
-[Full requests](../../results/wave5-full.jsonl) with the [post-shutdown protocol](../host32.md#post-shutdown-200k-controls), request `06604876…`. Linux file cache retained, no server reuse, 7,742 MiB projected plus 768 MiB desktop reserve. A is plain, B is incremental KV, trim and the renewable FIFO. All six requests reached natural stop with 3/3 labeled codes, no truncation and zero process swap at the request snapshots. First output was reasoning; visible content began substantially later. Gaps are client stream deltas, not individual token timings.
+[Full requests](../../results/wave5-full.jsonl) with the [post-shutdown protocol](host32-baselines.md#post-shutdown-200k-controls), request `06604876…`. Linux file cache retained, no server reuse, 7,742 MiB projected plus 768 MiB desktop reserve. A is plain, B is incremental KV, trim and the renewable FIFO. All six requests reached natural stop with 3/3 labeled codes, no truncation and zero process swap at the request snapshots. First output was reasoning; visible content began substantially later. Gaps are client stream deltas, not individual token timings.
 
 | Run | Arm | Answer hash | Draws | Prefill s | First output / visible s | Decode s | Committed tok/s | HTTP s | Gaps p50 / p95 / p99 ms | Reads GB |
 |---|---|---|---:|---:|---:|---:|---:|---:|---|---:|

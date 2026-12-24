@@ -1,4 +1,4 @@
-// Single-slot diagnostics for the pinned server, loaded only by the benchmark (docs/decode.md).
+// Single-slot diagnostics for the pinned server, loaded only by the benchmark (docs/archive/decode.md).
 #include "llama-batch.h"
 #include "ggml-backend.h"
 #include "ggml-impl.h"
