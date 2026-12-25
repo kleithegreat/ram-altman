@@ -37,12 +37,13 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 | Wall outlet and 1,440 MHz cap, 24 December | off | 180 W | 2133 | quiet, 30–50 s between runs | no reset in 35 prompts of 7K to 98K tokens and about 110 short launches, by 05:54 |
 | [Trials](../results/reset-trials-stock-24dec.jsonl), wall outlet, 24 December | off | 320 W, no clock cap | 3200 | mostly quiet | 16 launches completed |
 | Reset 8, wall outlet | off | 320 W, no clock cap | 3200 | browser | reset on the next launch |
+| Later sessions, wall outlet, 24 December | off | 320 W, no clock cap | 3200 | some desktop use | no reset in 20 sessions of 8K to 180K, by 21:50 |
 
 **No software setting prevents it.** Unlock off, 180 W and 2133 MT/s together make resets rarer at best. An instant restart with nothing logged fits a dip in power delivery during a sudden load change: the outlet, the supply (650 W; NVIDIA recommends 750 W), its cables or the board. The [room light once dimmed](archive/resets.md) around that time. The mixed memory kits remain possible.
 
 **Next: hardware, one change at a time.** Done on 24 December: plugged directly into a wall outlet. Already in place: two separate GPU cables. Not available: a supply of 750 W or more. Also since then: a 1,440 MHz clock cap, which limits short peaks that the power limit does not (sampled peaks 143–193 W, 191–210 W before). Still open: only the original Corsair pair. After each change, repeat the 8K smoke session. At one reset in 60, about 180 clean launches are needed for 95% confidence, so a passing block of 30 proves little.
 
-**Before any GPU run**, keep the lowest-risk settings, and wait about 30 s between launches. The power limit returns to 320 W and the clock cap is lost at every boot. The first command must print nothing:
+**Before any GPU run** outside the currently open queue, use the lowest-risk settings below, and wait about 30 s between launches. The power limit returns to 320 W and the clock cap is lost at every boot. The first command must print nothing:
 
 ```sh
 journalctl -k -b | grep 'gpu_unlock: unlocked'

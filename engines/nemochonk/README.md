@@ -10,7 +10,7 @@ Upstream `llama.cpp` `e251ff1f` (pinned in [`flake.nix`](../../flake.nix)) plus 
 | `package.nix` | `nemochonk-source` (patched tree), `server-nemochonk`, and the check that every patch applies without fuzz |
 | `serve`, `fetch` | Launcher with the VRAM and RAM sizing; verified model download |
 | `dev/` | Edit, build and validate a working tree; offline tests of the launcher |
-| `bench/` | Decode A/B, graded session, kernel comparison and trace replays |
+| `bench/` | Decode A/B, graded session, kernel comparison, trace replays and [coding tasks in two harnesses](../../docs/long-agent.md#coding-tasks-in-two-harnesses) |
 
 ## How an expert reaches the GPU
 
@@ -38,7 +38,7 @@ Edits to `src/*.h` land in this repository directly. `$dev/tree snapshot NAME` f
 
 - **CUDA kernels** (`0001`, any `.cu` file) are written by GPT-6.3 Astra subagents only.
 - **Output must not change.** Compare builds at the same `--moe-cache-mib`, because [cache size alone changes logits](../../docs/nemochonk-tuning.md#scratch).
-- **One model process at a time**, never during a build, and only when the [host guide](../../docs/host32.md#abrupt-resets) allows GPU runs: unlock off, 180 W limit, 2133 MT/s.
+- **One model process at a time**, never during a build, and only when the [host guide](../../docs/host32.md#abrupt-resets) allows GPU runs.
 - Changing buffer sizes means updating the profile table in `serve`: measure with `dev/buffers`.
 
 ## Checks

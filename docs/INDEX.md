@@ -10,7 +10,7 @@ Active guides describe the current state. Everything else is in `archive/`, froz
 | [host32.md](host32.md) | Hardware, triage rule, reset status and the check before GPU runs |
 | [nemochonk-tuning.md](nemochonk-tuning.md) | Running NemoChonk, how it got fast, what did not help |
 | [engines/nemochonk/README.md](../engines/nemochonk/README.md) | Changing NemoChonk's engine: parts, patches, development loop, checks |
-| [long-agent.md](long-agent.md) | The agent session benchmark, VRAM target and results at 8K to 180K |
+| [long-agent.md](long-agent.md) | The agent session benchmark, VRAM target, results at 8K to 180K and the harness comparison |
 
 ## Archive
 
@@ -18,7 +18,7 @@ Numbers from the original 16 GB host (before 21 December) are valid controls but
 
 | Document | Date / Host | Key takeaway |
 |---|---|---|
-| [archive/resets.md](archive/resets.md) | Dec 23–24 · 32 GB | Full log of seven abrupt resets; the last two without `gpu_unlock` |
+| [archive/resets.md](archive/resets.md) | Dec 23–24 · 32 GB | Full log of eight abrupt resets; the last three without `gpu_unlock` |
 | [archive/nemochonk-gate1.md](archive/nemochonk-gate1.md) | Dec 23 · 32 GB | NemoChonk `UD-Q2_K_XL` on the stock engine: 32.4 tok/s warm, 6/6 math and code, 200K Q8_0 KV fits |
 | [archive/qwen4-roadmap.md](archive/qwen4-roadmap.md) | Dec 23 · 32 GB | Qwen4's final state, decisions and unfinished ideas |
 | [archive/serving.md](archive/serving.md) | Dec 19–23 | Serving and restoring Qwen4; API client setup |

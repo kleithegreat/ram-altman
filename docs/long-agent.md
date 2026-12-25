@@ -105,6 +105,35 @@ All sessions passed every check, including 11/11 on the repair. Two choices avoi
 
 An 8K session right after a package build took 9.1 s and tripped the outside-CPU gate at 28%; repeats took 7.5 s. The 8K session above exceeded that gate too (9.2%), without swapping.
 
+**Smaller experts:** the same sessions with [IQ2_S](nemochonk-tuning.md#smaller-experts-gsq-rco-iq2_s) are faster, but the 180K one failed a recall.
+
+## Coding tasks in two harnesses
+
+Which agent program gets more out of the model: Mistral's Vibe or Autolith? [The rig](../engines/nemochonk/bench/harness/run.py) gives both the same task in a copy of this repository (commit `dae3616`), in a sandbox without internet, against a fresh local server with 65,536 positions. Both send `reasoning_effort` high at temperature 1. Hidden tests, the original tests and the agent's own tests grade the result. The limit is 600 s.
+
+| Task | What the agent must do |
+|---|---|
+| `iowait` | Find why a file copy counts as CPU load, fix it, add a test |
+| `sse` | Find why long tool calls lose their id while streaming, fix it, add a test |
+| `since` | Add time filters and error handling to a report command, with tests |
+| `reserve` | Add an environment variable to the shared VRAM sizing script, with tests and docs |
+
+[So far](../results/nemochonk-harness.jsonl), 24 December, `iowait` with seed 1 on UD-Q2_K_XL, engine patches up to `0012`:
+
+| | Passed | Wall s | Requests | Prompt tokens evaluated | Reused | Reply tokens | Reply tok/s |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Vibe 3.2.2 | yes | 175 | 18 | 46,438 | 84% | 7,225 | 57.5 |
+| Autolith 0.78.0 | no, time limit | 600 | 22 | 190,642 | 78% | 24,203 | 56.8 |
+
+Autolith found the cause, but its edit tool kept rejecting calls with an extra `anchor` field and the model repeated them. **One task and one seed do not decide this.**
+
+```sh
+nix build nixpkgs#mistral-vibe -o build/vibe     # autolith comes from PATH
+cd engines/nemochonk/bench/harness
+python3 -B check.py                              # no model: sandbox, both agents, graders
+QUANT=GSQ-RCO-IQ2_S python3 -B run.py vibe sse 1 # one run; output in build/harness/
+```
+
 ## Evidence contract
 
 - `git archive 7136e7b` supplies repository files, excluding the two grading case files; no weights or working-tree prompts. Escape `<` in the corpus to prevent control tokens. Insert three unique manifest entries at about 10/35/60% and a 12-row maintenance table at 85% by character. In the first two NemoChonk smoke tests the earlier reasoning mentioned the lone rollback field even when labelled separately. Fixture 3 asks for one specific site and keeps the leak check. The server's `/apply-template` and `/tokenize` size the rendered input within 128 tokens of target, including the tools. Different tokenizers may see different corpus cutoffs. For A/B use matching initial prompt hashes.
