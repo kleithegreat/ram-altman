@@ -118,20 +118,33 @@ Which agent program gets more out of the model: Mistral's Vibe or Autolith? [The
 | `since` | Add time filters and error handling to a report command, with tests |
 | `reserve` | Add an environment variable to the shared VRAM sizing script, with tests and docs |
 
-[So far](../results/nemochonk-harness.jsonl), 24 December, `iowait` with seed 1 on UD-Q2_K_XL, engine patches up to `0012`:
+[Results](../results/nemochonk-harness.jsonl), 25 December, engine patches up to `0014`, 4 tasks × 2 seeds per arm (rotated order, 65,536 slot, 600 s limit; the earlier 24 December `patches up to 0012` rows for `iowait` seed 1 stay in the same file as controls):
 
-| | Passed | Wall s | Requests | Prompt tokens evaluated | Reused | Reply tokens | Reply tok/s |
-|---|---|---:|---:|---:|---:|---:|---:|
-| Vibe 3.2.2 | yes | 175 | 18 | 46,438 | 84% | 7,225 | 57.5 |
-| Autolith 0.78.0 | no, time limit | 600 | 22 | 190,642 | 78% | 24,203 | 56.8 |
+| Arm | Passed | Timed out | Mean wall s | Total wall s | Mean req | Mean eval tok | Mean reuse | Mean reply tok | Mean reply tok/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Vibe 3.2.2 + `GSQ-RCO-IQ2_S`** | **8/8** | **0/8** | **215.8** | **1,727** | 22.2 | 95,584 | 79.1% | 11,163 | **73.4** |
+| Vibe 3.2.2 + `UD-Q2_K_XL` | 7/8 | 2/8 | 436.2 | 3,489 | 28.0 | 92,560 | 83.0% | 21,296 | 61.2 |
+| Autolith 0.78.0 + `GSQ-RCO-IQ2_S` | 1/8 | 8/8 | 600.0 | 4,800 | 34.4 | 301,282 | 75.9% | 24,298 | 69.0 |
 
-Autolith found the cause, but its edit tool kept rejecting calls with an extra `anchor` field and the model repeated them. **One task and one seed do not decide this.**
+Per-task breakdown (seed 1 / seed 2, wall s and pass):
+
+| Task | Vibe + IQ2_S | Vibe + UD-Q2_K_XL | Autolith + IQ2_S |
+|---|---|---|---|
+| `iowait` | pass 109 s / pass 97 s (73.0 / 72.8 tok/s) | pass 145 s / pass 194 s (58.7 / 59.3 tok/s) | pass\* 600 s / fail 600 s |
+| `sse` | pass 205 s / pass 201 s (74.1 / 73.7 tok/s) | pass 563 s / fail 600 s (61.5 / 61.9 tok/s) | fail 600 s / fail 600 s |
+| `since` | pass 229 s / pass 230 s (74.0 / 74.2 tok/s) | pass 529 s / pass 308 s (63.2 / 62.5 tok/s) | fail 600 s / fail 600 s |
+| `reserve` | pass 346 s / pass 310 s (72.9 / 72.4 tok/s) | pass 550 s / pass\* 600 s (60.7 / 61.7 tok/s) | fail 600 s / fail 600 s |
+
+\*Timed out after the passing edit was already written.
+
+- **Harness winner: Vibe 3.2.2.** Autolith 0.78.0 timed out on 8/8 runs: 7/8 looped on `resource.edit` schema rejections (unsupported `:ANCHOR` / `:START-ANCHOR` / `:END-ANCHOR` or missing `:CONTENT`), and `reserve` seed 1 generated 26,037 tokens in a single turn until cancelled at `n_tokens = 64,997`.
+- **Speed vs reply length.** Vibe + IQ2_S finished in half the wall time of Vibe + UD-Q2_K_XL (1,727 s vs 3,489 s). That combines a **+20% token-rate speedup** (73.4 vs 61.2 tok/s) with shorter sampled replies (mean 11,163 vs 21,296 tokens); shorter replies are not an engine speedup. On `UD-Q2_K_XL`, `sse` seed 2 timed out with no diff (0 failed tool calls, 28,285 reply tokens) and `reserve` seed 2 timed out right after passing tests (31,163 reply tokens).
 
 ```sh
 nix build nixpkgs#mistral-vibe -o build/vibe     # autolith comes from PATH
 cd engines/nemochonk/bench/harness
 python3 -B check.py                              # no model: sandbox, both agents, graders
-QUANT=GSQ-RCO-IQ2_S python3 -B run.py vibe sse 1 # one run; output in build/harness/
+python3 -B run.py vibe sse 1                     # default GSQ-RCO-IQ2_S; output in build/harness/
 ```
 
 ## Evidence contract

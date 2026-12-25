@@ -7,7 +7,7 @@ import acp, tasks
 ROOT = acp.ROOT; RUNS = ROOT/"build/harness"; sys.path.insert(0, str(ROOT))
 from bench import harness as H
 PORT, CTX, LIMIT = 18094, 65536, int(os.environ.get("LIMIT", 600))
-BASE, QUANT = "dae3616", os.environ.get("QUANT", "UD-Q2_K_XL") # every run starts from the same tree
+BASE, QUANT = "dae3616", os.environ.get("QUANT", "GSQ-RCO-IQ2_S") # every run starts from the same tree
 def sh(*c, **k): return subprocess.run(c, check=True, capture_output=True, text=True, **k).stdout
 def prepare(task, work):
     work.mkdir(parents=True); subprocess.run(f"git -C {ROOT} archive {BASE} | tar -x -C {work} --exclude=results --exclude=AGENTS.md", shell=True, check=True)

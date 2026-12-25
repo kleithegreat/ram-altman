@@ -1,6 +1,6 @@
 # NemoChonk speed tuning
 
-Overnight work on 23 December 2026, `UD-Q2_K_XL` on the [32 GB host](host32.md) at 65,536 Q8_0 positions with about 1 GiB of VRAM left free. The current launcher [sizes the expert cache at startup](long-agent.md#vram-target) for 9.5 GiB total occupancy. The fixed budgets and stock-power results below are historical controls.
+Overnight work on 23 December 2026, `UD-Q2_K_XL` (the earlier default; now `GSQ-RCO-IQ2_S` is the default, `--quant UD-Q2_K_XL` opts back in) on the [32 GB host](host32.md) at 65,536 Q8_0 positions with about 1 GiB of VRAM left free. The current launcher [sizes the expert cache at startup](long-agent.md#vram-target) for 9.5 GiB total occupancy. The fixed budgets and stock-power results below are historical controls.
 
 | | Before | After |
 |---|---:|---:|
@@ -65,7 +65,7 @@ Larger pools used to swap because of leftovers. Loading weights to the GPU left 
 
 ### Smaller experts: GSQ-RCO IQ2_S
 
-`engines/nemochonk/fetch GSQ-RCO-IQ2_S`, then `nix run .#nemochonk -- --quant GSQ-RCO-IQ2_S`. **Opt-in: faster, but its quality is not established.** The [ISTA-DASLab build](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF) (revision `e9144389…`) has 27.9 GiB of experts instead of 32.0 and 0.9 GiB less of other weights.
+`engines/nemochonk/fetch GSQ-RCO-IQ2_S`, then `nix run .#nemochonk`. **Now the default** (opt back into `UD-Q2_K_XL` with `--quant UD-Q2_K_XL`). The [ISTA-DASLab build](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF) (revision `e9144389…`) has 27.9 GiB of experts instead of 32.0 and 0.9 GiB less of other weights.
 
 [One session each](../results/nemochonk-iq2s-sessions.jsonl), 24 December, engine with patches up to `0014`, seed 42, equal pools per row, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005, no speculation, 320 W, 3200 MT/s, `gpu_unlock` off:
 
@@ -84,7 +84,9 @@ UD-Q2_K_XL passed every check. At 180K on seed 42, IQ2_S gave the rollback value
 | 44 | 165.5 | 138.5 | 37.6–40.1 | 42.0–42.8 | 22.17 / 21.89 | passed / passed (11/11 edit) |
 | 45 | 165.6 | 138.3 | 37.6–40.4 | 41.6–42.6 | 22.17 / 22.15 | passed / passed (11/11 edit) |
 
-Across seeds 42–45 at 180K, UD-Q2_K_XL is **4/4** and IQ2_S is **3/4** (all three passing runs finished the repair 11/11 on the first try). IQ2_S imported **16% faster** (mean 138.7 s vs 165.7 s) and decoded **8% faster** (mean 42.0 vs 38.8 tok/s across turns). Note that `s43-iq2s` had less RAM free (21.15 GiB pool vs 21.89–22.15), and `s45-q2xl` dipped to 516 MiB free VRAM (9,724 MiB occupied). The coding tasks decide whether the default changes.
+Across seeds 42–45 at 180K, UD-Q2_K_XL is **4/4** and IQ2_S is **3/4** (all three passing runs finished the repair 11/11 on the first try). IQ2_S imported **16% faster** (mean 138.7 s vs 165.7 s) and decoded **8% faster** (mean 42.0 vs 38.8 tok/s across turns). Note that `s43-iq2s` had less RAM free (21.15 GiB pool vs 21.89–22.15), and `s45-q2xl` dipped to 516 MiB free VRAM (9,724 MiB occupied).
+
+Combined with the [coding tasks in Vibe](long-agent.md#coding-tasks-in-two-harnesses) (IQ2_S **8/8** with 0 timeouts vs UD-Q2_K_XL **7/8** with 2 timeouts, +20% token rate at 65K: 73.4 vs 61.2 tok/s), both quants are **11/12** across the matched graded runs. IQ2_S wins on speed, VRAM headroom, and SSD reads, so it is the new default; `UD-Q2_K_XL` remains available via `--quant UD-Q2_K_XL` as the 180K recall control.
 
 - **Templates.** The two embedded templates differ in text but rendered 13 text and tool conversations identically. Images were not compared. The file asks for top-k 0, so the launcher now sets top-k 40 for both.
 - **Lost VRAM.** IQ1_M had no kernel for wide batches, and the fallback kept about 890 MiB of buffers. Patch `0013` adds the kernel. The launcher gives IQ2_S an 880 MiB lower base, which goes to expert slots: 8K replies rose from 64–71 to 68–73 tok/s.

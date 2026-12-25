@@ -4,31 +4,28 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 ## Resume here
 
-**24 December 2026.** Primary: make [NemoChonk Nano](nemochonk-tuning.md) fast and reliable at **occupied** long contexts, including follow-ups. [Qwen4 is retired](archive/qwen4-roadmap.md).
+**25 December 2026.** Primary: make [NemoChonk Nano](nemochonk-tuning.md) fast and reliable at **occupied** long contexts, including follow-ups. [Qwen4 is retired](archive/qwen4-roadmap.md).
 
-| NemoChonk now | Import | Decode | Follow-up starts in |
+| NemoChonk now (`GSQ-RCO-IQ2_S`) | Import | Decode | Follow-up starts in |
 |---|---:|---:|---:|
-| 50K prompt, 65,536 slot | 28 s | 51–56 tok/s | 0.4–0.5 s |
-| 100K prompt, 131,072 slot | 73 s | 45–49 tok/s | 0.4–0.5 s |
-| 100K prompt, 204,800 slot | 80 s | 44–48 tok/s | 0.4–0.5 s |
-| 180K prompt, 204,800 slot | 166 s | 38–40 tok/s | 0.4–0.5 s |
+| 50K prompt, 65,536 slot | 26 s | 61–66 tok/s | 0.3–0.4 s |
+| 100K prompt, 131,072 slot | 65 s | 53–55 tok/s | 0.3–0.4 s |
+| 180K prompt, 204,800 slot | 139 s | 41–43 tok/s | 0.3–0.5 s |
 
-One session each ([first set](long-agent.md#50k-to-180k-sessions), [latest](nemochonk-tuning.md#smaller-experts-gsq-rco-iq2_s)): UD-Q2_K_XL `230bd636…`, engine `e251ff1f` plus [our patches](../engines/nemochonk/README.md), embedded template, no PLE or speculation, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005, seed 42. Measured with `gpu_unlock` off, 3200 MT/s memory, a 320 W limit and no clock cap; re-measure after a host setting changes.
+`GSQ-RCO-IQ2_S` `e9144389…`, engine `e251ff1f` plus [our patches](../engines/nemochonk/README.md) (`0001`–`0014`), embedded template, no PLE or speculation, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005. Measured with `gpu_unlock` off, 3200 MT/s memory, a 320 W limit and no clock cap; 50K/100K are single seed-42 sessions, 180K is seeds 42–45 ([table](nemochonk-tuning.md#smaller-experts-gsq-rco-iq2_s)). `UD-Q2_K_XL` remains opt-in via `--quant UD-Q2_K_XL` (180K: 166 s, 37–40 tok/s, 4/4).
 
-**Default:** UD-Q2_K_XL (kept until item 2 completes). At 180K across seeds 42–45, UD-Q2_K_XL is 4/4 and IQ2_S is 3/4, with IQ2_S 16% faster on import (mean 138.7 vs 165.7 s) and 8% faster on decode (mean 42.0 vs 38.8 tok/s).
+**Default:** `GSQ-RCO-IQ2_S` with **Vibe 3.2.2**. Combined across 12 matched graded runs per quant, both are 11/12 (IQ2_S 8/8 coding + 3/4 180K; UD-Q2_K_XL 7/8 coding with 2 timeouts + 4/4 180K). IQ2_S is +20% faster per token at 65K (73.4 vs 61.2 tok/s), +16% faster on 180K import, +8% faster on 180K decode, and leaves ~0.9 GiB more VRAM headroom. Autolith 0.78.0 passed 1/8 with 8/8 timeouts ([harness results](long-agent.md#coding-tasks-in-two-harnesses)).
 
-**Next:** item 2 of the [planned work](#planned-work) (the 24 coding-task runs). The owner expects IQ2_S with Vibe to win; the measurements decide.
+**Next:** item 1 of the [planned work](#planned-work) (more expert slots in memory).
 
-**GPU queue open at the owner's request, 24 December, 14:03,** at stock limits and 3200 MT/s after the [eighth reset](host32.md#abrupt-resets). The next reset stops the queue. None in the 26 sessions of 8K to 180K since (20 on 24 December, 6 on 25 December).
+**GPU queue open at the owner's request, 24 December, 14:03,** at stock limits and 3200 MT/s after the [eighth reset](host32.md#abrupt-resets). The next reset stops the queue. None in the 50 runs since (20 sessions on 24 December, 6 at 180K and 24 coding runs on 25 December).
 
 ## Planned work
 
 In priority order; the [optimization order](#optimization-order) and [adaptive orchestration](#adaptive-orchestration) sections hold the reasoning. Remove an item when its result is in `results/` and the relevant guide.
 
-1. **Smaller experts: GSQ-RCO IQ2_S.** 180K multi-seed runs [done](nemochonk-tuning.md#smaller-experts-gsq-rco-iq2_s): UD-Q2_K_XL **4/4**, IQ2_S **3/4** (seed 42 failed recall; seeds 43–45 passed with 11/11 first-try repairs). IQ2_S imports in 138–140 s vs 166 s and decodes at 41–43 vs 37–40 tok/s. Next: the coding tasks of item 2. *Done when* the pass rates on both decide the default.
-2. **Agent harness comparison,** requested by the owner. [Vibe or Autolith](long-agent.md#coding-tasks-in-two-harnesses): Vibe passed the only task run so far, Autolith ran out of time. Next: all four tasks with two seeds, both harnesses on IQ2_S, and Vibe on UD-Q2_K_XL as the quality control for item 1. *Done when* completed tasks, wall time, turns, tokens and prefix reuse are compared over the tasks and seeds.
-3. **More expert slots in memory.** The [ranked pool](nemochonk-tuning.md#ranking-the-pool) and the [RAM target](nemochonk-tuning.md#ram-target) are done. Still open: the read-ahead ring during replies, and VRAM copies that the pool also holds. The kernel's memory compaction uses about 2% of the CPU in some sessions; `vm.watermark_boost_factor=0` is untested and needs sudo. *Done when* a paired session decodes faster without swapping, or each source is rejected.
-4. **Adaptive orchestration.** Follow the [decision table](#adaptive-orchestration): log pool waits and borrowed slots per turn first, then shadow-score policies. *Done when* a policy beats the best fixed setting on held-out sessions, or is rejected.
+1. **More expert slots in memory.** The [ranked pool](nemochonk-tuning.md#ranking-the-pool) and the [RAM target](nemochonk-tuning.md#ram-target) are done. Still open: the read-ahead ring during replies, and VRAM copies that the pool also holds. The kernel's memory compaction uses about 2% of the CPU in some sessions; `vm.watermark_boost_factor=0` is untested and needs sudo. *Done when* a paired session decodes faster without swapping, or each source is rejected.
+2. **Adaptive orchestration.** Follow the [decision table](#adaptive-orchestration): log pool waits and borrowed slots per turn first, then shadow-score policies. *Done when* a policy beats the best fixed setting on held-out sessions, or is rejected.
 
 ## Optimization order
 

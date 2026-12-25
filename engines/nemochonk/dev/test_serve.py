@@ -52,9 +52,14 @@ class Sizing(unittest.TestCase):
         self.assertEqual(self.serve(RAM_RESERVE_MIB="2G").returncode, 2)
 
     def test_narrower_prompt_when_the_desktop_holds_vram(self):
-        for args, vram, width in (((), 9601, 4096), (("--budget", "65536"), 9601, 6144),
-                                  (("--long",), 9601, 4096), (("--long",), 9448, 3072), (("--long",), 8500, 2048),
-                                  (("--context", "131072"), 8400, 3072)):
+        for args, vram, width in ((("--quant", "UD-Q2_K_XL"), 9601, 4096),
+                                  (("--quant", "UD-Q2_K_XL", "--budget", "65536"), 9601, 6144),
+                                  (("--quant", "UD-Q2_K_XL", "--long"), 9601, 4096),
+                                  (("--quant", "UD-Q2_K_XL", "--long"), 9448, 3072),
+                                  (("--quant", "UD-Q2_K_XL", "--long"), 8500, 2048),
+                                  (("--quant", "UD-Q2_K_XL", "--context", "131072"), 8400, 3072),
+                                  (("--long",), 9601, 4096),
+                                  (("--long",), 8560, 3072)):
             with self.subTest(args=args, vram=vram):
                 _, got, cache = self.sizes(*args, vram=vram)
                 self.assertEqual(got, width)
@@ -62,15 +67,16 @@ class Sizing(unittest.TestCase):
 
     def test_smaller_dense_layers_leave_more_cache(self):
         for args, width in ((("--budget", "65536"), 6144), (("--context", "131072"), 4096), (("--long",), 4096)):
-            _, base, cache = self.sizes(*args)
-            _, got, more = self.sizes(*args, "--quant", "GSQ-RCO-IQ2_S")
+            _, base, cache = self.sizes(*args, "--quant", "UD-Q2_K_XL")
+            _, got, more = self.sizes(*args)
             self.assertEqual((base, got), (width, width))
             gain = more - cache # sizes are multiples of 32; the space may go to a second overlapped upload
             self.assertTrue(any(abs(gain - x) <= 32 for x in (880, 880 - 660)), gain)
 
     def test_refuses_without_room(self):
-        self.assertNotEqual(self.serve("--long", vram=8000).returncode, 0)
-        self.assertNotEqual(self.serve("--long", "--width", "4096", vram=9448).returncode, 0)
+        self.assertNotEqual(self.serve("--quant", "UD-Q2_K_XL", "--long", vram=8000).returncode, 0)
+        self.assertNotEqual(self.serve("--quant", "UD-Q2_K_XL", "--long", "--width", "4096", vram=9448).returncode, 0)
+        self.assertNotEqual(self.serve("--long", vram=7100).returncode, 0)
 
 
 if __name__ == "__main__":
