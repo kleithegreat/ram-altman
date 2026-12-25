@@ -5,7 +5,10 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from long_agent import advance, check_counts, digest, BUG, CASES, HOLDOUT, grade
+try:
+    from bench.long_agent import advance, check_counts, digest, BUG, CASES, HOLDOUT, grade
+except ModuleNotFoundError:
+    from long_agent import advance, check_counts, digest, BUG, CASES, HOLDOUT, grade
 from bench import gpu_meter
 
 
@@ -38,6 +41,15 @@ def report(path):
     decode = re.findall(r"\|\s+eval time\s*=\s*([\d.]+) ms / *(\d+) tokens", text)
     if record["ok"]:
         check(len(prompt) == len(decode) == len(turns), "timing count")
+    turn_cache = re.findall(
+        r"llama_moe_cache: turn: small hits=(\d+) misses=(\d+) \(([\d.]+)%\) up=([\d.]+)MiB"
+        r" \| pool hit=(\d+) read=(\d+) \(([\d.]+)MiB, ([\d.]+)us/r\) ring=(\d+)"
+        r" \| prefetch=(\d+) used=(\d+) wasted=(\d+) \(([\d.]+)MiB\)"
+        r" \| ra ahead=(\d+) late=(\d+) miss=(\d+) wait=([\d.]+)ms"
+        r" \| borrow_fills=(-?\d+)",
+        text)
+    if turn_cache and record["ok"]:
+        check(len(turn_cache) == len(turns), "turn cache stats count")
     row = {k: record[k] for k in ("model", "ok", "target", "context", "started", "command", "monitor", "gguf_template_sha256",
                                  "fixture", "revision", "model_file", "template_sha256", "sampling",
                                  "ready_s", "cache", "kv", "speculation", "ple", "failure") if k in record}
@@ -96,6 +108,16 @@ def report(path):
         part.update({k: round(turn[k], 3) if turn[k] is not None else None
                      for k in ("first_ms", "visible_ms", "http_ms", "committed_tps")})
         part["gaps_ms"] = {k: round(v, 3) if v is not None else None for k, v in turn["gaps_ms"].items()}
+        if len(turn_cache) == len(turns):
+            m = turn_cache[i]
+            row_cache = dict(
+                small_hits=int(m[0]), small_misses=int(m[1]), small_hit_pct=float(m[2]), small_up_mib=float(m[3]),
+                pool_hit=int(m[4]), pool_read=int(m[5]), pool_read_mib=float(m[6]), pool_wait_per_read_us=float(m[7]),
+                ring_slots=int(m[8]), prefetch=int(m[9]), prefetch_used=int(m[10]), prefetch_wasted=int(m[11]),
+                prefetch_mib=float(m[12]), ra_ahead=int(m[13]), ra_late=int(m[14]), ra_miss=int(m[15]),
+                ra_wait_ms=float(m[16]), borrow_fills=int(m[17]),
+            )
+            part["moe_cache"] = row_cache
         row["turns"].append(part)
     return row
 

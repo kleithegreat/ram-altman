@@ -1,0 +1,265 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Fri, 25 Dec 2026 08:29:18 -0500
+Subject: [PATCH] expert cache: log zero-sync per-turn telemetry
+
+
+diff --git a/include/llama.h b/include/llama.h
+index ad6da2f..21eeaf8 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -1745,6 +1745,7 @@ extern "C" {
+     LLAMA_API struct llama_perf_context_data llama_perf_context      (const struct llama_context * ctx);
+     LLAMA_API void                           llama_perf_context_print(const struct llama_context * ctx);
+     LLAMA_API void                           llama_perf_context_reset(      struct llama_context * ctx);
++    LLAMA_API void                           llama_moe_cache_log_turn(      struct llama_context * ctx);
+ 
+     // NOTE: the following work only with samplers constructed via llama_sampler_chain_init
+     LLAMA_API struct llama_perf_sampler_data llama_perf_sampler      (const struct llama_sampler * chain);
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index cacc0d6..16707b2 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -4663,6 +4663,12 @@ size_t llama_context::moe_cache_borrow_size(ggml_backend_dev_t dev) const {
+     return moe_cache ? moe_cache->borrow_size(dev) : 0;
+ }
+ 
++void llama_context::moe_cache_log_turn() {
++    if (moe_cache) {
++        moe_cache->log_turn_stats();
++    }
++}
++
+ //
+ // training
+ //
+@@ -5700,6 +5706,12 @@ size_t llama_get_moe_cache_borrow_size(const struct llama_context * ctx, ggml_ba
+     return ctx->moe_cache_borrow_size(dev);
+ }
+ 
++void llama_moe_cache_log_turn(struct llama_context * ctx) {
++    if (ctx) {
++        ctx->moe_cache_log_turn();
++    }
++}
++
+ bool llama_get_compute_shareable(const struct llama_context * ctx) {
+     return ctx->sched_shareable();
+ }
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 3a6bb23..8f74823 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -221,6 +221,8 @@ struct llama_context {
+ 
+     size_t moe_cache_borrow_size(ggml_backend_dev_t dev) const;
+ 
++    void moe_cache_log_turn();
++
+     // whether this context allows sched_shared_parent, as the parent or as the child
+     bool sched_shareable() const;
+ 
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 9637a53..bf02de6 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -75,6 +75,9 @@ struct moe_cache_lru {
+     int32_t tail[n_class];
+     std::vector<int8_t>  list_of; // [n_slots] class list of the slot
+     std::vector<int64_t> hold;    // [n_slots] generation of the last prefetch() that must keep the slot
++    std::vector<uint8_t> prefetched; // [n_slots] 1 if filled by prefetch() and not yet hit by plan()
++    size_t n_prefetch_used   = 0;
++    size_t n_prefetch_wasted = 0;
+     int32_t n_filled = 0;         // slots that hold an expert
+ 
+     std::vector<float>   crf;      // [n_layer*n_expert]
+@@ -117,6 +120,10 @@ struct moe_cache_lru {
+         head[0] = 0;
+         tail[0] = n_slots - 1;
+         list_of.assign(n_slots, 0);
++        for (uint8_t p : prefetched) {
++            n_prefetch_wasted += p;
++        }
++        prefetched.assign(n_slots, 0);
+         hold.assign(n_slots, -1);
+         n_filled = 0;
+     }
+@@ -152,6 +159,10 @@ struct moe_cache_lru {
+         } else {
+             n_filled++;
+         }
++        if (prefetched[s] != 0) {
++            n_prefetch_wasted++;
++        }
++        prefetched[s] = 1;
+         const int32_t key = make_key(il, e);
+         key_of[s] = key;
+         slot_map[il][e] = s;
+@@ -323,6 +334,10 @@ struct moe_cache_lru {
+             const int32_t key = make_key(il, e);
+             use(il, key);
+             if (slots[e] < n_slots) {
++                if (prefetched[slots[e]] != 0) {
++                    prefetched[slots[e]] = 0;
++                    n_prefetch_used++;
++                }
+                 move(slots[e], class_of(key));
+                 n_hit++;
+             } else {
+@@ -384,6 +399,10 @@ struct moe_cache_lru {
+             } else {
+                 n_filled++;
+             }
++            if (prefetched[s] != 0) {
++                prefetched[s] = 0;
++                n_prefetch_wasted++;
++            }
+             const int32_t key = make_key(il, e);
+             key_of[s] = key;
+             slots[e]  = s;
+@@ -1185,6 +1204,7 @@ struct llama_moe_cache::impl {
+     bool    use_async = false;
+     bool    use_two_pass = false;
+     bool    use_ring_borrow = true;
++    bool    use_turn_stats = true;
+     bool    copy_dirty = false; // async H2D from borrowed read-ahead ring queued on copy_backend
+     int32_t n_guess = 0;
+     std::vector<int32_t> guess_ids;
+@@ -1199,6 +1219,26 @@ struct llama_moe_cache::impl {
+     std::unordered_map<const ggml_tensor *, int32_t> mark_of; // mark -> layer
+     std::unordered_map<const ggml_tensor *, int32_t> miss_of; // miss map -> layer
+     std::function<void()> finish_uploads; // of the last lookup, for the second pass
++    struct turn_snapshot {
++        size_t  small_hits      = 0;
++        size_t  small_misses    = 0;
++        size_t  small_bytes     = 0;
++        size_t  pool_hit        = 0;
++        size_t  pool_read       = 0;
++        size_t  pool_bytes      = 0;
++        int64_t pool_t_read     = 0;
++        size_t  n_prefetched    = 0;
++        size_t  prefetch_bytes  = 0;
++        size_t  prefetch_used   = 0;
++        size_t  prefetch_wasted = 0;
++        size_t  ra_ahead        = 0;
++        size_t  ra_late         = 0;
++        size_t  ra_miss         = 0;
++        int64_t ra_t_wait       = 0;
++        int64_t borrow_fills    = 0;
++    };
++    turn_snapshot last_turn;
++
+     int64_t t_ids = 0, t_plan = 0, t_upload = 0, n_lookup = 0; // of copy(), in us
+ 
+     std::vector<int32_t> ids;
+@@ -1694,6 +1734,9 @@ struct llama_moe_cache::impl {
+         const char * env_in_graph = getenv("LLAMA_MOE_CACHE_IN_GRAPH");
+         bool in_graph = trace == nullptr && model.hdmd.rot.empty() && (env_in_graph == nullptr || atoi(env_in_graph) != 0);
+ 
++        const char * env_turn_stats = getenv("LLAMA_MOE_CACHE_TURN_STATS");
++        use_turn_stats = env_turn_stats == nullptr || atoi(env_turn_stats) != 0;
++
+         const char * env_async = getenv("LLAMA_MOE_CACHE_ASYNC");
+         use_async = env_async != nullptr && atoi(env_async) != 0;
+         if (use_async) {
+@@ -3748,6 +3791,64 @@ struct llama_moe_cache::impl {
+         }
+     }
+ 
++    void log_turn_stats() {
++        if (!use_turn_stats) {
++            return;
++        }
++        turn_snapshot cur;
++        cur.small_hits     = stats_small.hits;
++        cur.small_misses   = stats_small.misses;
++        cur.small_bytes    = stats_small.bytes;
++        if (pool) {
++            cur.pool_hit    = pool->n_hit;
++            cur.pool_read   = pool->n_read;
++            cur.pool_bytes  = pool->bytes_read;
++            cur.pool_t_read = pool->t_read;
++        }
++        cur.n_prefetched   = n_prefetched;
++        cur.prefetch_bytes = stats_prefetch;
++        for (const group & g : groups) {
++            cur.prefetch_used   += g.lru.n_prefetch_used;
++            cur.prefetch_wasted += g.lru.n_prefetch_wasted;
++        }
++        if (read_ahead) {
++            cur.ra_ahead  = read_ahead->n_ahead;
++            cur.ra_late   = read_ahead->n_late;
++            cur.ra_miss   = read_ahead->n_miss;
++            cur.ra_t_wait = read_ahead->t_wait;
++        }
++        for (const device & d : devices) {
++            cur.borrow_fills += d.n_fill;
++        }
++        const size_t  d_small_hits      = cur.small_hits      - last_turn.small_hits;
++        const size_t  d_small_misses    = cur.small_misses    - last_turn.small_misses;
++        const size_t  d_small_bytes     = cur.small_bytes     - last_turn.small_bytes;
++        const size_t  d_pool_hit        = cur.pool_hit        - last_turn.pool_hit;
++        const size_t  d_pool_read       = cur.pool_read       - last_turn.pool_read;
++        const size_t  d_pool_bytes      = cur.pool_bytes      - last_turn.pool_bytes;
++        const int64_t d_pool_t_read     = cur.pool_t_read     - last_turn.pool_t_read;
++        const size_t  d_prefetched      = cur.n_prefetched    - last_turn.n_prefetched;
++        const size_t  d_prefetch_bytes  = cur.prefetch_bytes  - last_turn.prefetch_bytes;
++        const size_t  d_prefetch_used   = cur.prefetch_used   - last_turn.prefetch_used;
++        const size_t  d_prefetch_wasted = cur.prefetch_wasted - last_turn.prefetch_wasted;
++        const size_t  d_ra_ahead        = cur.ra_ahead        - last_turn.ra_ahead;
++        const size_t  d_ra_late         = cur.ra_late         - last_turn.ra_late;
++        const size_t  d_ra_miss         = cur.ra_miss         - last_turn.ra_miss;
++        const int64_t d_ra_t_wait       = cur.ra_t_wait       - last_turn.ra_t_wait;
++        const int64_t d_borrow_fills    = cur.borrow_fills    - last_turn.borrow_fills;
++        last_turn = cur;
++        const size_t d_small_n   = d_small_hits + d_small_misses;
++        const double d_small_pct = d_small_n > 0 ? 100.0 * d_small_hits / d_small_n : 0.0;
++        const double d_wait_us   = d_pool_read > 0 ? (double) d_pool_t_read / d_pool_read : 0.0;
++        LLAMA_LOG_INFO(
++            "llama_moe_cache: turn: small hits=%zu misses=%zu (%.2f%%) up=%.2fMiB | pool hit=%zu read=%zu (%.2fMiB, %.1fus/r) ring=%zu | prefetch=%zu used=%zu wasted=%zu (%.2fMiB) | ra ahead=%zu late=%zu miss=%zu wait=%.1fms | borrow_fills=%lld\n",
++            d_small_hits, d_small_misses, d_small_pct, d_small_bytes / 1048576.0,
++            d_pool_hit, d_pool_read, d_pool_bytes / 1048576.0, d_wait_us, pool ? pool->n_ring_slots : (size_t) 0,
++            d_prefetched, d_prefetch_used, d_prefetch_wasted, d_prefetch_bytes / 1048576.0,
++            d_ra_ahead, d_ra_late, d_ra_miss, d_ra_t_wait / 1e3,
++            (long long) d_borrow_fills);
++    }
++
+     void log_stats() const {
+         auto log = [](const char * name, const stats & st) {
+             const size_t n = st.hits + st.misses;
+@@ -4182,6 +4283,10 @@ void llama_moe_cache::build_borrow(const llm_graph_context & g, bool decoder) co
+     pimpl->build_borrow(g, decoder);
+ }
+ 
++void llama_moe_cache::log_turn_stats() {
++    pimpl->log_turn_stats();
++}
++
+ llama_test_moe_cache_borrow_info llama_moe_cache::borrow_info(ggml_backend_dev_t dev) const {
+     llama_test_moe_cache_borrow_info res = {};
+     res.n_tokens = pimpl->borrow_n_tokens;
+diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
+index 9f3a34b..4959454 100644
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -151,6 +151,8 @@ public:
+     // add the banks to the graph of a small ubatch (decoder: not an encoder graph)
+     void build_borrow(const llm_graph_context & g, bool decoder) const;
+ 
++    void log_turn_stats();
++
+     llama_test_moe_cache_borrow_info borrow_info(ggml_backend_dev_t dev) const;
+ 
+ private:
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 3e250b3..7445b6f 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -725,6 +725,7 @@ struct server_slot {
+             GGML_ASSERT(task);
+ 
+             SLT_INF(*this, "stop processing: n_tokens = %d, truncated = %d\n", prompt.n_tokens(), truncated);
++            llama_moe_cache_log_turn(ctx_tgt);
+ 
+             t_last_used = ggml_time_us();
+ 

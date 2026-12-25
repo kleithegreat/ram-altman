@@ -18,7 +18,7 @@ Upstream `llama.cpp` `e251ff1f` (pinned in [`flake.nix`](../../flake.nix)) plus 
 2. The cache keeps used experts in fixed VRAM slots. During generation it also borrows the idle prompt scratch (`0004`).
 3. A missing expert comes from the host pool on a second stream while the attention computes (`0002`). Without a pool copy it is read from the SSD.
 4. Prompt batches of at least 1,024 tokens need more experts than fit, so they bypass the slots. Read-ahead (`0007`) keeps the SSD busy during compute, and the experts [upload during the attention](../../docs/nemochonk-tuning.md#overlapped-uploads) (`0009`). During replies, the idle read-ahead ring is lent to the host pool (`0015`). The host pool [takes over the experts that the text uses most](../../docs/nemochonk-tuning.md#the-pool-follows-the-text) (`0010`), and keeps experts [by decayed use](../../docs/nemochonk-tuning.md#ranking-the-pool) (`0011`). Loaded weights leave no file pages behind (`0012`), which makes room for it.
-5. Slicing (`0006`) and fixed regions for expert copies (`0005`) shrink the prompt scratch, which leaves more VRAM for slots. The wide-batch IQ1_M kernel (`0013`) does the same for [IQ2_S](../../docs/nemochonk-tuning.md#smaller-experts-gsq-rco-iq2_s).
+5. Slicing (`0006`) and fixed regions for expert copies (`0005`) shrink the prompt scratch, which leaves more VRAM for slots. The wide-batch IQ1_M kernel (`0013`) does the same for [IQ2_S](../../docs/nemochonk-tuning.md#smaller-experts-gsq-rco-iq2_s). Zero-sync per-turn cache deltas (`0016`, `LLAMA_MOE_CACHE_TURN_STATS`, default `1`) log hit rates, pool reads/waits, useful vs wasted VRAM prefetches, read-ahead waits and borrowed-bank refills at every slot release.
 
 ## Changing it
 

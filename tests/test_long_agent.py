@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from bench import long_agent as agent
+from bench import long_agent_report as report_mod
 
 
 class AgentGate(unittest.TestCase):
@@ -85,3 +86,43 @@ class AgentGate(unittest.TestCase):
         self.assertEqual(requests[1]["messages"][-1]["tool_call_id"], "call_001")
         self.assertEqual(requests[2]["messages"][-2]["reasoning_content"], "previous thought")
         self.assertEqual(requests[0]["tools"], requests[2]["tools"])
+
+    def test_report_parses_optional_turn_cache_telemetry(self):
+        base_log = (
+            "llama_context: n_ctx = 65536\n"
+            "llama_context: n_ubatch = 4096\n"
+            "K (q8_0) V (q8_0)\n"
+            "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_S.gguf\n"
+            "prompt eval time =   100.00 ms /    10 tokens\n"
+            "| eval time =   200.00 ms /    11 tokens\n"
+            "stop processing: n_tokens = 21, truncated = 0\n"
+        )
+        turn_line = (
+            "llama_moe_cache: turn: small hits=120 misses=30 (80.00%) up=58.50MiB"
+            " | pool hit=25 read=5 (9.50MiB, 310.5us/r) ring=243"
+            " | prefetch=18 used=12 wasted=6 (35.10MiB)"
+            " | ra ahead=4 late=1 miss=0 wait=2.5ms | borrow_fills=1\n"
+        )
+        rec = dict(
+            model="nemochonk", ok=False, target=10, context=65536,
+            model_file="NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_S.gguf",
+            turns=[dict(
+                turn="lookup", finish="tool_calls",
+                timings=dict(prompt_n=10, cache_n=0, prompt_ms=100.0, predicted_n=11, predicted_ms=200.0),
+                first_ms=10.0, visible_ms=None, http_ms=300.0, committed_tps=50.0,
+                gaps_ms=dict(p50=10.0, p95=15.0, p99=20.0),
+            )],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p / "record.json").write_text(json.dumps(rec))
+            (p / "server.log").write_text(base_log)
+            without = report_mod.report(p)
+            self.assertNotIn("moe_cache", without["turns"][0])
+            (p / "server.log").write_text(base_log + turn_line)
+            with_tc = report_mod.report(p)
+            mc = with_tc["turns"][0]["moe_cache"]
+            self.assertEqual((mc["small_hits"], mc["small_misses"], mc["pool_read"], mc["prefetch_used"], mc["borrow_fills"]),
+                             (120, 30, 5, 12, 1))
+            self.assertEqual(mc["pool_wait_per_read_us"], 310.5)
+            self.assertEqual(mc["ring_slots"], 243)
