@@ -15,17 +15,17 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 One session each ([first set](long-agent.md#50k-to-180k-sessions), [latest](nemochonk-tuning.md#smaller-experts-gsq-rco-iq2_s)): UD-Q2_K_XL `230bd636…`, engine `e251ff1f` plus [our patches](../engines/nemochonk/README.md), embedded template, no PLE or speculation, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005, seed 42. Measured with `gpu_unlock` off, 3200 MT/s memory, a 320 W limit and no clock cap; re-measure after a host setting changes.
 
-**Default:** UD-Q2_K_XL. The smaller IQ2_S build is opt-in: faster at every length, but it failed a recall at 180K.
+**Default:** UD-Q2_K_XL (kept until item 2 completes). At 180K across seeds 42–45, UD-Q2_K_XL is 4/4 and IQ2_S is 3/4, with IQ2_S 16% faster on import (mean 138.7 vs 165.7 s) and 8% faster on decode (mean 42.0 vs 38.8 tok/s).
 
-**Next:** items 1 and 2 of the [planned work](#planned-work), about three hours of GPU time together. Nothing is running. The owner expects IQ2_S with Vibe to win; the measurements decide.
+**Next:** item 2 of the [planned work](#planned-work) (the 24 coding-task runs). The owner expects IQ2_S with Vibe to win; the measurements decide.
 
-**GPU queue open at the owner's request, 24 December, 14:03,** at stock limits and 3200 MT/s after the [eighth reset](host32.md#abrupt-resets). The next reset stops the queue. None in the 20 sessions of 8K to 180K since, up to 21:50.
+**GPU queue open at the owner's request, 24 December, 14:03,** at stock limits and 3200 MT/s after the [eighth reset](host32.md#abrupt-resets). The next reset stops the queue. None in the 26 sessions of 8K to 180K since (20 on 24 December, 6 on 25 December).
 
 ## Planned work
 
 In priority order; the [optimization order](#optimization-order) and [adaptive orchestration](#adaptive-orchestration) sections hold the reasoning. Remove an item when its result is in `results/` and the relevant guide.
 
-1. **Smaller experts: GSQ-RCO IQ2_S.** Downloaded and [measured](nemochonk-tuning.md#smaller-experts-gsq-rco-iq2_s): replies are 13–18% faster at 50K and 100K, about 5% at 180K, but it failed a recall at 180K. Next: `MAX_POWER_W=400 CPU_POWER=0 SEED=43 QUANT=GSQ-RCO-IQ2_S engines/nemochonk/dev/sessions OUT full`, the same without `QUANT`, and two more seeds. Then the coding tasks of item 2. *Done when* the pass rates on both decide the default.
+1. **Smaller experts: GSQ-RCO IQ2_S.** 180K multi-seed runs [done](nemochonk-tuning.md#smaller-experts-gsq-rco-iq2_s): UD-Q2_K_XL **4/4**, IQ2_S **3/4** (seed 42 failed recall; seeds 43–45 passed with 11/11 first-try repairs). IQ2_S imports in 138–140 s vs 166 s and decodes at 41–43 vs 37–40 tok/s. Next: the coding tasks of item 2. *Done when* the pass rates on both decide the default.
 2. **Agent harness comparison,** requested by the owner. [Vibe or Autolith](long-agent.md#coding-tasks-in-two-harnesses): Vibe passed the only task run so far, Autolith ran out of time. Next: all four tasks with two seeds, both harnesses on IQ2_S, and Vibe on UD-Q2_K_XL as the quality control for item 1. *Done when* completed tasks, wall time, turns, tokens and prefix reuse are compared over the tasks and seeds.
 3. **More expert slots in memory.** The [ranked pool](nemochonk-tuning.md#ranking-the-pool) and the [RAM target](nemochonk-tuning.md#ram-target) are done. Still open: the read-ahead ring during replies, and VRAM copies that the pool also holds. The kernel's memory compaction uses about 2% of the CPU in some sessions; `vm.watermark_boost_factor=0` is untested and needs sudo. *Done when* a paired session decodes faster without swapping, or each source is rejected.
 4. **Adaptive orchestration.** Follow the [decision table](#adaptive-orchestration): log pool waits and borrowed slots per turn first, then shadow-score policies. *Done when* a policy beats the best fixed setting on held-out sessions, or is rejected.

@@ -75,7 +75,16 @@ Larger pools used to swap because of leftovers. Loading weights to the GPU left 
 | 100,045 / 131,072, width 4096 | 72.6 | 64.5 | 45–49 | 53–55 | passed |
 | 180,043 / 204,800 | 165.9 | **138.2** | 38–40 | 40–41 | **failed the recall** |
 
-UD-Q2_K_XL passed every check. At 180K, IQ2_S gave the rollback value of site 15 instead of site 17, so that session stopped before the repair and rewind. One seed cannot tell a weaker model from bad luck. Repeat with several seeds on both models.
+UD-Q2_K_XL passed every check. At 180K on seed 42, IQ2_S gave the rollback value of site 15 instead of site 17, so that session stopped before the repair and rewind. Three more seeds at 180K (25 December, packaged `server-nemochonk` with patches up to `0014`, all width 4096, alternating order; `s43-iq2s` before a NixOS reboot, the other five after) [passed on both models](../results/nemochonk-iq2s-sessions.jsonl):
+
+| Seed | Import s, UD-Q2_K_XL | IQ2_S | Replies tok/s, UD-Q2_K_XL | IQ2_S | Pool GiB, UD-Q2_K_XL / IQ2_S | Result, UD-Q2_K_XL / IQ2_S |
+|---:|---:|---:|---:|---:|---|---|
+| 42 | 165.9 | 138.2 | 37.9–39.9 | 40.5–41.4 | 21.92 / 21.89 | passed / failed recall (`tulip-7850` vs `taiga-6047`) |
+| 43 | 165.7 | 139.6 | 37.1–38.9 | 41.4–42.5 | 21.92 / 21.15 | passed / passed (11/11 edit) |
+| 44 | 165.5 | 138.5 | 37.6–40.1 | 42.0–42.8 | 22.17 / 21.89 | passed / passed (11/11 edit) |
+| 45 | 165.6 | 138.3 | 37.6–40.4 | 41.6–42.6 | 22.17 / 22.15 | passed / passed (11/11 edit) |
+
+Across seeds 42–45 at 180K, UD-Q2_K_XL is **4/4** and IQ2_S is **3/4** (all three passing runs finished the repair 11/11 on the first try). IQ2_S imported **16% faster** (mean 138.7 s vs 165.7 s) and decoded **8% faster** (mean 42.0 vs 38.8 tok/s across turns). Note that `s43-iq2s` had less RAM free (21.15 GiB pool vs 21.89–22.15), and `s45-q2xl` dipped to 516 MiB free VRAM (9,724 MiB occupied). The coding tasks decide whether the default changes.
 
 - **Templates.** The two embedded templates differ in text but rendered 13 text and tool conversations identically. Images were not compared. The file asks for top-k 0, so the launcher now sets top-k 40 for both.
 - **Lost VRAM.** IQ1_M had no kernel for wide batches, and the fallback kept about 890 MiB of buffers. Patch `0013` adds the kernel. The launcher gives IQ2_S an 880 MiB lower base, which goes to expert slots: 8K replies rose from 64–71 to 68–73 tok/s.
