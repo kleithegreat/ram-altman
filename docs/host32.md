@@ -41,6 +41,7 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 | 180K multi-seed runs, wall outlet, 25 December | off | 320 W, no clock cap | 3200 | idle | no reset in 6 sessions at 180K (1 before and 5 after a NixOS reboot) |
 | Coding-harness runs, wall outlet, 25 December | off | 320 W, no clock cap | 3200 | idle | no reset in 24 runs (50 consecutive reset-free runs since reset 8) |
 | Host-pool slot A/B and parity, wall outlet, 25 December | off | 320 W, no clock cap | 3200 | idle | no reset in 17 runs (67 consecutive reset-free runs since reset 8) |
+| IQ2_S fixed-parameter sweep and 50K/180K A/B, wall outlet, 25 December | off | 320 W, no clock cap | 3200 | idle | no reset in 36 runs (103 consecutive reset-free runs since reset 8; 1 early exit from omitted `--quant UD-Q2_K_XL` VRAM reserve, 0 kernel errors) |
 
 **No software setting prevents it.** Unlock off, 180 W and 2133 MT/s together make resets rarer at best. An instant restart with nothing logged fits a dip in power delivery during a sudden load change: the outlet, the supply (650 W; NVIDIA recommends 750 W), its cables or the board. The [room light once dimmed](archive/resets.md) around that time. The mixed memory kits remain possible.
 

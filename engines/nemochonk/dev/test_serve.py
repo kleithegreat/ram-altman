@@ -23,7 +23,7 @@ class Sizing(unittest.TestCase):
             (d / "model.gguf").touch()
             (d / "nvidia-smi").write_text(f"#!/bin/sh\necho '10240, {vram}'\n")
             (d / "llama-server").write_text(
-                '#!/bin/sh\necho "pool=${LLAMA_MOE_CACHE_HOST_MIB:-off} borrow=$LLAMA_MOE_CACHE_BORROW_MIB $*"\n')
+                '#!/bin/sh\necho "pool=${LLAMA_MOE_CACHE_HOST_MIB:-off} borrow=$LLAMA_MOE_CACHE_BORROW_MIB guess=${LLAMA_MOE_CACHE_GUESS:-} prefetch=${LLAMA_MOE_CACHE_PREFETCH:-} whole=${LLAMA_MOE_CACHE_HOST_WHOLE:-} $*"\n')
             for stub in ("nvidia-smi", "llama-server"):
                 (d / stub).chmod(0o755)
             return subprocess.run(
@@ -72,6 +72,11 @@ class Sizing(unittest.TestCase):
             self.assertEqual((base, got), (width, width))
             gain = more - cache # sizes are multiples of 32; the space may go to a second overlapped upload
             self.assertTrue(any(abs(gain - x) <= 32 for x in (880, 880 - 660)), gain)
+
+    def test_default_tuning_env(self):
+        row = self.serve()
+        self.assertEqual(row.returncode, 0, row.stderr)
+        self.assertIn("guess=16 prefetch=3 whole=8", row.stdout)
 
     def test_refuses_without_room(self):
         self.assertNotEqual(self.serve("--quant", "UD-Q2_K_XL", "--long", vram=8000).returncode, 0)

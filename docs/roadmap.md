@@ -8,9 +8,9 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 | NemoChonk now (`GSQ-RCO-IQ2_S`) | Import | Decode | Follow-up starts in |
 |---|---:|---:|---:|
-| 50K prompt, 65,536 slot | 26 s | 62–67 tok/s | 0.3–0.4 s |
+| 50K prompt, 65,536 slot | 26 s | 64–68 tok/s | 0.3–0.4 s |
 | 100K prompt, 131,072 slot | 65 s | 53–55 tok/s | 0.3–0.4 s |
-| 180K prompt, 204,800 slot | 139 s | 42–43 tok/s | 0.3–0.5 s |
+| 180K prompt, 204,800 slot | 139 s | 43–44 tok/s | 0.3–0.5 s |
 
 `GSQ-RCO-IQ2_S` `e9144389…`, engine `e251ff1f` plus [our patches](../engines/nemochonk/README.md) (`0001`–`0015`), embedded template, no PLE or speculation, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005. Measured with `gpu_unlock` off, 3200 MT/s memory, a 320 W limit and no clock cap; 100K is single seed-42 (pre-`0015`), 50K/180K updated with patch `0015` ([table](nemochonk-tuning.md#read-ahead)). `UD-Q2_K_XL` remains opt-in via `--quant UD-Q2_K_XL` (180K: 166 s, 37–40 tok/s, 4/4).
 
@@ -18,7 +18,7 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 **Next:** item 1 of the [planned work](#planned-work) (adaptive orchestration).
 
-**GPU queue open at the owner's request, 24 December, 14:03,** at stock limits and 3200 MT/s after the [eighth reset](host32.md#abrupt-resets). The next reset stops the queue. None in the 67 runs since (20 sessions on 24 December, 6 at 180K, 24 coding runs and 17 slot A/B runs on 25 December).
+**GPU queue open at the owner's request, 24 December, 14:03,** at stock limits and 3200 MT/s after the [eighth reset](host32.md#abrupt-resets). The next reset stops the queue. None in the 103 runs since (20 sessions on 24 December, 6 at 180K, 24 coding runs, 17 slot A/B runs and 36 IQ2_S fixed-sweep runs on 25 December).
 
 ## Planned work
 
