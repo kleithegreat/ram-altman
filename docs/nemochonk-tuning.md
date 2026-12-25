@@ -226,6 +226,16 @@ The first batch has no batch before it, so it starts from a guess: every expert 
 
 A 57K import went from 70.3 to 54.1–54.6 s with identical tokens and log-probabilities; 256 MiB gave 57.5 and 1 GiB no gain over 512. In 50K to 180K sessions [74–87% of the reads finish before they are needed](../results/nemochonk-read-ahead.jsonl). A 100K import waits for reads 12 s at 131,072 and 24 s at 204,800 with its smaller pool; the rest is mostly uploads and compute. A stress test with 2 to 256 slots, random orders and failing reads compared 10,200 experts with the file without a mismatch.
 
+**Reusing the ring during replies (patch `0015`).** Once a wide batch finishes, the pinned read-ahead ring (512 MiB up to 131,072 positions, 1,024 MiB at 204,800) sits idle. Patch `0015` quiesces it and lends its memory as extra host pool slots for non-whole classes until the next wide batch (`LLAMA_MOE_CACHE_HOST_BORROW_RING=0` disables it). [Greedy tokens and top-5 log-probabilities are identical](../results/nemochonk-host-slots.jsonl) (`0.0000` max diff on both turns). Across 16/16 measured turns in mirrored runs (25 December, 320 W, 3200 MT/s):
+
+| Session | Ring slots added | Pool reads: off → on | Decode tok/s: off → on |
+|---|---:|---|---|
+| 50K `GSQ-RCO-IQ2_S`, seed 42 (6 turns) | 247 | 2,335 → **2,033 (−12.9%)** | 61.8–66.4 → **62.2–66.6** (6/6 turns faster) |
+| 180K `GSQ-RCO-IQ2_S`, seed 44 (5 turns, ×2) | 499 | 3,181 → **2,445 (−23.1%)** | 42.0–42.9 → **42.3–43.3** (5/5 turns faster, both pairs) |
+| 50K `UD-Q2_K_XL`, seed 42 (5 turns) | 220 | 3,940 → **3,500 (−11.2%)** | 51.7–56.5 → **52.2–56.8** (5/5 turns faster) |
+
+Zero writebacks, zero extra RAM, and 0 MiB swap in every run. On a real Vibe `reserve` seed 1 run, pool reads per generated token fell 14.5% (1.15 → 0.98 reads/tok, 73.3 vs 72.9 tok/s; longer sampled reply, 27,809 vs 19,507 tokens).
+
 ### The pool follows the text
 
 The host pool holds about 68% of the experts (61% at 204,800) and starts with the lowest-numbered ones of each layer. A wide batch selects only about 447 of a layer's 512 experts, and the import sees which ones the text uses most. It reads the others from the SSD anyway, so patch `0010` copies often used ones from the read-ahead ring over the least used of the same layer. It counts selections with a half-life of 16K tokens. The counts also order the first evictions of the reply, and tell the read-ahead what to expect: experts outside the pool with more than 0.7 expected uses in the next batch.
@@ -366,6 +376,7 @@ llama-server also applies its default **top-k 40**, because the launcher does no
 
 - `--load-mode auto` pinned nothing. Computing 30% of the misses on the CPU dropped `code` to 21.3 tok/s.
 - Evicting pool copies of experts that VRAM also holds: 32 tok/s. They have to be read from disk again as soon as VRAM drops them. The simulation that favored it had a bug.
+- **Exclusive VRAM ↔ host pool with D2H writeback** (25 December, [with ring reuse](../results/nemochonk-host-slots.jsonl)). Exact `0.0000` parity. Fixed-group writeback (`excl1`) cut pool reads **−40%** at 50K (2,335 → 1,393) and **−45%** at 180K (3,181 → 1,740), but writing back 10.6 / 21.9 GiB over PCIe slowed decode below `base` (HTTP 46.59 vs 46.47–46.53 s at 50K, 167.25 vs 166.84–167.05 s at 180K). Including borrowed groups (`excl2`) was worse still (47.12 s at 50K, `rewind` 61.0 vs 66.6 tok/s), because borrowed banks are wiped between turns. Removed from the engine.
 - Hits first, then misses, as two passes: 52.5 against 52.1 tok/s.
 - Three or four prefetched experts per layer: the same speed as two, with more traffic.
 - Keeping the whole first MoE layer in the pool: 62.3 against 62.6 tok/s.

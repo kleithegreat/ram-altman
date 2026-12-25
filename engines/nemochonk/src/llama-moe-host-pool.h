@@ -78,6 +78,10 @@ struct moe_host_pool {
     std::vector<double> rank; // [n_layer*n_expert] log2 of the decayed uses, relative to the time: evict the lowest first
 
     size_t n_hit = 0, n_read = 0, bytes_read = 0;
+    size_t n_ring_slots = 0;
+    bool   ring_borrowed = false;
+    std::vector<size_t> base_slots;
+    std::unique_ptr<std::atomic<int32_t>[]> ring_left;
     int64_t t_read = 0;
 
     std::vector<std::thread> workers;
@@ -229,6 +233,76 @@ struct moe_host_pool {
         return &sl;
     }
 
+    // borrow idle read-ahead memory as extra host pool slots for non-whole classes
+    void borrow_ring(uint8_t * base, size_t size) {
+        if (ring_borrowed || base == nullptr || size == 0) {
+            return;
+        }
+        size_t missing_total = 0;
+        for (size_t ic = 0; ic < classes.size(); ++ic) {
+            const pool_class & c = classes[ic];
+            const size_t n_max = c.layers.size()*n_expert;
+            if (base_slots[ic] < n_max) {
+                missing_total += (n_max - base_slots[ic])*c.bytes;
+            }
+        }
+        if (missing_total == 0) {
+            return;
+        }
+        std::vector<std::pair<uint8_t *, size_t>> slices(classes.size(), { nullptr, 0 });
+        size_t offs = 0, added_total = 0;
+        for (size_t ic = 0; ic < classes.size(); ++ic) {
+            const pool_class & c = classes[ic];
+            const size_t n_max = c.layers.size()*n_expert;
+            if (base_slots[ic] >= n_max) {
+                continue;
+            }
+            const size_t miss = n_max - base_slots[ic];
+            const size_t share = (size_t) ((double) size*(miss*c.bytes)/missing_total);
+            const size_t start = GGML_PAD(offs, page);
+            const size_t avail = start < size ? std::min(share, size - start) : 0;
+            const size_t m = std::min(miss, avail/c.bytes);
+            if (m > 0) {
+                slices[ic] = { base + start, m };
+                offs = start + m*c.bytes;
+                added_total += m;
+            }
+        }
+        if (added_total == 0) {
+            return;
+        }
+        ring_left.reset(new std::atomic<int32_t>[added_total]());
+        size_t idx = 0;
+        for (size_t ic = 0; ic < classes.size(); ++ic) {
+            auto [ptr, m] = slices[ic];
+            for (size_t k = 0; k < m; ++k) {
+                slot sl;
+                sl.base = ptr + k*classes[ic].bytes;
+                sl.left = &ring_left[idx++];
+                classes[ic].slots.push_back(sl);
+            }
+        }
+        ring_borrowed = true;
+        n_ring_slots  = added_total;
+    }
+
+    void release_ring() {
+        if (!ring_borrowed) {
+            return;
+        }
+        for (size_t ic = 0; ic < classes.size(); ++ic) {
+            pool_class & c = classes[ic];
+            for (size_t s = base_slots[ic]; s < c.slots.size(); ++s) {
+                wait(*c.slots[s].left);
+                if (c.slots[s].key >= 0) {
+                    slot_of[c.slots[s].key] = -1;
+                }
+            }
+            c.slots.resize(base_slots[ic]);
+        }
+        ring_borrowed = false;
+    }
+
     // the slot of expert e of layer il now holds expert by of the same layer, -1 for none
     void replace(int32_t il, int32_t e, int32_t by) {
         const int32_t s = slot_of[key(il, e)];
@@ -329,6 +403,10 @@ struct moe_host_pool {
         submit(std::move(js));
         for (size_t i = 0; i < n_total; ++i) {
             wait(left[i]);
+        }
+        base_slots.clear();
+        for (const auto & c : classes) {
+            base_slots.push_back(c.slots.size());
         }
         LLAMA_LOG_INFO("%s: pinned host pool of %.2f GiB for %.2f GiB of experts, allocated in %.1f s, read in %.1f s\n", __func__,
             bytes/1024.0/1024.0/1024.0, total/1024.0/1024.0/1024.0, (t1 - t0)/1e6, (ggml_time_us() - t1)/1e6);

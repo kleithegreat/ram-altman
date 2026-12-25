@@ -8,24 +8,24 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 | NemoChonk now (`GSQ-RCO-IQ2_S`) | Import | Decode | Follow-up starts in |
 |---|---:|---:|---:|
-| 50K prompt, 65,536 slot | 26 s | 61–66 tok/s | 0.3–0.4 s |
+| 50K prompt, 65,536 slot | 26 s | 62–67 tok/s | 0.3–0.4 s |
 | 100K prompt, 131,072 slot | 65 s | 53–55 tok/s | 0.3–0.4 s |
-| 180K prompt, 204,800 slot | 139 s | 41–43 tok/s | 0.3–0.5 s |
+| 180K prompt, 204,800 slot | 139 s | 42–43 tok/s | 0.3–0.5 s |
 
-`GSQ-RCO-IQ2_S` `e9144389…`, engine `e251ff1f` plus [our patches](../engines/nemochonk/README.md) (`0001`–`0014`), embedded template, no PLE or speculation, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005. Measured with `gpu_unlock` off, 3200 MT/s memory, a 320 W limit and no clock cap; 50K/100K are single seed-42 sessions, 180K is seeds 42–45 ([table](nemochonk-tuning.md#smaller-experts-gsq-rco-iq2_s)). `UD-Q2_K_XL` remains opt-in via `--quant UD-Q2_K_XL` (180K: 166 s, 37–40 tok/s, 4/4).
+`GSQ-RCO-IQ2_S` `e9144389…`, engine `e251ff1f` plus [our patches](../engines/nemochonk/README.md) (`0001`–`0015`), embedded template, no PLE or speculation, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005. Measured with `gpu_unlock` off, 3200 MT/s memory, a 320 W limit and no clock cap; 100K is single seed-42 (pre-`0015`), 50K/180K updated with patch `0015` ([table](nemochonk-tuning.md#read-ahead)). `UD-Q2_K_XL` remains opt-in via `--quant UD-Q2_K_XL` (180K: 166 s, 37–40 tok/s, 4/4).
 
 **Default:** `GSQ-RCO-IQ2_S` with **Vibe 3.2.2**. Combined across 12 matched graded runs per quant, both are 11/12 (IQ2_S 8/8 coding + 3/4 180K; UD-Q2_K_XL 7/8 coding with 2 timeouts + 4/4 180K). IQ2_S is +20% faster per token at 65K (73.4 vs 61.2 tok/s), +16% faster on 180K import, +8% faster on 180K decode, and leaves ~0.9 GiB more VRAM headroom. Autolith 0.78.0 passed 1/8 with 8/8 timeouts ([harness results](long-agent.md#coding-tasks-in-two-harnesses)).
 
-**Next:** item 1 of the [planned work](#planned-work) (more expert slots in memory).
+**Next:** item 1 of the [planned work](#planned-work) (adaptive orchestration).
 
-**GPU queue open at the owner's request, 24 December, 14:03,** at stock limits and 3200 MT/s after the [eighth reset](host32.md#abrupt-resets). The next reset stops the queue. None in the 50 runs since (20 sessions on 24 December, 6 at 180K and 24 coding runs on 25 December).
+**GPU queue open at the owner's request, 24 December, 14:03,** at stock limits and 3200 MT/s after the [eighth reset](host32.md#abrupt-resets). The next reset stops the queue. None in the 67 runs since (20 sessions on 24 December, 6 at 180K, 24 coding runs and 17 slot A/B runs on 25 December).
 
 ## Planned work
 
 In priority order; the [optimization order](#optimization-order) and [adaptive orchestration](#adaptive-orchestration) sections hold the reasoning. Remove an item when its result is in `results/` and the relevant guide.
 
-1. **More expert slots in memory.** The [ranked pool](nemochonk-tuning.md#ranking-the-pool) and the [RAM target](nemochonk-tuning.md#ram-target) are done. Still open: the read-ahead ring during replies, and VRAM copies that the pool also holds. The kernel's memory compaction uses about 2% of the CPU in some sessions; `vm.watermark_boost_factor=0` is untested and needs sudo. *Done when* a paired session decodes faster without swapping, or each source is rejected.
-2. **Adaptive orchestration.** Follow the [decision table](#adaptive-orchestration): log pool waits and borrowed slots per turn first, then shadow-score policies. *Done when* a policy beats the best fixed setting on held-out sessions, or is rejected.
+1. **Adaptive orchestration.** Follow the [decision table](#adaptive-orchestration): log pool waits and borrowed slots per turn first, then shadow-score policies. *Done when* a policy beats the best fixed setting on held-out sessions, or is rejected.
+2. **Kernel compaction check (optional, needs sudo).** Memory compaction uses about 2% of the CPU in some sessions; `vm.watermark_boost_factor=0` is untested and needs sudo.
 
 ## Optimization order
 

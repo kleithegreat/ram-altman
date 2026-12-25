@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Fri, 25 Dec 2026 07:18:33 -0500
+Subject: [PATCH] expert cache: borrow the read-ahead ring for the host pool
+ during replies
+
+While decoding small batches the pinned read-ahead ring (512 MiB up to
+131,072 positions, 1,024 MiB at 204,800) sits idle. Quiesce it and lend its
+memory as extra host pool slots for non-whole classes until the next wide
+batch (LLAMA_MOE_CACHE_HOST_BORROW_RING=0 turns it off).
+
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 8fb1b7c..9637a53 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1184,6 +1184,8 @@ struct llama_moe_cache::impl {
+ 
+     bool    use_async = false;
+     bool    use_two_pass = false;
++    bool    use_ring_borrow = true;
++    bool    copy_dirty = false; // async H2D from borrowed read-ahead ring queued on copy_backend
+     int32_t n_guess = 0;
+     std::vector<int32_t> guess_ids;
+     int32_t n_prefetch   = 2;     // guessed experts to upload per layer (LLAMA_MOE_CACHE_PREFETCH)
+@@ -1257,8 +1259,28 @@ struct llama_moe_cache::impl {
+     std::vector<moe_cache_reader::range> uploads_pool; // from the pool, for large batches
+     std::vector<uint8_t> staging; // see read_upload
+ 
++    void sync_copy_if_dirty() {
++        if (!copy_dirty) {
++            return;
++        }
++        for (device & d : devices) {
++            if (d.copy_backend) {
++                ggml_backend_synchronize(d.copy_backend.get());
++            }
++        }
++        copy_dirty = false;
++    }
++
++    void release_ring_if_borrowed() {
++        if (pool && pool->ring_borrowed) {
++            sync_copy_if_dirty();
++            pool->release_ring();
++        }
++    }
++
+     // uploads through the read-ahead, false if it cannot read them
+     bool upload_ahead(ggml_backend_t backend) {
++        release_ring_if_borrowed();
+         if (!read_ahead || !read_ahead->ok) {
+             return false;
+         }
+@@ -1357,6 +1379,8 @@ struct llama_moe_cache::impl {
+     void count_selected(const ggml_tensor * w, const std::vector<int32_t> & sel, int64_t n_tokens) {
+         if (n_tokens < 1024) {
+             settle_pool();
++        } else {
++            release_ring_if_borrowed();
+         }
+         const auto it = bindings.find(w);
+         if (!read_ahead || !read_ahead->ok || n_tokens < 1024 || it == bindings.end() || pool->class_of[it->second[0].il] < 0) {
+@@ -1999,6 +2023,8 @@ struct llama_moe_cache::impl {
+                         }
+                         const char * env_adopt = getenv("LLAMA_MOE_CACHE_ADOPT");
+                         adopt = env_adopt == nullptr || atoi(env_adopt) != 0;
++                        const char * env_ring = getenv("LLAMA_MOE_CACHE_HOST_BORROW_RING");
++                        use_ring_borrow = env_ring == nullptr || atoi(env_ring) != 0;
+                     }
+                 }
+             }
+@@ -2155,6 +2181,10 @@ struct llama_moe_cache::impl {
+     size_t pool_upload(int32_t il, const group & g, ggml_backend_t up) {
+         const auto & ts = pool->tensors[il];
+         settle_pool();
++        if (use_ring_borrow && read_ahead && !pool->ring_borrowed) {
++            read_ahead->quiesce();
++            pool->borrow_ring(read_ahead->raw_base(), read_ahead->raw_size());
++        }
+         pool->tick++;
+         for (int32_t e : ids) {
+             pool->use(il, e, 1.0);
+@@ -2178,6 +2208,9 @@ struct llama_moe_cache::impl {
+                 }
+                 bytes += size;
+             }
++            if (pool->ring_borrowed && up == devices[g.id].copy_backend.get()) {
++                copy_dirty = true;
++            }
+         }
+         if (!js.empty()) {
+             pool->submit(std::move(js));
+@@ -2235,6 +2268,9 @@ struct llama_moe_cache::impl {
+                 ggml_backend_tensor_set_async(up, g.banks[ip], sl->base + ts[ip].part + ts[ip].skew, s*size, size);
+                 stats_prefetch += size;
+             }
++            if (pool->ring_borrowed && up == devices[g.id].copy_backend.get()) {
++                copy_dirty = true;
++            }
+             n++;
+             n_prefetched++;
+             prefetching = true;
+@@ -2288,6 +2324,8 @@ struct llama_moe_cache::impl {
+     }
+ 
+     ~impl() {
++        release_ring_if_borrowed();
++        sync_copy_if_dirty();
+         // the device is done after the downloads, also with the calls of serve()
+         for (group & g : groups) {
+             download(g);
+@@ -3197,6 +3235,9 @@ struct llama_moe_cache::impl {
+         // upload the missing experts, consecutive experts going to consecutive slots are uploaded together
+         size_t bytes = 0;
+         const bool use_pool = pool && pool->class_of[pil] >= 0 && std::none_of(g.scale_rows.begin(), g.scale_rows.end(), [](const auto & r) { return r[0] > 0 || r[1] > 0; });
++        if (!async) {
++            sync_copy_if_dirty();
++        }
+         if (use_pool) {
+             bytes = pool_upload(pil, g, up_backend);
+             if (!two_pass) {
+@@ -3726,8 +3767,8 @@ struct llama_moe_cache::impl {
+             LLAMA_LOG_INFO("llama_moe_cache: large batches: %zu experts copied from the cache, %.2f MiB\n", stats_copy.hits, stats_copy.bytes/1024.0/1024.0);
+         }
+         if (pool) {
+-            LLAMA_LOG_INFO("llama_moe_cache: host pool: %zu experts from memory, %zu read (%.2f MiB), %.1f us of waiting per read, %zu prefetched (%.2f MiB)\n",
+-                pool->n_hit, pool->n_read, pool->bytes_read/1024.0/1024.0, (double) pool->t_read/std::max<size_t>(1, pool->n_read), n_prefetched, stats_prefetch/1024.0/1024.0);
++            LLAMA_LOG_INFO("llama_moe_cache: host pool: %zu experts from memory, %zu read (%.2f MiB), %.1f us of waiting per read, %zu prefetched (%.2f MiB), %zu ring slots\n",
++                pool->n_hit, pool->n_read, pool->bytes_read/1024.0/1024.0, (double) pool->t_read/std::max<size_t>(1, pool->n_read), n_prefetched, stats_prefetch/1024.0/1024.0, pool->n_ring_slots);
+         }
+         if (n_adopted > 0) {
+             LLAMA_LOG_INFO("%s: host pool: %zu experts taken over from large batches\n", "llama_moe_cache", n_adopted);

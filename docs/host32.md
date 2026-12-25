@@ -40,6 +40,7 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 | Later sessions, wall outlet, 24 December | off | 320 W, no clock cap | 3200 | some desktop use | no reset in 20 sessions of 8K to 180K, by 21:50 |
 | 180K multi-seed runs, wall outlet, 25 December | off | 320 W, no clock cap | 3200 | idle | no reset in 6 sessions at 180K (1 before and 5 after a NixOS reboot) |
 | Coding-harness runs, wall outlet, 25 December | off | 320 W, no clock cap | 3200 | idle | no reset in 24 runs (50 consecutive reset-free runs since reset 8) |
+| Host-pool slot A/B and parity, wall outlet, 25 December | off | 320 W, no clock cap | 3200 | idle | no reset in 17 runs (67 consecutive reset-free runs since reset 8) |
 
 **No software setting prevents it.** Unlock off, 180 W and 2133 MT/s together make resets rarer at best. An instant restart with nothing logged fits a dip in power delivery during a sudden load change: the outlet, the supply (650 W; NVIDIA recommends 750 W), its cables or the board. The [room light once dimmed](archive/resets.md) around that time. The mixed memory kits remain possible.
 

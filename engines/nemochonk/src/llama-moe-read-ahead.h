@@ -327,6 +327,29 @@ struct moe_read_ahead {
         }
     }
 
+    // finish pending uploads and reads so buf can be lent to the host pool
+    void quiesce() {
+        while (!uploading.empty()) {
+            retire();
+        }
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            urgent.clear();
+            ahead.clear();
+            cv_done.wait(lock, [this] {
+                return std::none_of(slots.begin(), slots.end(), [](const slot & s) { return s.state == SLOT_READING; });
+            });
+            for (slot & s : slots) {
+                s.state = SLOT_FREE;
+                s.used  = 0;
+            }
+        }
+        at.clear();
+    }
+
+    uint8_t * raw_base() const { return buf ? (uint8_t *) ggml_backend_buffer_get_base(buf.get()) : nullptr; }
+    size_t    raw_size() const { return buf ? ggml_backend_buffer_get_size(buf.get()) : 0; }
+
     // free a slot whose data is not expected anymore, unless it is still being read
     void break_stale(int32_t i) {
         std::lock_guard<std::mutex> lock(mutex);
