@@ -339,18 +339,75 @@ struct moe_host_pool {
         rank.assign(slot_of.size(), -INFINITY);
         half_life = half_life_tokens*pooled.size();
         // the experts of the first layers follow the token and vary the most
+        const char * env_wl = getenv("LLAMA_MOE_CACHE_HOST_WHOLE_LAYER");
+        const bool whole_layer = env_wl == nullptr || atoi(env_wl) != 0;
         size_t whole = 0;
-        auto is_whole = [&](const pool_class & c) { return n_whole > 0 && n_whole < (int32_t) pooled.size() && c.layers.back() < pooled[n_whole]; };
-        for (const auto & c : classes) {
-            whole += is_whole(c) ? c.bytes*c.layers.size()*n_expert : 0;
+        std::vector<uint8_t> is_whole_class;
+        if (whole_layer && n_whole > 0) {
+            std::sort(pooled.begin(), pooled.end());
+            std::vector<int32_t> pin_layers;
+            for (int32_t i = 0; i < n_whole && i < (int32_t) pooled.size(); ++i) {
+                const int32_t il = pooled[i];
+                const size_t layer_sz = classes[class_of[il]].bytes * n_expert;
+                if (whole + layer_sz > size / 3) {
+                    break;
+                }
+                pin_layers.push_back(il);
+                whole += layer_sz;
+            }
+            if (!pin_layers.empty()) {
+                std::vector<pool_class> new_classes;
+                for (int32_t il : pin_layers) {
+                    const int32_t old_ic = class_of[il];
+                    pool_class nc;
+                    nc.bytes = classes[old_ic].bytes;
+                    nc.layers.push_back(il);
+                    class_of[il] = (int32_t) new_classes.size();
+                    new_classes.push_back(std::move(nc));
+                    is_whole_class.push_back(1);
+                }
+                for (auto & c : classes) {
+                    pool_class rem;
+                    rem.bytes = c.bytes;
+                    for (int32_t il : c.layers) {
+                        if (std::find(pin_layers.begin(), pin_layers.end(), il) == pin_layers.end()) {
+                            rem.layers.push_back(il);
+                        }
+                    }
+                    if (!rem.layers.empty()) {
+                        const int32_t nc_id = (int32_t) new_classes.size();
+                        for (int32_t il : rem.layers) {
+                            class_of[il] = nc_id;
+                        }
+                        new_classes.push_back(std::move(rem));
+                        is_whole_class.push_back(0);
+                    }
+                }
+                classes = std::move(new_classes);
+                LLAMA_LOG_INFO("%s: pinned %zu front MoE layers whole (%.2f GiB)\n", __func__, pin_layers.size(), whole/1024.0/1024.0/1024.0);
+            }
         }
-        if (whole > size/4) {
-            n_whole = whole = 0;
+        auto is_whole = [&](size_t ic) {
+            if (!is_whole_class.empty()) {
+                return is_whole_class[ic] != 0;
+            }
+            const auto & c = classes[ic];
+            return !whole_layer && n_whole > 0 && n_whole < (int32_t) pooled.size() && c.layers.back() < pooled[n_whole];
+        };
+        if (is_whole_class.empty()) {
+            for (size_t ic = 0; ic < classes.size(); ++ic) {
+                const auto & c = classes[ic];
+                whole += is_whole(ic) ? c.bytes*c.layers.size()*n_expert : 0;
+            }
+            if (whole > size/4) {
+                n_whole = whole = 0;
+            }
         }
         const int64_t t0 = ggml_time_us();
-        for (auto & c : classes) {
+        for (size_t ic = 0; ic < classes.size(); ++ic) {
+            auto & c = classes[ic];
             const size_t n_max = c.layers.size()*n_expert;
-            const size_t n     = is_whole(c) ? n_max : std::min<size_t>(n_max, (size_t) ((double) (size - whole)/(total - whole)*n_max));
+            const size_t n     = is_whole(ic) ? n_max : std::min<size_t>(n_max, (size_t) ((double) (size - whole)/(total - whole)*n_max));
             const size_t chunk = 1024ull*1024*1024/c.bytes;
             for (size_t i = 0; i < n; i += chunk) {
                 const size_t m = std::min(chunk, n - i);

@@ -76,7 +76,7 @@ class Sizing(unittest.TestCase):
     def test_default_tuning_env(self):
         row = self.serve()
         self.assertEqual(row.returncode, 0, row.stderr)
-        self.assertIn("guess=16 prefetch=3 whole=8", row.stdout)
+        self.assertIn("guess=16 prefetch=3 whole=6", row.stdout)
 
     def test_refuses_without_room(self):
         self.assertNotEqual(self.serve("--quant", "UD-Q2_K_XL", "--long", vram=8000).returncode, 0)

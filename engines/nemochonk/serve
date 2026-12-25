@@ -51,7 +51,7 @@ while (( $# )); do
             echo "Expert cache targets 9.5 GiB total VRAM including desktop; generation borrows the prompt scratch back"
             echo "Host pool: pinned memory for experts; auto takes the available memory minus 4 GiB, at most 22 GiB (20 GiB with --long), or none below 20 GiB; small pools (8192) are slower than off"
             echo "Default pool: leaves RAM_RESERVE_MIB (1792) of system memory available, 29.5 GiB in use on a 32 GB host"
-            echo "Default env: LLAMA_MOE_CACHE_IN_GRAPH=0, LLAMA_MOE_CACHE_ASYNC=1, LLAMA_MOE_CACHE_GUESS=16, LLAMA_MOE_CACHE_HOST_WHOLE=8, LLAMA_MOE_CACHE_PREFETCH=3, LLAMA_MOE_CACHE_READ_AHEAD_MIB=512 (204800 positions: 1024), GGML_OP_OFFLOAD_MIN_BATCH=6 (cache below 1152 MiB: 2)"
+            echo "Default env: LLAMA_MOE_CACHE_IN_GRAPH=0, LLAMA_MOE_CACHE_ASYNC=1, LLAMA_MOE_CACHE_GUESS=16, LLAMA_MOE_CACHE_HOST_WHOLE=6, LLAMA_MOE_CACHE_PREFETCH=3, LLAMA_MOE_CACHE_READ_AHEAD_MIB=512 (204800 positions: 1024), GGML_OP_OFFLOAD_MIN_BATCH=6 (cache below 1152 MiB: 2)"
             exec "$(dirname "$0")/llama-server" --help
             ;;
         *)
@@ -179,7 +179,7 @@ export GGML_OP_OFFLOAD_MIN_BATCH="${GGML_OP_OFFLOAD_MIN_BATCH:-$MIN_BATCH}"
 export LLAMA_MOE_CACHE_ASYNC="${LLAMA_MOE_CACHE_ASYNC:-1}"
 export LLAMA_MOE_CACHE_GUESS="${LLAMA_MOE_CACHE_GUESS:-16}"
 export LLAMA_MOE_CACHE_PREFETCH="${LLAMA_MOE_CACHE_PREFETCH:-3}"
-export LLAMA_MOE_CACHE_HOST_WHOLE="${LLAMA_MOE_CACHE_HOST_WHOLE:-8}"
+export LLAMA_MOE_CACHE_HOST_WHOLE="${LLAMA_MOE_CACHE_HOST_WHOLE:-6}"
 READ_AHEAD=512
 if (( CTX > 131072 )); then READ_AHEAD=1024; fi # with the larger pool of the other slots it causes swapping
 export LLAMA_MOE_CACHE_READ_AHEAD_MIB="${LLAMA_MOE_CACHE_READ_AHEAD_MIB:-$READ_AHEAD}" # only with a pool

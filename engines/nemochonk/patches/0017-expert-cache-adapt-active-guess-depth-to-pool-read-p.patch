@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Fri, 25 Dec 2026 09:51:13 -0500
+Subject: [PATCH] expert cache: adapt active guess depth to pool read pressure
+
+
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index bf02de6..37033c7 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1205,8 +1205,15 @@ struct llama_moe_cache::impl {
+     bool    use_two_pass = false;
+     bool    use_ring_borrow = true;
+     bool    use_turn_stats = true;
++    bool    use_adapt = false;
+     bool    copy_dirty = false; // async H2D from borrowed read-ahead ring queued on copy_backend
+     int32_t n_guess = 0;
++    int32_t n_guess_active = 0;
++    int32_t adapt_prev_il = 999999;
++    int64_t adapt_win_tok = 0;
++    size_t  adapt_win_reads = 0;
++    int32_t adapt_cooldown = 0;
++    size_t  n_adapt_switches = 0;
+     std::vector<int32_t> guess_ids;
+     int32_t n_prefetch   = 2;     // guessed experts to upload per layer (LLAMA_MOE_CACHE_PREFETCH)
+     int64_t hold_gen     = 0;
+@@ -1753,6 +1760,9 @@ struct llama_moe_cache::impl {
+             n_early = use_async && env_early != nullptr ? atoi(env_early) : 0;
+             const char * env_guess = getenv("LLAMA_MOE_CACHE_GUESS");
+             n_guess = use_async && env_guess != nullptr ? atoi(env_guess) : 0;
++            n_guess_active = n_guess;
++            const char * env_adapt = getenv("LLAMA_MOE_CACHE_ADAPT");
++            use_adapt = use_async && n_guess >= 8 && (env_adapt == nullptr || atoi(env_adapt) != 0);
+             if (const char * env = getenv("LLAMA_MOE_CACHE_PREFETCH")) {
+                 n_prefetch = atoi(env);
+             }
+@@ -2261,6 +2271,42 @@ struct llama_moe_cache::impl {
+         return bytes;
+     }
+ 
++    void adapt_step(int32_t il, int64_t n_tokens) {
++        if (!use_adapt || !pool || il > adapt_prev_il) {
++            adapt_prev_il = il;
++            return;
++        }
++        adapt_prev_il = il;
++        if (adapt_win_tok == 0) {
++            adapt_win_reads = pool->n_read;
++        }
++        adapt_win_tok += n_tokens;
++        if (adapt_win_tok < 32) {
++            return;
++        }
++        const double rpt = (double) (pool->n_read - adapt_win_reads) / (double) adapt_win_tok;
++        const int32_t prev = n_guess_active;
++        if (adapt_cooldown > 0) {
++            adapt_cooldown--;
++        } else if (n_guess_active > 8 && rpt > 10.0) {
++            n_guess_active = 8;
++        } else if (n_guess_active > 4 && rpt > 18.0) {
++            n_guess_active = 4;
++        } else if (n_guess_active < 8 && rpt < 10.0) {
++            n_guess_active = std::min(8, n_guess);
++        } else if (n_guess_active < 16 && n_guess >= 16 && rpt < 6.0) {
++            n_guess_active = std::min(16, n_guess);
++        }
++        if (n_guess_active != prev) {
++            n_adapt_switches++;
++            adapt_cooldown = 1;
++            LLAMA_LOG_INFO("llama_moe_cache: adapt guess %d -> %d (%.1f pool reads/tok over %lld tok)\n",
++                prev, n_guess_active, rpt, (long long) adapt_win_tok);
++        }
++        adapt_win_tok = 0;
++        adapt_win_reads = pool->n_read;
++    }
++
+     // the experts that the next MoE layer may select: read those that are not in memory, upload the most likely ones
+     // they take the slots of experts that neither this layer nor the guess uses, the next lookup waits for them (see copy)
+     void prefetch(int32_t il, const group & cur, int32_t il_cur, ggml_backend_t up) {
+@@ -2278,15 +2324,22 @@ struct llama_moe_cache::impl {
+                 const_cast<group &>(grp).lru.hold[s] = hold_gen;
+             }
+         };
++        const int32_t active_guess = use_adapt ? n_guess_active : n_guess;
+         for (int32_t e : ids) {
+             hold(cur, il_cur, e);
+         }
+-        for (int32_t e : guess_ids) {
+-            hold(g, il, e);
++        for (size_t i = 0; i < guess_ids.size(); ++i) {
++            if ((int32_t) (i % n_guess) >= active_guess) {
++                continue;
++            }
++            hold(g, il, guess_ids[i]);
+         }
+         std::vector<moe_host_pool::job> js;
+         int32_t n = 0;
+         for (size_t i = 0; i < guess_ids.size(); ++i) {
++            if ((int32_t) (i % n_guess) >= active_guess) {
++                continue;
++            }
+             const int32_t e = guess_ids[i];
+             if (g.lru.slot_map[il][e] < g.n_slots) {
+                 continue;
+@@ -3338,6 +3391,9 @@ struct llama_moe_cache::impl {
+             }
+         }
+         if (async && !two_pass) {
++            if (ids.size() <= (size_t) 8*n_expert_used) {
++                adapt_step(pil, n_tokens);
++            }
+             prefetch(l.il_guess, g, pil, up_backend);
+         }
+         const int64_t t3 = ggml_time_us();
+@@ -3792,6 +3848,7 @@ struct llama_moe_cache::impl {
+     }
+ 
+     void log_turn_stats() {
++        adapt_win_tok = 0;
+         if (!use_turn_stats) {
+             return;
+         }
+@@ -3870,6 +3927,9 @@ struct llama_moe_cache::impl {
+         if (pool) {
+             LLAMA_LOG_INFO("llama_moe_cache: host pool: %zu experts from memory, %zu read (%.2f MiB), %.1f us of waiting per read, %zu prefetched (%.2f MiB), %zu ring slots\n",
+                 pool->n_hit, pool->n_read, pool->bytes_read/1024.0/1024.0, (double) pool->t_read/std::max<size_t>(1, pool->n_read), n_prefetched, stats_prefetch/1024.0/1024.0, pool->n_ring_slots);
++            if (use_adapt) {
++                LLAMA_LOG_INFO("llama_moe_cache: adapt guess: final=%d/%d, switches=%zu\n", n_guess_active, n_guess, n_adapt_switches);
++            }
+         }
+         if (n_adopted > 0) {
+             LLAMA_LOG_INFO("%s: host pool: %zu experts taken over from large batches\n", "llama_moe_cache", n_adopted);
