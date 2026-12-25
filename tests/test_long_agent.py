@@ -71,7 +71,7 @@ class AgentGate(unittest.TestCase):
                                             predicted_ms=500, predicted_n=21),
                         usage=dict(prompt_tokens=8000+100*i, completion_tokens=21, prompt_tokens_details=dict(cached_tokens=cache)))
 
-        args = SimpleNamespace(model="nemochonk", context=65536, tokens=8000, port=1234, seed=42, monitor=False, edit=False)
+        args = SimpleNamespace(model="nemochonk", quant="UD-Q2_K_XL", context=65536, tokens=8000, port=1234, seed=42, monitor=False, edit=False)
         record = {"turns": []}
         snap = dict(pid=1, start_ticks=1, read_bytes=0, major_faults=0, available_kib=100, swap_kib=0)
         with (tempfile.TemporaryDirectory() as tmp, patch.object(agent.harness, "wait_health", return_value=1),

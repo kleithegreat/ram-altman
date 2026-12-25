@@ -60,6 +60,14 @@ class Sizing(unittest.TestCase):
                 self.assertEqual(got, width)
                 self.assertGreaterEqual(cache, 512)
 
+    def test_smaller_dense_layers_leave_more_cache(self):
+        for args, width in ((("--budget", "65536"), 6144), (("--context", "131072"), 4096), (("--long",), 4096)):
+            _, base, cache = self.sizes(*args)
+            _, got, more = self.sizes(*args, "--quant", "GSQ-RCO-IQ2_S")
+            self.assertEqual((base, got), (width, width))
+            gain = more - cache # sizes are multiples of 32; the space may go to a second overlapped upload
+            self.assertTrue(any(abs(gain - x) <= 32 for x in (880, 880 - 660)), gain)
+
     def test_refuses_without_room(self):
         self.assertNotEqual(self.serve("--long", vram=8000).returncode, 0)
         self.assertNotEqual(self.serve("--long", "--width", "4096", vram=9448).returncode, 0)

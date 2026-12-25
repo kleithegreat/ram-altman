@@ -63,6 +63,25 @@ Larger pools used to swap because of leftovers. Loading weights to the GPU left 
 
 "Late" means that the script dropped the pages after the pool had already pushed programs out. 25,600 MiB leaves too little for a desktop, so the default stops earlier.
 
+### Smaller experts: GSQ-RCO IQ2_S
+
+`engines/nemochonk/fetch GSQ-RCO-IQ2_S`, then `nix run .#nemochonk -- --quant GSQ-RCO-IQ2_S`. **Opt-in: faster, but its quality is not established.** The [ISTA-DASLab build](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF) (revision `e9144389…`) has 27.9 GiB of experts instead of 32.0 and 0.9 GiB less of other weights.
+
+[One session each](../results/nemochonk-iq2s-sessions.jsonl), 24 December, engine with patches up to `0014`, seed 42, equal pools per row, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005, no speculation, 320 W, 3200 MT/s, `gpu_unlock` off:
+
+| Prompt / slot | Import s, UD-Q2_K_XL | IQ2_S | Replies tok/s, UD-Q2_K_XL | IQ2_S | Checks, IQ2_S |
+|---|---:|---:|---:|---:|---|
+| 50,041 / 65,536 | 28.1 | 26.3 | 51–56 | 61–66 | passed, repair needed a retry |
+| 100,045 / 131,072, width 4096 | 72.6 | 64.5 | 45–49 | 53–55 | passed |
+| 180,043 / 204,800 | 165.9 | **138.2** | 38–40 | 40–41 | **failed the recall** |
+
+UD-Q2_K_XL passed every check. At 180K, IQ2_S gave the rollback value of site 15 instead of site 17, so that session stopped before the repair and rewind. One seed cannot tell a weaker model from bad luck. Repeat with several seeds on both models.
+
+- **Templates.** The two embedded templates differ in text but rendered 13 text and tool conversations identically. Images were not compared. The file asks for top-k 0, so the launcher now sets top-k 40 for both.
+- **Lost VRAM.** IQ1_M had no kernel for wide batches, and the fallback kept about 890 MiB of buffers. Patch `0013` adds the kernel. The launcher gives IQ2_S an 880 MiB lower base, which goes to expert slots: 8K replies rose from 64–71 to 68–73 tok/s.
+- **Single-token experts.** Patch `0014` extends the warp-per-row kernel to IQ1_M and the IQ2 types: 768-column projections take 30–33 µs instead of 49–58, [byte for byte equal](../engines/nemochonk/bench/kernels.cpp). Alone it made no visible difference in the 8K session.
+- **Width 6144 at 131,072** fits with IQ2_S but imported slower (68.2 s) and swapped about 460 MiB, so the width stays 4096.
+
 ### Experimental budget admission
 
 `nix run .#nemochonk -- --budget 200000` budgets **all** positions, including template, history, tool results, reasoning and answer. It picks 65,536 positions (width 4096 up to 32,768 requested, 6144 above), 131,072 or 204,800 (both width 4096). With or without `--budget`, the launcher picks a narrower width when the desktop leaves too little VRAM: imports are slower, but the server starts. An explicit `--width` is never changed. Larger requests fail. Upstream fitting is disabled in this mode. This selects an existing profile at startup, not a continuous resize or a guarantee of available VRAM. `--plan` here starts the server with fitting on; it is not a dry run.

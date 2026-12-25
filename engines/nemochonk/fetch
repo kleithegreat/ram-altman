@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Pinned Unsloth NemoChonk-Nano-95B-A7B-Preview-GGUF revision and LFS SHA-256 digests.
+# Pinned revisions and LFS SHA-256 digests. engines/nemochonk/serve reads the same snapshots.
 REV=230bd63684ec5070de38c6feecec8ce2767de429
 REPO=unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF
 QUANT=${1:-}
 DEST=${2:-}
-HUB=$HOME/.magnitude/models/hub/models--${REPO//\//--}
 
 case "$QUANT" in
     UD-IQ2_XXS)
@@ -19,11 +18,19 @@ case "$QUANT" in
         SIZE=38325811744
         SHA=fd09188dc98e3e33729367362be9d7287440c0c5a727de7b8f621d54efbad329
         ;;
+    GSQ-RCO-IQ2_S)
+        REV=e91443894077fb5c48c426c242fe05e277bf9137
+        REPO=ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF
+        FILE=NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_S.gguf
+        SIZE=34051706464
+        SHA=b069ce9b8cccaf8d7fd03c632e9558d175b5d6b530da5990813cab950755816d
+        ;;
     *)
-        echo "usage: $0 <UD-IQ2_XXS|UD-Q2_K_XL> [dest_dir]" >&2
+        echo "usage: $0 <UD-IQ2_XXS|UD-Q2_K_XL|GSQ-RCO-IQ2_S> [dest_dir]" >&2
         exit 1
         ;;
 esac
+HUB=$HOME/.magnitude/models/hub/models--${REPO//\//--}
 
 # Default to Magnitude's hub layout: blobs/lfs-sha256-<digest> plus a snapshot link.
 if [[ -n "$DEST" ]]; then

@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Thu, 24 Dec 2026 16:20:48 -0500
+Subject: [PATCH] cuda: give narrow IQ1_M and IQ2 expert rows one warp each
+
+Assisted-by: GPT-6.3 Astra
+
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index ddf3d47..d1fc24b 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -1364,9 +1364,7 @@ static void mul_mat_vec_q_moe_launch(
+     }
+ }
+ 
+-// Single-token MUL_MAT_ID with rows short enough for one warp: every warp of the block handles its own row.
+-// The IQ3 types do not get small_k on Turing+, so with the general kernel only one warp of four has work.
+-// Same operations in the same order as the general kernel, so the results are equal.
++// Even with small_k, only the first warp computes dot products when a row fits in one warp.
+ template <ggml_type type>
+ static __global__ void mul_mat_vec_q_id_rows(
+         const void * GGML_CUDA_RESTRICT vx, const block_q8_1 * GGML_CUDA_RESTRICT vy, const int32_t * GGML_CUDA_RESTRICT ids, float * GGML_CUDA_RESTRICT dst,
+@@ -1378,6 +1376,11 @@ static __global__ void mul_mat_vec_q_id_rows(
+     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
+     constexpr vec_dot_q_cuda_t vec_dot_q_cuda = get_vec_dot_q_cuda(type);
+ 
++    constexpr bool small_k = type != GGML_TYPE_IQ3_XXS && type != GGML_TYPE_IQ3_S;
++    if constexpr (small_k) {
++        ggml_cuda_pdl_sync();
++    }
++
+     const uint32_t row = blockDim.y*blockIdx.x + threadIdx.y;
+     const int      tid = threadIdx.x;
+     if (row >= nrows_x) {
+@@ -1391,9 +1394,10 @@ static __global__ void mul_mat_vec_q_id_rows(
+             const block_q8_1 * y = vy + fastmodulo(blockIdx.y, nchannels_y)*stride_channel_y;
+             sum += vec_dot_q_cuda(vx, &y[kbx * (qk/QK8_1)], id*stride_channel_x + row*stride_row_x + kbx, vdr * (tid % (qi/vdr)));
+         }
+-        sum = warp_reduce_sum<warp_size, true>(sum);
++        sum = warp_reduce_sum<warp_size, !small_k>(sum);
+     }
+-    if (tid == 0) {
++    // Use the same lane of the XOR reduction as the general kernel.
++    if (threadIdx.x == (small_k ? threadIdx.y : 0)) {
+         dst[blockIdx.y*stride_channel_dst + row] = sum;
+     }
+ }
+@@ -1515,7 +1519,8 @@ static void mul_mat_vec_q_switch_ncols_dst(
+     const bool small_k     = flags.first;
+     const bool halve_iters = can_halve_iters && flags.second;
+ 
+-    if constexpr (type == GGML_TYPE_IQ3_XXS || type == GGML_TYPE_IQ3_S) {
++    if constexpr (type == GGML_TYPE_IQ1_M || type == GGML_TYPE_IQ2_XXS || type == GGML_TYPE_IQ2_XS || type == GGML_TYPE_IQ2_S ||
++                  type == GGML_TYPE_IQ3_XXS || type == GGML_TYPE_IQ3_S) {
+         constexpr int qk  = ggml_cuda_type_traits<type>::qk;
+         constexpr int qi  = ggml_cuda_type_traits<type>::qi;
+         constexpr int vdr = get_vdr_mmvq(type);

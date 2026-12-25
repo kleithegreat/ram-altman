@@ -170,9 +170,9 @@ def session(a, proc, record, save):
     template = props.get("chat_template_tool_use") or props["chat_template"]
     record.update(build=props["build_info"], model_file=Path(props["model_path"]).name,
                   template_sha256=digest(template))
-    if record["model_file"] != "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf":
-        raise ValueError("expected the NemoChonk UD-Q2_K_XL control")
-    record["revision"] = "230bd63684ec5070de38c6feecec8ce2767de429"
+    if record["model_file"] != f"NemoChonk-Nano-95B-A7B-Preview-{a.quant}.gguf":
+        raise ValueError(f"expected NemoChonk {a.quant}")
+    record["revision"] = REVISIONS[a.quant]
     record["sampling"] = dict(temperature=1., seed=a.seed, top_k=40, top_p=1., min_p=.005)
     params = dict(model=a.model, stream=True, stream_options={"include_usage": True},
                   tools=[TOOL], max_tokens=CAP, **record["sampling"])
@@ -253,6 +253,12 @@ def session(a, proc, record, save):
         raise ValueError("sandbox edit failed")
 
 
+REVISIONS = {  # pinned in engines/nemochonk/fetch
+    "UD-Q2_K_XL": "230bd63684ec5070de38c6feecec8ce2767de429",
+    "GSQ-RCO-IQ2_S": "e91443894077fb5c48c426c242fe05e277bf9137",
+}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("model", choices=("nemochonk",))
@@ -262,6 +268,7 @@ def main():
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--port", type=int, default=18094)
     ap.add_argument("--budget", action="store_true", help="use experimental admission")
+    ap.add_argument("--quant", choices=REVISIONS, default="UD-Q2_K_XL")
     ap.add_argument("--host-pool", help="control: auto, off or fixed MiB")
     ap.add_argument("--width", type=int, choices=(2048, 3072, 4096, 6144, 8192), help="control: prompt batch width without --budget")
     ap.add_argument("--monitor", action="store_true", help="sample outside CPU and memory every five seconds")
@@ -286,7 +293,7 @@ def main():
         options.extend(["--host-pool", a.host_pool])
     if a.width:
         options.extend(["--width", str(a.width)])
-    cmd = [str(server), *options, "--port", str(a.port), "--verbosity", "4"]
+    cmd = [str(server), "--quant", a.quant, *options, "--port", str(a.port), "--verbosity", "4"]
     limit = gpu_meter.check_limit(a.max_power_w)
     if a.cpu_power:
         gpu_meter.cpu_energy()

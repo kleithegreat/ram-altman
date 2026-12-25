@@ -43,11 +43,11 @@ while (( $# )); do
             EXTRA_FLAGS+=(--fit on --verbosity 1)
             ;;
         -h|--help)
-            echo "ram-nemochonk [--quant UD-IQ2_XXS|UD-Q2_K_XL] [--width 256|1024|2048|3072|4096|6144|8192] [--long|--context N|--budget N] [--host-pool auto|off|MIB] [--direct-io|--no-direct-io] [--plan] [llama-server options]"
+            echo "ram-nemochonk [--quant UD-IQ2_XXS|UD-Q2_K_XL|GSQ-RCO-IQ2_S] [--width 256|1024|2048|3072|4096|6144|8192] [--long|--context N|--budget N] [--host-pool auto|off|MIB] [--direct-io|--no-direct-io] [--plan] [llama-server options]"
             echo "--budget selects the smallest known profile for prompt + tools + output, with a conservative automatic pool (experimental)"
             echo "--plan starts the server with upstream fitting enabled; it is not a dry run"
             echo "Default model store: \$HOME/.magnitude/models/hub/models--unsloth--NemoChonk-Nano-95B-A7B-Preview-GGUF/"
-            echo "Defaults: 127.0.0.1:18080, 65536 Q8_0 KV (--long: 204800), b/ub 4096 (--budget 32769..65536: 6144), temp 1.0, top_p 1.0, min_p 0.005"
+            echo "Defaults: 127.0.0.1:18080, 65536 Q8_0 KV (--long: 204800), b/ub 4096 (--budget 32769..65536: 6144), temp 1.0, top_k 40, top_p 1.0, min_p 0.005"
             echo "Expert cache targets 9.5 GiB total VRAM including desktop; generation borrows the prompt scratch back"
             echo "Host pool: pinned memory for experts; auto takes the available memory minus 4 GiB, at most 22 GiB (20 GiB with --long), or none below 20 GiB; small pools (8192) are slower than off"
             echo "Default pool: leaves RAM_RESERVE_MIB (1792) of system memory available, 29.5 GiB in use on a 32 GB host"
@@ -66,8 +66,8 @@ if [[ -n "$BUDGET" ]]; then
         echo "--budget must be 1..204800 positions" >&2
         exit 2
     fi
-    if [[ "$CTX" != 65536 || -n "$WIDTH" || "$QUANT" != UD-Q2_K_XL || -n "${LLAMA_MOE_CACHE_BORROW_MIB:-}" || ${#EXTRA_FLAGS[@]} != 0 ]]; then
-        echo "--budget requires the standard UD-Q2_K_XL profiles without --long, --context, --plan, --width or borrow overrides" >&2
+    if [[ "$CTX" != 65536 || -n "$WIDTH" || ! "$QUANT" =~ ^(UD-Q2_K_XL|GSQ-RCO-IQ2_S)$ || -n "${LLAMA_MOE_CACHE_BORROW_MIB:-}" || ${#EXTRA_FLAGS[@]} != 0 ]]; then
+        echo "--budget requires the standard UD-Q2_K_XL or GSQ-RCO-IQ2_S profiles without --long, --context, --plan, --width or borrow overrides" >&2
         exit 2
     fi
     for arg in "$@"; do
@@ -81,9 +81,12 @@ if [[ -n "$BUDGET" ]]; then
 fi
 if (( ! ${#EXTRA_FLAGS[@]} )); then EXTRA_FLAGS+=(--fit off); fi
 
-# Same revision as engines/nemochonk/fetch.
-REV=230bd63684ec5070de38c6feecec8ce2767de429
-SNAPSHOT="$HOME/.magnitude/models/hub/models--unsloth--NemoChonk-Nano-95B-A7B-Preview-GGUF/snapshots/$REV"
+# Same revisions as engines/nemochonk/fetch.
+case "$QUANT" in
+    GSQ-RCO-*) SNAPSHOT=models--ISTA-DASLab--NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF/snapshots/e91443894077fb5c48c426c242fe05e277bf9137 ;;
+    *)         SNAPSHOT=models--unsloth--NemoChonk-Nano-95B-A7B-Preview-GGUF/snapshots/230bd63684ec5070de38c6feecec8ce2767de429 ;;
+esac
+SNAPSHOT="$HOME/.magnitude/models/hub/$SNAPSHOT"
 if [[ -z "${MODEL:-}" ]]; then
     MODEL="$SNAPSHOT/NemoChonk-Nano-95B-A7B-Preview-$QUANT.gguf"
 fi
@@ -140,6 +143,7 @@ profile() { # estimated non-cache use and scratch loan of a prompt width, MiB
         204800/4096) BASE_MIB=8544 BORROW_MIB=3308 ;;
         *) echo "Unknown profile $CTX/$1: 65536 takes width 256, 1024, 2048, 4096, 6144 or 8192; 131072 takes 3072, 4096 or 6144; 204800 takes 2048, 3072 or 4096" >&2; exit 2 ;;
     esac
+    if [[ "$QUANT" == GSQ-RCO-IQ2_S ]]; then BASE_MIB=$((BASE_MIB - 880)); fi # smaller dense layers
 }
 if [[ -z "$WIDTH" ]]; then
     widths=(4096 3072) # the next one if the desktop leaves too little VRAM
@@ -185,5 +189,5 @@ exec "$(dirname "$0")/llama-server" -m "$MODEL" \
     --n-cpu-moe 40 "${CACHE_FLAGS[@]}" \
     --load-mode mmap --no-repack -ngl 99 -fa on -t 6 \
     --cache-ram 0 --no-cache-idle-slots --no-context-shift \
-    --temp 1.0 --top-p 1.0 --min-p 0.005 \
+    --temp 1.0 --top-k 40 --top-p 1.0 --min-p 0.005 \
     "${EXTRA_FLAGS[@]}" "$@"
