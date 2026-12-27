@@ -25,8 +25,15 @@ case "$QUANT" in
         SIZE=34051706464
         SHA=b069ce9b8cccaf8d7fd03c632e9558d175b5d6b530da5990813cab950755816d
         ;;
+    Uncensored-GSQ-RCO-IQ2_S)
+        REV=f6c90266dd2b4d1124bef0f4a921accab38e2edb
+        REPO=Abiray/NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-GGUF
+        FILE=NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-IQ2_S.gguf
+        SIZE=34279095904
+        SHA=531d9f748beecf98b5229b24d6137839013acef7d294c3d928ad03f808be0e07
+        ;;
     *)
-        echo "usage: $0 <UD-IQ2_XXS|UD-Q2_K_XL|GSQ-RCO-IQ2_S> [dest_dir]" >&2
+        echo "usage: $0 <UD-IQ2_XXS|UD-Q2_K_XL|GSQ-RCO-IQ2_S|Uncensored-GSQ-RCO-IQ2_S> [dest_dir]" >&2
         exit 1
         ;;
 esac

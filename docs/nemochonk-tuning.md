@@ -67,6 +67,8 @@ Larger pools used to swap because of leftovers. Loading weights to the GPU left 
 
 `engines/nemochonk/fetch GSQ-RCO-IQ2_S`, then `nix run .#nemochonk`. **Now the default** (opt back into `UD-Q2_K_XL` with `--quant UD-Q2_K_XL`). The [ISTA-DASLab build](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF) (revision `e9144389…`) has 27.9 GiB of experts instead of 32.0 and 0.9 GiB less of other weights.
 
+**Optional [Abiray build](https://huggingface.co/Abiray/NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-GGUF/tree/f6c90266dd2b4d1124bef0f4a921accab38e2edb):** `engines/nemochonk/fetch Uncensored-GSQ-RCO-IQ2_S`, then `nix run .#nemochonk -- --uncensored`. This is shorthand for `--quant Uncensored-GSQ-RCO-IQ2_S`. The GGUF headers match on the embedded chat template and all 56 routed-expert tensor layouts. The launcher budgets 224 MiB extra for the 217 MiB increase in dense weights. The ISTA measurements below apply only to the default.
+
 [One session each](../results/nemochonk-iq2s-sessions.jsonl), 24 December, engine with patches up to `0014`, seed 42, equal pools per row, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005, no speculation, 320 W, 3200 MT/s, `gpu_unlock` off:
 
 | Prompt / slot | Import s, UD-Q2_K_XL | IQ2_S | Replies tok/s, UD-Q2_K_XL | IQ2_S | Checks, IQ2_S |

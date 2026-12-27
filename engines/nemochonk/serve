@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-QUANT=GSQ-RCO-IQ2_S
+QUANT=""
 DIRECT_IO=""
 HOST_POOL=auto
 WIDTH=""
@@ -10,9 +10,14 @@ BUDGET=""
 EXTRA_FLAGS=()
 while (( $# )); do
     case "$1" in
-        --quant)
-            QUANT="$2"
-            shift
+        --quant|--uncensored)
+            [[ -z "$QUANT" ]] || { echo "Choose only one model with --quant or --uncensored" >&2; exit 2; }
+            if [[ "$1" == --uncensored ]]; then
+                QUANT=Uncensored-GSQ-RCO-IQ2_S
+            else
+                QUANT="${2:?--quant requires a model variant}"
+                shift
+            fi
             ;;
         --direct-io)
             DIRECT_IO=1
@@ -43,7 +48,8 @@ while (( $# )); do
             EXTRA_FLAGS+=(--fit on --verbosity 1)
             ;;
         -h|--help)
-            echo "ram-nemochonk [--quant UD-IQ2_XXS|UD-Q2_K_XL|GSQ-RCO-IQ2_S] [--width 256|1024|2048|3072|4096|6144|8192] [--long|--context N|--budget N] [--host-pool auto|off|MIB] [--direct-io|--no-direct-io] [--plan] [llama-server options]"
+            echo "ram-nemochonk [--uncensored|--quant NAME] [--width 256|1024|2048|3072|4096|6144|8192] [--long|--context N|--budget N] [--host-pool auto|off|MIB] [--direct-io|--no-direct-io] [--plan] [llama-server options]"
+            echo "--quant: GSQ-RCO-IQ2_S (default), Uncensored-GSQ-RCO-IQ2_S (Abiray, shorthand --uncensored), UD-IQ2_XXS or UD-Q2_K_XL"
             echo "--budget selects the smallest known profile for prompt + tools + output, with a conservative automatic pool (experimental)"
             echo "--plan starts the server with upstream fitting enabled; it is not a dry run"
             echo "Default model store: \$HOME/.magnitude/models/hub/models--ISTA-DASLab--NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF/ (default GSQ-RCO-IQ2_S; --quant UD-Q2_K_XL uses the unsloth store)"
@@ -60,14 +66,15 @@ while (( $# )); do
     esac
     shift
 done
+QUANT=${QUANT:-GSQ-RCO-IQ2_S}
 
 if [[ -n "$BUDGET" ]]; then
     if [[ ! "$BUDGET" =~ ^[1-9][0-9]{0,5}$ ]] || (( BUDGET > 204800 )); then
         echo "--budget must be 1..204800 positions" >&2
         exit 2
     fi
-    if [[ "$CTX" != 65536 || -n "$WIDTH" || ! "$QUANT" =~ ^(UD-Q2_K_XL|GSQ-RCO-IQ2_S)$ || -n "${LLAMA_MOE_CACHE_BORROW_MIB:-}" || ${#EXTRA_FLAGS[@]} != 0 ]]; then
-        echo "--budget requires the standard UD-Q2_K_XL or GSQ-RCO-IQ2_S profiles without --long, --context, --plan, --width or borrow overrides" >&2
+    if [[ "$CTX" != 65536 || -n "$WIDTH" || ! "$QUANT" =~ ^(UD-Q2_K_XL|(Uncensored-)?GSQ-RCO-IQ2_S)$ || -n "${LLAMA_MOE_CACHE_BORROW_MIB:-}" || ${#EXTRA_FLAGS[@]} != 0 ]]; then
+        echo "--budget requires UD-Q2_K_XL or either GSQ-RCO-IQ2_S profile without --long, --context, --plan, --width or borrow overrides" >&2
         exit 2
     fi
     for arg in "$@"; do
@@ -83,6 +90,7 @@ if (( ! ${#EXTRA_FLAGS[@]} )); then EXTRA_FLAGS+=(--fit off); fi
 
 # Same revisions as engines/nemochonk/fetch.
 case "$QUANT" in
+    Uncensored-GSQ-RCO-IQ2_S) SNAPSHOT=models--Abiray--NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-GGUF/snapshots/f6c90266dd2b4d1124bef0f4a921accab38e2edb ;;
     GSQ-RCO-*) SNAPSHOT=models--ISTA-DASLab--NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF/snapshots/e91443894077fb5c48c426c242fe05e277bf9137 ;;
     *)         SNAPSHOT=models--unsloth--NemoChonk-Nano-95B-A7B-Preview-GGUF/snapshots/230bd63684ec5070de38c6feecec8ce2767de429 ;;
 esac
@@ -143,7 +151,10 @@ profile() { # estimated non-cache use and scratch loan of a prompt width, MiB
         204800/4096) BASE_MIB=8544 BORROW_MIB=3308 ;;
         *) echo "Unknown profile $CTX/$1: 65536 takes width 256, 1024, 2048, 4096, 6144 or 8192; 131072 takes 3072, 4096 or 6144; 204800 takes 2048, 3072 or 4096" >&2; exit 2 ;;
     esac
-    if [[ "$QUANT" == GSQ-RCO-IQ2_S ]]; then BASE_MIB=$((BASE_MIB - 880)); fi # smaller dense layers
+    case "$QUANT" in
+        GSQ-RCO-IQ2_S) BASE_MIB=$((BASE_MIB - 880)) ;;
+        Uncensored-GSQ-RCO-IQ2_S) BASE_MIB=$((BASE_MIB - 880 + 224)) ;; # 217 MiB more dense weights
+    esac
 }
 if [[ -z "$WIDTH" ]]; then
     widths=(4096 3072) # the next one if the desktop leaves too little VRAM

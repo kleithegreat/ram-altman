@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class Sizing(unittest.TestCase):
-    def serve(self, *args, vram=9601, ram=29800, **env):
+    def serve(self, *args, vram=9601, ram=29800, snapshot=None, **env):
         with TemporaryDirectory() as name:
             d = Path(name)
             text = (ROOT / "engines/nemochonk/serve").read_text()
@@ -20,7 +20,13 @@ class Sizing(unittest.TestCase):
             (d / "serve").write_text(text.replace("/proc/meminfo", str(d / "meminfo")))
             for lib in ("vram.sh", "model-lock.sh"):
                 shutil.copy(ROOT / "tools" / lib, d / lib)
-            (d / "model.gguf").touch()
+            if snapshot:
+                model = d / ".magnitude/models/hub" / snapshot
+                model.parent.mkdir(parents=True)
+                model.touch()
+            else:
+                (d / "model.gguf").touch()
+                env["MODEL"] = str(d / "model.gguf")
             (d / "nvidia-smi").write_text(f"#!/bin/sh\necho '10240, {vram}'\n")
             (d / "llama-server").write_text(
                 '#!/bin/sh\necho "pool=${LLAMA_MOE_CACHE_HOST_MIB:-off} borrow=$LLAMA_MOE_CACHE_BORROW_MIB guess=${LLAMA_MOE_CACHE_GUESS:-} prefetch=${LLAMA_MOE_CACHE_PREFETCH:-} whole=${LLAMA_MOE_CACHE_HOST_WHOLE:-} $*"\n')
@@ -28,8 +34,7 @@ class Sizing(unittest.TestCase):
                 (d / stub).chmod(0o755)
             return subprocess.run(
                 ["bash", str(d / "serve"), *args], capture_output=True, text=True,
-                env={"PATH": f"{d}:{os.environ['PATH']}", "HOME": name, "XDG_RUNTIME_DIR": name,
-                     "MODEL": str(d / "model.gguf"), **env})
+                env={"PATH": f"{d}:{os.environ['PATH']}", "HOME": name, "XDG_RUNTIME_DIR": name, **env})
 
     def sizes(self, *args, **kw):
         row = self.serve(*args, **kw)
@@ -77,6 +82,22 @@ class Sizing(unittest.TestCase):
         row = self.serve()
         self.assertEqual(row.returncode, 0, row.stderr)
         self.assertIn("guess=16 prefetch=3 whole=6", row.stdout)
+
+    def test_uncensored_is_opt_in(self):
+        stock = ("models--ISTA-DASLab--NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF/"
+                 "snapshots/e91443894077fb5c48c426c242fe05e277bf9137/"
+                 "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_S.gguf")
+        abiray = ("models--Abiray--NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-GGUF/"
+                  "snapshots/f6c90266dd2b4d1124bef0f4a921accab38e2edb/"
+                  "NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-IQ2_S.gguf")
+        self.assertEqual(self.sizes(snapshot=stock), self.sizes())
+        self.assertIn("fetch Uncensored-GSQ-RCO-IQ2_S", self.serve("--uncensored", snapshot=stock).stderr)
+        self.assertEqual(self.serve("--uncensored", "--quant", "GSQ-RCO-IQ2_S").returncode, 2)
+        for args in ((), ("--long",), ("--budget", "100000")):
+            pool, width, cache = self.sizes(*args, snapshot=stock)
+            for selector in (("--uncensored",), ("--quant", "Uncensored-GSQ-RCO-IQ2_S")):
+                with self.subTest(args=args, selector=selector):
+                    self.assertEqual(self.sizes(*selector, *args, snapshot=abiray), (pool, width, cache - 224))
 
     def test_refuses_without_room(self):
         self.assertNotEqual(self.serve("--quant", "UD-Q2_K_XL", "--long", vram=8000).returncode, 0)

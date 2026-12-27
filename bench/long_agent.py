@@ -256,6 +256,7 @@ def session(a, proc, record, save):
 REVISIONS = {  # pinned in engines/nemochonk/fetch
     "UD-Q2_K_XL": "230bd63684ec5070de38c6feecec8ce2767de429",
     "GSQ-RCO-IQ2_S": "e91443894077fb5c48c426c242fe05e277bf9137",
+    "Uncensored-GSQ-RCO-IQ2_S": "f6c90266dd2b4d1124bef0f4a921accab38e2edb",
 }
 
 

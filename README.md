@@ -5,11 +5,15 @@ Local inference on an i5-11400, RTX 3080 10 GB and [32 GB DDR4-3200](docs/host32
 ## Serve NemoChonk Nano on NixOS
 
 ```sh
-engines/nemochonk/fetch UD-Q2_K_XL # only if missing; 38.33 GB
+engines/nemochonk/fetch GSQ-RCO-IQ2_S # only if missing; 34.05 GB
 nix run .#nemochonk                # 65,536 positions; also the default `nix run`
 # Stop that server before using a different profile:
 nix run .#nemochonk -- --long      # 204,800 positions
 nix run .#nemochonk -- --budget N  # smallest profile that holds N positions, including the reply
+
+# Optional Abiray build (separate download, same server address):
+engines/nemochonk/fetch Uncensored-GSQ-RCO-IQ2_S # only if missing; 34.28 GB
+nix run .#nemochonk -- --uncensored             # also accepts --long or --budget N
 ```
 
 Open [Llama Chat](http://127.0.0.1:18080/) or use model `nemochonk` at `http://127.0.0.1:18080/v1` (OpenAI) or `http://127.0.0.1:18080` (Anthropic). The launcher sizes itself for [9.5 GiB of VRAM](docs/long-agent.md#vram-target) and [29.5 GiB of RAM](docs/nemochonk-tuning.md#ram-target) in use, including the desktop. See [settings, memory tradeoffs and measurements](docs/nemochonk-tuning.md). Run **one server at a time**.
