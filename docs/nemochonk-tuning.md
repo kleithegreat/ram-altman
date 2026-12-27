@@ -69,6 +69,8 @@ Larger pools used to swap because of leftovers. Loading weights to the GPU left 
 
 **Optional [Abiray build](https://huggingface.co/Abiray/NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-GGUF/tree/f6c90266dd2b4d1124bef0f4a921accab38e2edb):** `engines/nemochonk/fetch Uncensored-GSQ-RCO-IQ2_S`, then `nix run .#nemochonk -- --uncensored`. This is shorthand for `--quant Uncensored-GSQ-RCO-IQ2_S`. The GGUF headers match on the embedded chat template and all 56 routed-expert tensor layouts. The launcher budgets 224 MiB extra for the 217 MiB increase in dense weights. The ISTA measurements below apply only to the default.
 
+[Abiray smoke test](../results/nemochonk-abiray-iq2s-smoke.jsonl), 27 December: revision `f6c90266…`, patches through `0017`, `--width 2048`, 8,051 prompt tokens in a 65,536 slot, embedded template, seed 42, temperature 1 / top-p 1 / top-k 40 / min-p .005, Q8_0 KV, no PLE or speculation, fresh server with OS cache retained. All five turns passed, including 11/11 repair cases and rewind. Minimum free VRAM was 596 MiB. Outside CPU p95 reached 11.6% (limit 8%), so exclude this run from timing comparisons.
+
 [One session each](../results/nemochonk-iq2s-sessions.jsonl), 24 December, engine with patches up to `0014`, seed 42, equal pools per row, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005, no speculation, 320 W, 3200 MT/s, `gpu_unlock` off:
 
 | Prompt / slot | Import s, UD-Q2_K_XL | IQ2_S | Replies tok/s, UD-Q2_K_XL | IQ2_S | Checks, IQ2_S |
