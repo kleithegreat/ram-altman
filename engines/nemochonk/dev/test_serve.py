@@ -60,15 +60,15 @@ class Sizing(unittest.TestCase):
         for args, vram, width in ((("--quant", "UD-Q2_K_XL"), 9601, 4096),
                                   (("--quant", "UD-Q2_K_XL", "--budget", "65536"), 9601, 6144),
                                   (("--quant", "UD-Q2_K_XL", "--long"), 9601, 2048),
-                                  (("--quant", "UD-Q2_K_XL", "--long"), 9100, 1024),
                                   (("--quant", "UD-Q2_K_XL", "--context", "204800"), 9601, 4096),
                                   (("--quant", "UD-Q2_K_XL", "--context", "204800"), 7900, 3072),
                                   (("--quant", "UD-Q2_K_XL", "--context", "204800"), 7600, 2048),
                                   (("--quant", "UD-Q2_K_XL", "--context", "131072"), 7600, 3072),
-                                  (("--long",), 9601, 512),
-                                  (("--long",), 9520, 256),
-                                  (("--context", "720896"), 9601, 1024),
-                                  (("--context", "720896"), 9200, 256),
+                                  (("--long",), 9601, 2048),
+                                  (("--long",), 9200, 1024),
+                                  (("--long",), 8950, 512),
+                                  (("--context", "720896"), 9601, 2048),
+                                  (("--context", "720896"), 9000, 1024),
                                   (("--context", "204800"), 9601, 4096),
                                   (("--context", "204800"), 7000, 3072)):
             with self.subTest(args=args, vram=vram):
@@ -113,13 +113,13 @@ class Sizing(unittest.TestCase):
         row = self.serve("--uncensored", "--long", snapshot=abiray)
         self.assertEqual(row.returncode, 0, row.stderr)
         self.assertIn("-c 720896 ", row.stdout)
-        self.assertEqual(self.sizes("--uncensored", "--long", snapshot=abiray)[1], 1024)
-        self.assertEqual(self.sizes("--uncensored", "--long", snapshot=abiray, vram=9400)[1], 256)
+        self.assertEqual(self.sizes("--uncensored", "--long", snapshot=abiray)[1], 2048)
+        self.assertEqual(self.sizes("--uncensored", "--long", snapshot=abiray, vram=9000)[1], 1024)
 
     def test_refuses_without_room(self):
         self.assertNotEqual(self.serve("--quant", "UD-Q2_K_XL", "--long", vram=8800).returncode, 0)
         self.assertNotEqual(self.serve("--quant", "UD-Q2_K_XL", "--context", "204800", "--width", "4096", vram=7600).returncode, 0)
-        self.assertNotEqual(self.serve("--long", vram=9400).returncode, 0)
+        self.assertNotEqual(self.serve("--long", vram=8800).returncode, 0)
         self.assertNotEqual(self.serve("--context", "204800", vram=6000).returncode, 0)
 
 

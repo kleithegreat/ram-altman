@@ -38,7 +38,7 @@ while (( $# )); do
             LONG=1
             ;;
         --context)
-            CTX="${2:?--context requires 65536, 131072, 204800, 262144, 327680, 393216, 458752, 524288, 589824, 655360, 720896 or 786432}"
+            CTX="${2:?--context requires 65536, 131072, 204800, 262144, 327680, 393216, 458752, 524288, 589824, 655360, 720896, 786432, 851968 or 917504}"
             shift
             ;;
         --budget)
@@ -168,24 +168,30 @@ profile() { # estimated non-cache use and scratch loan of a prompt width, MiB
         131072/6144) BASE_MIB=7364 BORROW_MIB=2607 ;;
         204800/2048) BASE_MIB=6454 BORROW_MIB=1315 ;;
         204800/3072) BASE_MIB=6758 BORROW_MIB=1619 ;;
-        204800/4096) BASE_MIB=7080 BORROW_MIB=1941 ;;
+        204800/4096) BASE_MIB=7107 BORROW_MIB=1993 ;;
         262144/2048) BASE_MIB=6586 BORROW_MIB=1315 ;;
         262144/4096) BASE_MIB=7390 BORROW_MIB=1942 ;;
         327680/2048) BASE_MIB=6926 BORROW_MIB=1315 ;;
         393216/2048) BASE_MIB=7380 BORROW_MIB=1429 ;;
         458752/2048) BASE_MIB=7800 BORROW_MIB=1509 ;;
         524288/1024) BASE_MIB=7942 BORROW_MIB=1372 ;;
-        524288/2048) BASE_MIB=8224 BORROW_MIB=1590 ;;
+        524288/2048) BASE_MIB=7915 BORROW_MIB=1286 ;;
+        524288/4096) BASE_MIB=8771 BORROW_MIB=1994 ;;
         589824/1024) BASE_MIB=8354 BORROW_MIB=1444 ;;
         589824/2048) BASE_MIB=8644 BORROW_MIB=1670 ;;
         655360/1024) BASE_MIB=8766 BORROW_MIB=1517 ;;
-        655360/2048) BASE_MIB=9064 BORROW_MIB=1751 ;;
+        655360/2048) BASE_MIB=8619 BORROW_MIB=1311 ;;
+        655360/4096) BASE_MIB=9401 BORROW_MIB=1945 ;;
         720896/256)  BASE_MIB=8940 BORROW_MIB=1380 ;;
-        720896/1024) BASE_MIB=9180 BORROW_MIB=1589 ;;
-        720896/2048) BASE_MIB=9485 BORROW_MIB=1831 ;;
+        720896/1024) BASE_MIB=8595 BORROW_MIB=1007 ;;
+        720896/2048) BASE_MIB=8963 BORROW_MIB=1311 ;;
         786432/256)  BASE_MIB=9358 BORROW_MIB=1458 ;;
-        786432/512)  BASE_MIB=9427 BORROW_MIB=1528 ;;
-        *) echo "Unknown profile $CTX/$1: 65536 takes 256, 1024, 2048, 4096, 6144 or 8192; 131072 takes 3072, 4096 or 6144; 204800 takes 2048, 3072 or 4096; 262144 takes 2048 or 4096; 327680..458752 take 2048; 524288..655360 take 1024 or 2048; 720896 takes 256, 1024 or 2048; 786432 takes 256 or 512" >&2; exit 2 ;;
+        786432/512)  BASE_MIB=8727 BORROW_MIB=830 ;;
+        786432/1024) BASE_MIB=8937 BORROW_MIB=1008 ;;
+        786432/2048) BASE_MIB=9295 BORROW_MIB=1312 ;;
+        851968/1024) BASE_MIB=9267 BORROW_MIB=1008 ;;
+        917504/512)  BASE_MIB=9397 BORROW_MIB=830 ;;
+        *) echo "Unknown profile $CTX/$1: 65536 takes 256..8192; 131072 takes 3072..6144; 204800 takes 2048..4096; 262144 takes 2048 or 4096; 327680..458752 take 2048; 524288/655360 take 1024, 2048 or 4096; 589824 takes 1024 or 2048; 720896 takes 256, 1024 or 2048; 786432 takes 256, 512, 1024 or 2048; 851968 takes 1024; 917504 takes 512" >&2; exit 2 ;;
     esac
     case "$QUANT" in
         GSQ-RCO-IQ2_S) BASE_MIB=$((BASE_MIB - 880)) ;;
@@ -202,9 +208,13 @@ if [[ -z "$WIDTH" ]]; then
         204800) widths=(4096 3072 2048) ;;
         262144) widths=(4096 2048) ;;
         327680|393216|458752) widths=(2048) ;;
-        524288|589824|655360) widths=(2048 1024) ;;
-        720896) widths=(1024 256) ;;
-        786432) widths=(512 256) ;;
+        524288) widths=(4096 2048 1024) ;;
+        589824) widths=(2048 1024) ;;
+        655360) widths=(4096 2048 1024) ;;
+        720896) widths=(2048 1024 256) ;;
+        786432) widths=(2048 1024 512 256) ;;
+        851968) widths=(1024) ;;
+        917504) widths=(512) ;;
         *) widths=(4096 3072) ;;
     esac
     for WIDTH in "${widths[@]}"; do

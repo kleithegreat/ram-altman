@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Mon, 28 Dec 2026 10:11:02 -0500
+Subject: [PATCH] nemochonk: bound compact indexer score slices and tree-concat
+ top-k
+
+
+diff --git a/src/llama-compact-mask.h b/src/llama-compact-mask.h
+index b1eee01..aa59c45 100644
+--- a/src/llama-compact-mask.h
++++ b/src/llama-compact-mask.h
+@@ -2,6 +2,9 @@
+ 
+ #include "ggml.h"
+ 
++#include <algorithm>
++#include <cstdlib>
++
+ namespace llama_compact_mask {
+ 
+ constexpr int64_t group = 512;
+@@ -12,13 +15,48 @@ inline int64_t attention_width(int64_t n_tokens) {
+     return n_tokens > whole_attn ? group : n_tokens;
+ }
+ 
++inline int64_t score_budget_bytes() {
++    static const int64_t bytes = [] {
++        int64_t mib = 128;
++        if (const char * v = std::getenv("LLAMA_NEMOCHONK_INDEXER_SLICE_MIB"); v && *v) {
++            mib = std::max<int64_t>(32, std::min<int64_t>(1024, std::atoll(v)));
++        }
++        return mib * 1024 * 1024;
++    }();
++    return bytes;
++}
++
+ inline int64_t index_slice(int64_t n_kv) {
+-    return n_kv > threshold ? group/2 : group;
++    const int64_t budget = score_budget_bytes();
++    int64_t s = group;
++    while (s > 16 && n_kv > 0 && n_kv * s * 4 > budget) {
++        s /= 2;
++    }
++    return s;
++}
++
++// Largest n_kv < total where index_slice(n_kv) doubles, giving the worst-case score table size.
++inline uint32_t peak_index_n_kv(uint32_t total) {
++    const int64_t s = index_slice(total);
++    if (s >= group) {
++        return 0;
++    }
++    const int64_t prev_max = score_budget_bytes() / (4 * (s * 2));
++    if (prev_max <= 0 || (uint32_t) prev_max >= total) {
++        return 0;
++    }
++    return (uint32_t) (prev_max / 256 * 256);
+ }
+ 
+-// Subdivide only within an original group, keeping both parts on the tiled indexer.
++// Cap at limit while keeping subdivided chunks >= 8 and aligned to the tiled indexer.
+ inline int64_t slice_width(int64_t remaining, int64_t limit) {
+-    return remaining <= limit ? remaining : ((remaining + 15)/16)*8;
++    if (remaining <= limit) {
++        return remaining;
++    }
++    if (remaining >= limit + 8) {
++        return limit;
++    }
++    return ((remaining + 15) / 16) * 8;
+ }
+ 
+ inline ggml_tensor * indexer(ggml_context * ctx, ggml_tensor * q, ggml_tensor * keys, ggml_tensor * weights,
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 65187eb..75fa138 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1149,8 +1149,10 @@ void llama_context::sched_reserve() {
+                 }
+             };
+             const auto * hybrid = static_cast<const llama_memory_hybrid_idx_context *>(mctx.get());
+-            if (hybrid->get_attn()->get_n_kv() > llama_compact_mask::threshold && n_tokens > llama_compact_mask::group/2) {
+-                llama_memory_hybrid_idx_context prefix(static_cast<llama_memory_hybrid_idx *>(memory.get()), llama_compact_mask::threshold);
++            const uint32_t total_kv = hybrid->get_attn()->get_n_kv();
++            const uint32_t peak_kv = llama_compact_mask::peak_index_n_kv(total_kv);
++            if (peak_kv > 0 && n_tokens > llama_compact_mask::index_slice(total_kv)) {
++                llama_memory_hybrid_idx_context prefix(static_cast<llama_memory_hybrid_idx *>(memory.get()), peak_kv);
+                 probe(n_tokens, &prefix);
+                 if (n_tokens > llama_compact_mask::whole_attn) {
+                     probe(llama_compact_mask::whole_attn, &prefix);
+@@ -3333,6 +3335,10 @@ uint32_t llama_context::graph_max_nodes() const {
+         res += 32u*model.hparams.n_layer_all;
+     }
+ 
++    if (model.arch == LLM_ARCH_NEMOCHONK) {
++        res += 8u * std::max<uint32_t>(1u, cparams.n_ubatch / 16u) * 8u;
++    }
++
+     // a quantized KV cache may rotate Q and K (K cache) and V and the attention output (V cache) of each layer,
+     // 3 nodes per rotation plus the rotation matrices, which the per-tensor estimate above does not cover for
+     // models with few tensors per layer (e.g. fused QKV)
+diff --git a/src/models/nemochonk.cpp b/src/models/nemochonk.cpp
+index 23afcaa..85d0011 100644
+--- a/src/models/nemochonk.cpp
++++ b/src/models/nemochonk.cpp
+@@ -537,7 +537,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_indexer_top_k(llm_graph_input_
+         }
+         mask = device_mask;
+     }
+-    ggml_tensor * indices = nullptr;
++    std::vector<ggml_tensor *> parts;
+     for (int64_t i = 0; i < tokens;) {
+         const int64_t n = llama_compact_mask::slice_width(std::min(group - i%group, tokens - i), slice);
+         auto * q_i = q;
+@@ -553,10 +553,28 @@ ggml_tensor * llama_model_nemochonk::graph::build_indexer_top_k(llm_graph_input_
+                 llama_compact_mask::indexer(ctx0, q_i, keys, w_i, causal.device_cell_pos, m_i);
+         cb(scores, "indexer_score", il);
+         auto * top = ggml_top_k(ctx0, scores, hparams.indexer_top_k);
+-        indices = indices ? ggml_concat(ctx0, indices, top, 1) : top;
+-        ggml_build_forward_expand(gf, indices);
++        ggml_build_forward_expand(gf, top);
++        parts.push_back(top);
+         i += n;
+     }
++    while (parts.size() > 1) {
++        std::vector<ggml_tensor *> next;
++        next.reserve((parts.size() + 1) / 2);
++        for (size_t j = 0; j < parts.size(); j += 2) {
++            if (j + 1 < parts.size()) {
++                auto * merged = ggml_concat(ctx0, parts[j], parts[j + 1], 1);
++                ggml_build_forward_expand(gf, merged);
++                next.push_back(merged);
++            } else {
++                next.push_back(parts[j]);
++            }
++        }
++        parts.swap(next);
++    }
++    ggml_tensor * indices = parts.empty() ? nullptr : parts[0];
++    if (indices) {
++        ggml_build_forward_expand(gf, indices);
++    }
+     cb(indices, "indexer_top_k", il);
+     return indices;
+ }

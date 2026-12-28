@@ -1,0 +1,414 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Mon, 28 Dec 2026 10:31:11 -0500
+Subject: [PATCH] cuda: SM86 direct Q8_0 sparse MMA prefill attention
+
+
+diff --git a/ggml/src/ggml-cuda/fattn-sparse-prefill.cu b/ggml/src/ggml-cuda/fattn-sparse-prefill.cu
+new file mode 100644
+index 0000000..787b4ea
+--- /dev/null
++++ b/ggml/src/ggml-cuda/fattn-sparse-prefill.cu
+@@ -0,0 +1,270 @@
++#include "fattn.cuh"
++#include "cp-async.cuh"
++#include "mma.cuh"
++
++namespace ggml_cuda_sparse_prefill {
++
++constexpr int nwarps = 8;
++constexpr int nkeys  = 64;
++constexpr int stride = (256 + 8)/2;
++
++struct sparse_input {
++    const char * data;
++    size_t nb0, nb1;
++};
++
++#ifdef AMPERE_MMA_AVAILABLE
++
++using namespace ggml_cuda_mma;
++
++struct alignas(16) sparse_shared {
++    half2 q[16][stride];
++    half2 kv[nkeys][stride];
++    half2 p[16][nkeys/2 + 4];
++    float2 score[16][nkeys/2];
++    float rescale[16];
++    float inv_sum[16];
++    int keys[nkeys];
++    int counts[2][nwarps];
++};
++
++static_assert(sizeof(sparse_shared) <= 48*1024, "exceeds static shared memory limit");
++
++// Each warp stages eight compressed rows in the space for their expanded values.
++static __device__ __forceinline__ void gather(sparse_shared & s, sparse_input src, int valid) {
++    constexpr int row_bytes = 8*sizeof(block_q8_0);
++    static_assert(row_bytes == 17*16, "unexpected Q8_0 layout");
++    const int lane = threadIdx.x;
++    const int base = 8*threadIdx.y;
++    if (src.nb0 == sizeof(block_q8_0) && ((uintptr_t(src.data) | src.nb1) & 15) == 0) {
++#pragma unroll
++        for (int i = 0; i < 8; ++i) {
++            const int row = base + i;
++            if (lane < row_bytes/16) {
++                int4 * dst = (int4 *) s.kv[row] + lane;
++                if (row < valid) {
++                    cp_async_cg_16<0>(ggml_cuda_cvta_generic_to_shared(dst), src.data + s.keys[row]*src.nb1 + lane*16);
++                } else {
++                    *dst = make_int4(0, 0, 0, 0);
++                }
++            }
++        }
++    } else {
++        for (int i = 0; i < 8; ++i) {
++            const int row = base + i;
++            for (int j = lane; j < row_bytes/2; j += 32) {
++                const size_t offset = (j/17)*src.nb0 + (j%17)*2;
++                ((uint16_t *) s.kv[row])[j] = row < valid ?
++                    *(const uint16_t *) (src.data + s.keys[row]*src.nb1 + offset) : 0;
++            }
++        }
++    }
++}
++
++static __device__ __forceinline__ void expand_q8(sparse_shared & s) {
++    cp_async_wait_all();
++    __syncwarp();
++    const int lane = threadIdx.x;
++#pragma unroll
++    for (int i = 0; i < 8; ++i) {
++        half2 * row = s.kv[8*threadIdx.y + i];
++        const block_q8_0 * blocks = (const block_q8_0 *) row;
++        half2 values[4];
++#pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            const block_q8_0 & b = blocks[2*j + lane/16];
++            const uint16_t pair = ((const uint16_t *) b.qs)[lane%16];
++            // Biased bytes in FP16 mantissas represent 1152 + signed byte exactly.
++            const uint32_t bits = __byte_perm(pair ^ 0x8080u, 0x64u, 0x4140);
++            half2 biased;
++            memcpy(&biased, &bits, sizeof(bits));
++            const half2 q = __hsub2(biased, __float2half2_rn(1152.0f));
++            values[j] = __hmul2(q, __half2half2(b.d));
++        }
++        __syncwarp(); // Read all scales and quants before expanding in place.
++#pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            row[32*j + lane] = values[j];
++        }
++    }
++    __syncwarp();
++}
++
++static __device__ __forceinline__ void attend(
++        sparse_shared & s, sparse_input k, sparse_input v, float scale, int valid,
++        float * maxima, float * sums, tile<16, 16, float> * out) {
++    const int warp = threadIdx.y;
++    const int lane = threadIdx.x;
++    __syncthreads(); // Publish keys and retire the previous P and V tiles.
++    gather(s, k, valid);
++    expand_q8(s);
++
++    tile<16, 8, float> dots;
++#pragma unroll
++    for (int d = 0; d < 256; d += 16) {
++        tile<16, 8, half2> a;
++        tile<8, 8, half2> b;
++        load_ldmatrix(a, &s.q[0][d/2], stride);
++        load_ldmatrix(b, &s.kv[8*warp][d/2], stride);
++        mma(dots, a, b);
++    }
++#pragma unroll
++    for (int i = 0; i < 4; i += 2) {
++        const int h = dots.get_i(i);
++        const int col = 8*warp + dots.get_j(i);
++        // XOR the key group with the head so each quad stores to distinct banks.
++        s.score[h][(col/2) ^ ((h%8)*4)] = make_float2(
++            col     < valid ? dots.x[i]   * scale : -INFINITY,
++            col + 1 < valid ? dots.x[i+1] * scale : -INFINITY);
++    }
++    __syncwarp(); // Only this warp reads these K rows.
++    gather(s, v, valid);
++    __syncthreads();
++
++    // Each warp owns two complete softmax rows while V is in flight.
++#pragma unroll
++    for (int i = 0; i < 2; ++i) {
++        const int h = warp + 8*i;
++        const float2 score = s.score[h][lane ^ (warp*4)];
++        const float m = fmaxf(maxima[i], warp_reduce_max(fmaxf(score.x, score.y)));
++        const float alpha = sums[i] == 0.0f ? 0.0f : __expf(maxima[i] - m);
++        const float x = __expf(score.x - m);
++        const float y = __expf(score.y - m);
++        maxima[i] = m;
++        sums[i] = alpha*sums[i] + warp_reduce_sum(x + y);
++        s.p[h][lane] = __floats2half2_rn(x, y);
++        if (lane == 0) {
++            s.rescale[h] = alpha;
++        }
++    }
++    expand_q8(s);
++    __syncthreads();
++
++    // Each warp owns 32 output columns for all heads.
++#pragma unroll
++    for (int j = 0; j < 2; ++j) {
++#pragma unroll
++        for (int i = 0; i < out[j].ne; ++i) {
++            out[j].x[i] *= s.rescale[out[j].get_i(i)];
++        }
++    }
++#pragma unroll
++    for (int t = 0; t < nkeys; t += 16) {
++        tile<16, 8, half2> a;
++        load_ldmatrix(a, &s.p[0][t/2], nkeys/2 + 4);
++#pragma unroll
++        for (int j = 0; j < 2; ++j) {
++            tile<16, 8, half2> b;
++            load_ldmatrix_trans(b, &s.kv[t][16*warp + 8*j], stride);
++            mma(out[j], a, b);
++        }
++    }
++}
++
++#endif // AMPERE_MMA_AVAILABLE
++
++static __global__ void __launch_bounds__(32*nwarps, 2) sparse_prefill_q8_0(
++        sparse_input q, size_t nbq2, sparse_input k, sparse_input v, sparse_input mask, int nwords,
++        char * dst, size_t nbd0, size_t nbd1, size_t nbd2, float scale) {
++#ifdef AMPERE_MMA_AVAILABLE
++    __shared__ sparse_shared s;
++    const int lane = threadIdx.x;
++    const int warp = threadIdx.y;
++    const int tid  = 32*warp + lane;
++    q.data    += blockIdx.x*q.nb1;
++    mask.data += blockIdx.x*mask.nb1;
++    dst       += blockIdx.x*nbd2;
++#pragma unroll
++    for (int i = tid; i < 16*128; i += 32*nwarps) {
++        const char * pair = q.data + (i/128)*nbq2 + 2*(i%128)*q.nb0;
++        s.q[i/128][i%128] = __floats2half2_rn(*(const float *) pair, *(const float *) (pair + q.nb0));
++    }
++
++    tile<16, 16, float> out[2];
++    float maxima[2] = {-INFINITY, -INFINITY};
++    float sums[2] = {};
++    int pending = 0;
++    constexpr int step = 32*nwarps;
++    uint32_t next = tid < nwords ? *(const uint32_t *) (mask.data + tid*mask.nb0) : 0;
++    for (int base = 0; base < nwords; base += step) {
++        const int word = base + tid;
++        uint32_t bits = next;
++        next = word + step < nwords ? *(const uint32_t *) (mask.data + (word + step)*mask.nb0) : 0;
++        const uint32_t live = __ballot_sync(0xffffffffu, bits != 0);
++        int offset = __popc(live & ((1u << lane) - 1));
++        int count = __popc(live);
++        if (__any_sync(0xffffffffu, bits & (bits - 1))) {
++            const int prefix = warp_prefix_inclusive_sum<int>(__popc(bits));
++            offset = prefix - __popc(bits);
++            count = __shfl_sync(0xffffffffu, prefix, 31);
++        }
++        // Alternate counters so the next window can start before every warp finishes reading.
++        int * counts = s.counts[(base/step)%2];
++        if (lane == 0) {
++            counts[warp] = count;
++        }
++        __syncthreads();
++        int total = pending;
++        offset += pending;
++#pragma unroll
++        for (int i = 0; i < nwarps; ++i) {
++            offset += i < warp ? counts[i] : 0;
++            total += counts[i];
++        }
++
++        // Carry incomplete tiles across windows, retaining unconsumed bits in each lane.
++        for (;;) {
++            while (bits && offset < nkeys) {
++                s.keys[offset++] = 32*word + __ffs(bits) - 1;
++                bits &= bits - 1;
++            }
++            if (total == 0 || (total < nkeys && base + step < nwords)) {
++                pending = total;
++                break;
++            }
++            attend(s, k, v, scale, min(total, nkeys), maxima, sums, out);
++            if (total <= nkeys) {
++                pending = 0;
++                break;
++            }
++            offset -= nkeys;
++            total -= nkeys;
++        }
++    }
++
++    if (lane == 0) {
++#pragma unroll
++        for (int i = 0; i < 2; ++i) {
++            s.inv_sum[warp + 8*i] = sums[i] == 0.0f ? 0.0f : 1.0f/sums[i];
++        }
++    }
++    __syncthreads();
++#pragma unroll
++    for (int j = 0; j < 2; ++j) {
++#pragma unroll
++        for (int i = 0; i < out[j].ne; ++i) {
++            const int h = out[j].get_i(i);
++            const int d = 32*warp + 16*j + out[j].get_j(i);
++            *(float *) (dst + h*nbd1 + d*nbd0) = out[j].x[i]*s.inv_sum[h];
++        }
++    }
++#else
++    GGML_UNUSED_VARS(q, nbq2, k, v, mask, nwords, dst, nbd0, nbd1, nbd2, scale);
++    NO_DEVICE_CODE;
++#endif // AMPERE_MMA_AVAILABLE
++}
++
++} // namespace ggml_cuda_sparse_prefill
++
++void ggml_cuda_flash_attn_ext_sparse_prefill_q8_0(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    using namespace ggml_cuda_sparse_prefill;
++    const auto input = [](const ggml_tensor * t) {
++        return sparse_input{(const char *) t->data, t->nb[0], t->nb[1]};
++    };
++    const ggml_tensor * q = dst->src[0];
++    const ggml_tensor * mask = dst->src[3];
++    sparse_prefill_q8_0<<<q->ne[1], dim3(32, nwarps), 0, ctx.stream()>>>(
++        input(q), q->nb[2], input(dst->src[1]), input(dst->src[2]), input(mask), mask->ne[0],
++        (char *) dst->data, dst->nb[0], dst->nb[1], dst->nb[2], ggml_get_op_params_f32(dst, 0));
++    CUDA_CHECK(cudaGetLastError());
++}
+diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
+index 31a9bf1..892fb88 100644
+--- a/ggml/src/ggml-cuda/fattn.cu
++++ b/ggml/src/ggml-cuda/fattn.cu
+@@ -890,9 +890,9 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
+     return nullptr;
+ }
+ 
+-static bool ggml_cuda_fattn_nemochonk_eligible(const int cc, const ggml_tensor * dst) {
++static bool ggml_cuda_fattn_nemochonk_inputs(const ggml_tensor * dst) {
+ #if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
+-    GGML_UNUSED_VARS(cc, dst);
++    GGML_UNUSED(dst);
+     return false;
+ #else
+     const ggml_tensor * Q    = dst->src[0];
+@@ -900,7 +900,7 @@ static bool ggml_cuda_fattn_nemochonk_eligible(const int cc, const ggml_tensor *
+     const ggml_tensor * V    = dst->src[2];
+     const ggml_tensor * mask = dst->src[3];
+ 
+-    return cc == GGML_CUDA_CC_AMPERE_GA10X && Q->ne[3] == 1 &&
++    return Q->ne[3] == 1 &&
+         Q->ne[0] == 256 && K->ne[0] == 256 && V->ne[0] == 256 && K->ne[1] % FATTN_KQ_STRIDE == 0 &&
+         K->type == V->type && (K->type == GGML_TYPE_Q8_0 || K->type == GGML_TYPE_Q4_0) &&
+         !dst->src[5] && !ggml_flash_attn_ext_bias_is_indexed(dst) &&
+@@ -910,13 +910,13 @@ static bool ggml_cuda_fattn_nemochonk_eligible(const int cc, const ggml_tensor *
+ #endif
+ }
+ 
+-static bool ggml_cuda_fattn_packed_eligible(const int cc, const ggml_tensor * dst) {
++static bool ggml_cuda_fattn_packed_inputs(const ggml_tensor * dst) {
+     const ggml_tensor * Q    = dst->src[0];
+     const ggml_tensor * K    = dst->src[1];
+     const ggml_tensor * V    = dst->src[2];
+     const ggml_tensor * mask = dst->src[3];
+ 
+-    return ggml_cuda_fattn_nemochonk_eligible(cc, dst) && ampere_mma_available(cc) &&
++    return ggml_cuda_fattn_nemochonk_inputs(dst) &&
+         Q->type == GGML_TYPE_F32 && Q->ne[1] > 0 && K->ne[1] > 0 &&
+         K->ne[3] == 1 && V->ne[3] == 1 && K->ne[1] == V->ne[1] && K->ne[2] == V->ne[2] &&
+         !dst->src[4] && !dst->src[6] && !dst->src[7] &&
+@@ -924,6 +924,23 @@ static bool ggml_cuda_fattn_packed_eligible(const int cc, const ggml_tensor * ds
+         mask->view_offs % alignof(uint32_t) == 0 && (uintptr_t) mask->data % alignof(uint32_t) == 0;
+ }
+ 
++static bool ggml_cuda_fattn_packed_eligible(const int cc, const ggml_tensor * dst) {
++    return cc == GGML_CUDA_CC_AMPERE_GA10X && ampere_mma_available(cc) && ggml_cuda_fattn_packed_inputs(dst);
++}
++
++bool ggml_cuda_fattn_sparse_prefill_eligible(const int cc, const ggml_tensor * dst) {
++    // Allocation and CUDA graph capture must agree on whether K/V need F16 scratch.
++    static const bool enabled = [] {
++        const char * value = std::getenv("LLAMA_NEMOCHONK_SPARSE_PREFILL");
++        return !value || std::strcmp(value, "0") != 0;
++    }();
++    const ggml_tensor * Q = dst->src[0];
++    const ggml_tensor * K = dst->src[1];
++    return enabled && cc >= GGML_CUDA_CC_AMPERE && ampere_mma_available(cc) &&
++        dst->op == GGML_OP_FLASH_ATTN_EXT && Q->ne[1] > 1 && Q->ne[2] == 16 &&
++        K->type == GGML_TYPE_Q8_0 && K->ne[2] == 1 && ggml_cuda_fattn_packed_inputs(dst);
++}
++
+ static bool ggml_cuda_fattn_vec_sparse_eligible(const int cc, const ggml_tensor * dst) {
+     const ggml_tensor * mask = dst->src[3];
+     const int64_t n_kv = dst->src[1]->ne[1];
+@@ -934,7 +951,8 @@ static bool ggml_cuda_fattn_vec_sparse_eligible(const int cc, const ggml_tensor
+     if (mask && mask->type == GGML_TYPE_I32) {
+         return ggml_cuda_fattn_packed_eligible(cc, dst);
+     }
+-    return ggml_cuda_fattn_nemochonk_eligible(cc, dst) && mask->type == GGML_TYPE_F16 && mask->ne[0] == n_kv;
++    return cc == GGML_CUDA_CC_AMPERE_GA10X && ggml_cuda_fattn_nemochonk_inputs(dst) &&
++        mask->type == GGML_TYPE_F16 && mask->ne[0] == n_kv;
+ }
+ 
+ bool ggml_cuda_fattn_vec_shall_use_sparse(const int cc, const ggml_tensor * dst) {
+@@ -971,6 +989,7 @@ enum best_fattn_kernel {
+     BEST_FATTN_KERNEL_TILE    = 200,
+     BEST_FATTN_KERNEL_VEC     = 100,
+     BEST_FATTN_KERNEL_MMA_F16 = 400,
++    BEST_FATTN_KERNEL_SPARSE_PREFILL = 500,
+ };
+ 
+ // K/V types for which there is a vector kernel template instance, other kernels convert these to f16:
+@@ -1037,8 +1056,11 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+ 
+     const int cc = ggml_cuda_info().devices[device].cc;
+ 
+-    // Match dense SM86 dispatch for quantized KV, including allocation and the non-sparse VEC control.
+     if (mask && mask->type != GGML_TYPE_F16) {
++        if (ggml_cuda_fattn_sparse_prefill_eligible(cc, dst)) {
++            return BEST_FATTN_KERNEL_SPARSE_PREFILL;
++        }
++        // Match dense SM86 dispatch for quantized KV, including allocation and the non-sparse VEC control.
+         if (!ggml_cuda_fattn_packed_eligible(cc, dst)) {
+             return BEST_FATTN_KERNEL_NONE;
+         }
+@@ -1313,6 +1335,7 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
+             need_f16_K = K->type == GGML_TYPE_F32 || f16_fallback;
+             need_f16_V = V->type == GGML_TYPE_F32 || f16_fallback;
+         } break;
++        case BEST_FATTN_KERNEL_SPARSE_PREFILL:
+         case BEST_FATTN_KERNEL_NONE:
+             break;
+     }
+@@ -1337,6 +1360,13 @@ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst
+         case BEST_FATTN_KERNEL_MMA_F16:
+             ggml_cuda_flash_attn_ext_mma_f16(ctx, dst);
+             break;
++        case BEST_FATTN_KERNEL_SPARSE_PREFILL:
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++            ggml_cuda_flash_attn_ext_sparse_prefill_q8_0(ctx, dst);
++            break;
++#else
++            GGML_ABORT("sparse prefill requires NVIDIA CUDA");
++#endif
+     }
+ }
+ 
+diff --git a/ggml/src/ggml-cuda/fattn.cuh b/ggml/src/ggml-cuda/fattn.cuh
+index 11130f3..61e76c7 100644
+--- a/ggml/src/ggml-cuda/fattn.cuh
++++ b/ggml/src/ggml-cuda/fattn.cuh
+@@ -1,5 +1,9 @@
+ #include "common-context.cuh"
+ 
++bool ggml_cuda_fattn_sparse_prefill_eligible(int cc, const ggml_tensor * dst);
++
++void ggml_cuda_flash_attn_ext_sparse_prefill_q8_0(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
++
+ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+ 
+ bool ggml_cuda_flash_attn_ext_supported(int device, const ggml_tensor * dst);
