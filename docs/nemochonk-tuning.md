@@ -17,7 +17,7 @@ The engine is upstream `e251ff1f` plus two source files and a short patch series
 
 ```sh
 nix run .#nemochonk                          # 65,536 positions, 4096-token prompt batches
-nix run .#nemochonk -- --long                # 204,800 positions
+nix run .#nemochonk -- --long                # 786,432 positions (GSQ-RCO-IQ2_S; 720,896 --uncensored; 524,288 UD-Q2_K_XL)
 RAM_RESERVE_MIB=4096 nix run .#nemochonk     # leaves 2.3 GiB more RAM to the desktop, slower
 nix run .#nemochonk -- --host-pool off       # no pinned memory
 ```
@@ -434,4 +434,52 @@ Patch `0019` (`LLAMA_NEMOCHONK_COMPACT_MASK=1` default) replaces the full `[n_kv
 | `655360/2048` | `1` | OOM → **`1791.01`** | **`122.57`** | `1191` |
 | `786432/1024` | `1` | OOM → **`1702.00`** | **`63.04`** | `599` |
 
-- **180K `long_agent.py` audit** (`cm-180k-on1`, `204,800` slot, `pool=22528`, seed 44, 320 W / 3200 MT/s / `gpu_unlock` off, [`results/nemochonk-compact-mask.jsonl`](../results/nemochonk-compact-mask.jsonl)): `ok=True`, `compute_mib=2641.58`, `cache_mib=766.1`, `min_free_mib=2095` (up from `548 MiB`), `swap=0`, prefill **`129.88 s`** (down from `133.62 s`), 11/11 edit cases, turns 2–5 `response_sha256` identical to Wave 1. Decode was `62.86 / 64.64 / 63.80 / 65.03 / 64.40 tok/s` (vs Wave 1 `62.91–67.12`) because `serve` has not yet lowered `BASE_MIB` to move the reclaimed `~1.5 GiB` into fixed cache slots.
+- **180K `long_agent.py` audit** (`cm-180k-on1`, `204,800` slot, `pool=22528`, seed 44, 320 W / 3200 MT/s / `gpu_unlock` off, [`results/nemochonk-compact-mask.jsonl`](../results/nemochonk-compact-mask.jsonl)): `ok=True`, `compute_mib=2641.58`, `cache_mib=766.1`, `min_free_mib=2095` (up from `548 MiB`), `swap=0`, prefill **`129.88 s`** (down from `133.62 s`), 11/11 edit cases, turns 2–5 `response_sha256` identical to Wave 1. Decode stayed at `62.86 / 64.64 / 63.80 / 65.03 / 64.40 tok/s` until `serve` reclaimed the `~1.5 GiB` into fixed cache slots below.
+
+### Direct `Q8_0` decode indexer, `__ffs` sparse-vec, and split DMA (`0020`–`0022`)
+
+- **Patch `0020`** (`LLAMA_NEMOCHONK_FAST_INDEXER=1` default): SM86 direct 4-head `Q8_0` single-query `lightning-indexer` (0 SMEM, 0 barriers). Synthetic [`wave3_kernel_test.cpp`](../engines/nemochonk/bench/wave3_kernel_test.cpp): **0-byte diff**, **1.27–1.64× faster** (`204.8K: 145.9 → 112.3 us`, `524K: 362.7 → 281.8 us`, `655K: 462.2 → 363.8 us`, `786K: 551.4 → 422.6 us`).
+- **Patch `0021`** (`LLAMA_NEMOCHONK_SPARSE_VEC_FFS=1` default): `__ffs` ascending bit scan for packed `sparse-vec`. **0-byte diff**, **1.63–2.31× faster** on scattered masks (`204.8K: 142.7 → 61.8 us`, `524K: 132.4 → 72.6 us`, `786K: 148.0 → 90.8 us`), zero tail regression.
+- **Patch `0022`** (`LLAMA_MOE_CACHE_PINNED_IDS=1`, `LLAMA_MOE_CACHE_SPLIT_DMA=1` defaults): pinned 64 KiB router IDs issued immediately at `build_mark`, per-part host-pool readiness (`part_left` alongside `left`), and up-before-down split DMA (`down_wait` strictly between `ffn_moe_up` and `ffn_moe_down`, deferring `prefetch()` until after `ev_upload_down`). `read_ahead_test` passed quiesce bursts (10,336 experts equal file); 131K `dev/parity.py` kept **0.0000** diff on both turns.
+- **Combined unreclaimed `0001`–`0022`** (`GSQ-RCO-IQ2_S` `e9144389…`, `Q8_0` KV, embedded template, no PLE or speculation, 320 W / 3200 MT/s / `gpu_unlock` off, [`results/nemochonk-wave34.jsonl`](../results/nemochonk-wave34.jsonl)): 180K `64.70–66.96 tok/s` (prefill `130.05 s`, `min_free=2084 MiB`), 50K `69.45–74.77 tok/s` (prefill `25.29 s`, `min_free=1346 MiB`).
+- **180K CUPTI progression** (`204,800` slot, `180,154` occupied, `pool=22528`, [`results/nemochonk-decode-profile.jsonl`](../results/nemochonk-decode-profile.jsonl)):
+
+| Profile | Patches | `cache_mib` | `per_tok_ms` | `kernels_ms` | `flash_attn_ext_vec` | `lightning_indexer` | `idle_ms` |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `base-180k` | `0001`–`0017` | `576` | `33.33` | `19.83` | `8.548 ms` | `0.932 ms` | `11.04` |
+| `sv-180k` | `0001`–`0018` | `768` | `16.36` | `11.83` | `0.707 ms` | `0.912 ms` | `2.09` |
+| `w34-180k` | `0001`–`0022` | `768` | `16.84` | `11.48` | `0.526 ms` | `0.725 ms` | `1.76` |
+| `reclaimed-180k`* | `0001`–`0022` | `2624` | `15.38` | `11.40` | `0.523 ms` | `0.722 ms` | `1.97` |
+
+*Note: `reclaimed-180k` was profiled at `cache_mib=2624` prior to the `+384 MiB` lazy VRAM margin fix below.
+
+### VRAM reclamation and per-width lazy margin
+
+Lowering `serve`'s `BASE_MIB` to match the compact-mask `dev/buffers` savings revealed a **width-dependent lazy CUDA allocation delta** allocated on the first forward pass after `/health` (`ggml_cuda_pool`, `top_k`, cuBLAS, copy/ID backends): ~`369 MiB` at width `6144`, ~`338 MiB` at `4096`, ~`180 MiB` at `2048`, ~`111 MiB` at `1024`, and ~`113 MiB` at `512`. `serve` now budgets `+432 MiB` for widths `>= 3072` (and `262144/4096`), `+256 MiB` for extended `width=2048`, `+192 MiB` for `width=1024`, and `+160 MiB` for `width=512/256`.
+
+Safe reclaimed `long_agent.py` runs (`GSQ-RCO-IQ2_S` `e9144389…`, `Q8_0` KV, embedded template, no PLE or speculation, temp 1.0 / top-p 1.0 / top-k 40 / min-p .005, 320 W / 3200 MT/s / `gpu_unlock` off, fresh server with OS cache retained, [`results/nemochonk-reclaimed.jsonl`](../results/nemochonk-reclaimed.jsonl)):
+
+| Session | Width | `cache_mib` | `pool_gib` | Import s | Decode tok/s (all turns) | `min_free_mib` | Swap | Repair |
+|---|---:|---:|---:|---:|---|---:|---:|---|
+| 50K (`65,536`, seed 42) | `6144` | `2295.14` | `22.91` | `25.50` | **`72.23–78.33`** (Wave 0: `64.06–67.56`, **+13–16%**) | `594` | `0` | 11/11 (retry) |
+| 180K (`204,800`, seed 44) | `4096` | `2228.23` | `21.65` | `131.31` | **`68.28–72.53`** (Wave 0: `42.89–43.89`, **+59–65%**) | `630` | `0` | 11/11 (1st try) |
+
+### Extended `--long` calibration (`GSQ-RCO-IQ2_S`, `Q8_0` KV)
+
+`n_ctx_train` is `1,048,576`. `dev/buffers` measured the exact physical RTX 3080 10 GB VRAM ceiling for `GSQ-RCO-IQ2_S` + `Q8_0` KV (`>= 512 MiB` cache + `>= 512 MiB` free VRAM) at **`786,432` (`768K`)**: `819,200/256` dropped to `593 MiB` free at `cache=512` (before lazy delta) and `851,968/256` to `389 MiB`.
+
+Nearly-full (`95.4–95.6%` occupied, full `3×4096 + 1024` generation headroom) `long_agent.py` calibration runs (`GSQ-RCO-IQ2_S` `e9144389…`, patches `0001`–`0022`, `Q8_0` KV, embedded template, no PLE or speculation, temp 1.0 / top-p 1.0 / top-k 40 / min-p .005, 320 W / 3200 MT/s / `gpu_unlock` off, fresh server with OS cache retained, [`results/nemochonk-long-calibration.jsonl`](../results/nemochonk-long-calibration.jsonl)):
+
+| Context / tokens | Seed | Width (overlap) | `cache_mib` | Import s | Decode tok/s (all turns) | `min_free_mib` | `min_avail_kib` | Swap | Repair |
+|---|---:|---|---:|---:|---|---:|---:|---:|---|
+| `524,288` / `500,105` | 44 | `2048` (`2`) | `913.99` | `705.7` | **`59.93–62.26`** | `779` | `3,896,512` | `0` | 11/11 (1st try) |
+| `655,360` / `625,079` | 44 | `2048` (`1`) | `723.47` | `1056.8` | **`56.21–58.50`** | `793` | `3,910,700` | `0` | 11/11 (1st try) |
+| `655,360` / `625,079`* | 42 | `2048` (`1`) | `883.20` | `1059.0` | **`56.05–59.29`** | `645` | `3,951,756` | `0` | 11/11 (1st try) |
+| `720,896` / `688,124` | 44 | `1024` (`1`) | `541.99` | `1586.0` | **`54.35–55.66`** | `861` | `3,880,332` | `0` | 11/11 (1st try) |
+| `720,896` / `688,124`* | 42 | `1024` (`1`) | `787.45` | `1582.8` | **`54.05–57.05`** | `595` | `3,879,148` | `0` | 11/11 (1st try) |
+| **`786,432` / `752,018`** | 44 | `512` (`1`) | `541.99` | `3207.9` | **`50.04–54.41`** | `581` | `3,790,260` | `0` | 11/11 (1st try) |
+| **`786,432` / `752,018`** (`--long`) | 42 | `512` (`1`) | `541.99` | `3203.1` | **`48.96–53.77`** | `581` | `3,933,412` | `0` | 11/11 (1st try) |
+
+*Tightened per-width lazy VRAM margin runs (`+256 MiB` at `2048`, `+192 MiB` at `1024`). Note `720k-s42` was run in reversed order immediately after `786k-s42`.
+
+All **7/7** extended runs passed deep recall, sandboxed 11/11 repair on the first try, and stale-value rewind with `0` swap and `min_free_mib >= 581 MiB`. `--long` is therefore set to **`786,432`** for default `GSQ-RCO-IQ2_S` (falling back to width `256` down to `9,502 MiB` free VRAM), **`720,896`** for `--uncensored`, and **`524,288`** for `--quant UD-Q2_K_XL`. `--budget` supports `1..786,432`. Note that `786,432` cold import at width `512` takes ~`53.4 min` (`49–54 tok/s` decode); for faster imports (~`11.8–26.4 min`), pass `--context 524288` (`60–62 tok/s`), `--context 655360` (`56–59 tok/s`), or `--context 720896` (`54–57 tok/s`).

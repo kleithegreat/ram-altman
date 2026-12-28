@@ -4,30 +4,33 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 ## Resume here
 
-**28 December 2026.** Primary: maximize [NemoChonk Nano](nemochonk-tuning.md) decode speed at short and occupied long contexts, then calibrate `--long` for `GSQ-RCO-IQ2_S` (`Q8_0` KV) to the longest verified context sustaining ≥30 committed tok/s when nearly full. [Qwen4 is retired](archive/qwen4-roadmap.md).
+**28 December 2026.** Primary: [NemoChonk Nano](nemochonk-tuning.md) decode speedups (Waves 1–4, patches `0018`–`0022`), safe VRAM reclamation, and extended `--long` calibration (`786,432` on default `GSQ-RCO-IQ2_S`, `Q8_0` KV) are **complete and verified**. [Qwen4 is retired](archive/qwen4-roadmap.md).
 
-| NemoChonk now (`GSQ-RCO-IQ2_S`) | Import | Decode | Follow-up starts in |
+| NemoChonk now (`GSQ-RCO-IQ2_S`, `Q8_0` KV) | Import | Decode | Follow-up starts in |
 |---|---:|---:|---:|
-| 50K prompt, 65,536 slot | 26 s | **69–75 tok/s** | 0.3–0.4 s |
-| 100K prompt, 131,072 slot | 65 s | 53–55 tok/s | 0.3–0.4 s |
-| 180K prompt, 204,800 slot | **130 s** | 63–65 tok/s (unreclaimed 2.1 GiB free) | 0.3–0.5 s |
+| 50K prompt, `65,536/6144` slot | 25.5 s | **72.2–78.3 tok/s** | 0.3–0.4 s |
+| 100K prompt, `131,072/4096` slot (pre-`0015`) | 64.5 s | 53–55 tok/s | 0.3–0.4 s |
+| 180K prompt, `204,800/4096` slot | **131.3 s** | **68.3–72.5 tok/s** | 0.3–0.4 s |
+| 500K prompt, `524,288/2048` slot (`95.4%` full) | 705.7 s (11.8 m) | **59.9–62.3 tok/s** | 0.4–0.5 s |
+| 625K prompt, `655,360/2048` slot (`95.4%` full) | 1,059 s (17.6 m) | **56.1–59.3 tok/s** | 0.4–0.5 s |
+| 688K prompt, `720,896/1024` slot (`95.4%` full) | 1,583 s (26.4 m) | **54.1–57.1 tok/s** | 0.4–0.6 s |
+| **752K prompt, `--long` (`786,432/512`, `95.6%` full)** | 3,203 s (53.4 m) | **49.0–54.4 tok/s** | 0.5–0.6 s |
 
-`GSQ-RCO-IQ2_S` `e9144389…`, engine `e251ff1f` plus [our patches](../engines/nemochonk/README.md) (`0001`–`0019`), embedded template, no PLE or speculation, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005. Defaults: `GUESS=16`, `PREFETCH=3`, `HOST_WHOLE=6`, `HOST_WHOLE_LAYER=1`, `TURN_STATS=1`, `ADAPT=1`, `LLAMA_NEMOCHONK_SPARSE_VEC=1`, `LLAMA_NEMOCHONK_COMPACT_MASK=1`. Measured with `gpu_unlock` off, 3200 MT/s memory, a 320 W limit and no clock cap; 100K is single seed-42 (pre-`0015`), 50K updated with `0018`, 180K updated with `0019` (note `serve`'s `BASE_MIB` has not yet been lowered, leaving `min_free_mib=2095` and ~1.3 GiB fewer borrowed decode slots than Wave 1's `63–67 tok/s`; reclaiming it into fixed `cache_mib` is queued before Wave 5; [details](nemochonk-tuning.md#compact-causal-metadata-and-packed-masks-0019)). Under reduced desktop pools, adaptive guess backoff (`0017`) improves 50K decode **+6.5–9.7%** at 16 GiB and **+26.1–47.1%** at 12 GiB (−54–56% SSD reads) with zero full-pool regression. `UD-Q2_K_XL` remains opt-in via `--quant UD-Q2_K_XL` (180K: 166 s, 37–40 tok/s, 4/4).
+`GSQ-RCO-IQ2_S` `e9144389…`, engine `e251ff1f` plus [our patches](../engines/nemochonk/README.md) (`0001`–`0022`), embedded template, no PLE or speculation, Q8_0 KV, temperature 1 / top-p 1 / top-k 40 / min-p .005. Defaults: `GUESS=16`, `PREFETCH=3`, `HOST_WHOLE=6`, `HOST_WHOLE_LAYER=1`, `TURN_STATS=1`, `ADAPT=1`, `LLAMA_NEMOCHONK_SPARSE_VEC=1`, `LLAMA_NEMOCHONK_COMPACT_MASK=1`, `LLAMA_NEMOCHONK_FAST_INDEXER=1`, `LLAMA_NEMOCHONK_SPARSE_VEC_FFS=1`, `LLAMA_MOE_CACHE_PINNED_IDS=1`, `LLAMA_MOE_CACHE_SPLIT_DMA=1`. Measured with `gpu_unlock` off, 3200 MT/s memory, a 320 W limit, no clock cap, fresh server with OS cache retained, `swap=0`, and `min_free_mib >= 581` across all 50K–752K runs ([reclaimed](../results/nemochonk-reclaimed.jsonl), [extended calibration](../results/nemochonk-long-calibration.jsonl), [CUPTI profiles](../results/nemochonk-decode-profile.jsonl)). `--long` sets `786,432` for `GSQ-RCO-IQ2_S` (`256` fallback down to `9,502 MiB` free VRAM), `720,896` for `--uncensored`, and `524,288` for `--quant UD-Q2_K_XL` (180K control: 166 s, 37–40 tok/s, 4/4). All 7/7 extended runs (`524K`–`786K`, including `786K` seeds 42 & 44 and reversed-order `720K`/`655K` controls) passed deep recall, 11/11 repair on the first try, and rewind.
 
-**Default:** `GSQ-RCO-IQ2_S` with **Vibe 3.2.2**. Combined across 12 matched graded runs per quant, both are 11/12 (IQ2_S 8/8 coding + 3/4 180K; UD-Q2_K_XL 7/8 coding with 2 timeouts + 4/4 180K). IQ2_S is +20% faster per token at 65K (73.4 vs 61.2 tok/s), +16% faster on 180K import, +8% faster on 180K decode, and leaves ~0.9 GiB more VRAM headroom. Autolith 0.78.0 passed 1/8 with 8/8 timeouts ([harness results](long-agent.md#coding-tasks-in-two-harnesses)).
+**Default:** `GSQ-RCO-IQ2_S` with **Vibe 3.2.2**. Combined across 12 matched graded runs per quant (pre-Wave-1), both are 11/12 (IQ2_S 8/8 coding + 3/4 180K; UD-Q2_K_XL 7/8 coding with 2 timeouts + 4/4 180K). IQ2_S is +20% faster per token at 65K (73.4 vs 61.2 tok/s pre-Wave-1), +16% faster on 180K import, +8% faster on 180K decode, and leaves ~0.9 GiB more VRAM headroom. Autolith 0.78.0 passed 1/8 with 8/8 timeouts ([harness results](long-agent.md#coding-tasks-in-two-harnesses)).
 
-**Next:** Reclaim the freed 1.5 GiB at 204.8K into `serve`'s fixed cache profile, and start Wave 3 (single-query 4-head direct `Q8_0` lightning indexer + parallel `top_k_radix_select`). `dev/buffers` now fits through **`786,432/1024`** (`599 MiB` free above 512 MiB cache), with `524,288/2048` (`EARLY_UPLOAD=2`) at `1,383 MiB` free and `655,360/2048` (`EARLY_UPLOAD=1`) at `1,191 MiB` free. See [Planned work](#planned-work) for Waves 3–5.
+**Next:** Ready for daily use. Optional follow-ups are in [Planned work](#planned-work).
 
-**GPU queue open at stock 320 W / 3200 MT/s (`gpu_unlock` off).** On 28 December the owner confirmed past abrupt resets were likely the old power strip (no longer in use, no issues since). Stop the queue on any new reset or hardware fault. None in the 162 runs between reset 8 and 25 December (20 sessions on 24 December; 6 at 180K, 24 coding runs, 17 slot A/B runs, 36 IQ2_S fixed-sweep runs, 9 turn-telemetry runs and 50 trace/whole-layer/adaptive/parity/Vibe runs on 25 December).
+**GPU queue open at stock 320 W / 3200 MT/s (`gpu_unlock` off).** On 28 December the owner confirmed past abrupt resets were likely the old power strip (no longer in use, no issues since). Stop the queue on any new reset or hardware fault. Zero resets across all sessions since reset 8 (including Waves 1–5 and 7/7 extended `524K`–`786K` runs through 28 December).
 
 ## Planned work
 
 In priority order; the [optimization order](#optimization-order) and [adaptive orchestration](#adaptive-orchestration) sections hold the reasoning. Remove an item when its result is in `results/` and the relevant guide.
 
-1. **Wave 3 — 4-head direct `Q8_0` lightning indexer & parallel `top_k_radix_select`.** Specialize single-query `128×4×Q8_0` indexer (0.91 ms/tok at 180K → ~2.65 ms/tok at 524K) and parallelize `top_k_radix_select` histogram reduction/scan (0.20 ms/tok) via GPT-6.3 Astra; evaluate fused packed-word gather for decode.
-2. **Wave 4 — All-context decode speedups.** Up-before-down async DMA pipeline + split host-pool readiness counters, token-boundary profiling (870 µs `M2big -> M1small` gap) + pinned router IDs, and SM86 `ReLU²` softcap/`Q8_1` pack / 3-stream HC fusions via GPT-6.3 Astra.
-3. **Wave 5 — Extended `--long` calibration (`GSQ-RCO-IQ2_S`, `Q8_0` KV).** Update `serve`'s `BASE_MIB`/`BORROW_MIB` to reclaim compact-mask VRAM savings into fixed cache, and sweep `204,800 → 262,144 → 327,680 → 393,216 → 458,752 → 524,288 → 655,360 → [786,432]`, requiring ≥95% occupied context, ≥30 committed tok/s (target ≥33 tok/s headroom) across seeds/reversed order, ≥512 MiB free VRAM, 0 swap, and passing deep recall/repair/rewind; update `serve`, `test_serve.py`, `nemochonk-tuning.md` and this roadmap.
-4. **Low-priority optional.** Kernel compaction check (`vm.watermark_boost_factor=0`, needs sudo; spikes ~10% `kcompactd0` only when `pool_mib` leaves <100 MiB headroom) and re-measuring 100K / full Vibe coding matrix.
+1. **Optional: 3rd seed (`seed=43`) at `786,432` and live checks for `--uncensored` (`720,896`) / `UD-Q2_K_XL` (`524,288`) caps.** Verify `524K` tightened `width=2048` margin live (covered by math and `655K` `seed=42`).
+2. **Optional: re-measure 100K (`131,072`) and full Vibe coding matrix** on `0001`–`0022` with reclaimed VRAM margins.
+3. **Optional: kernel compaction & further `M1big`/dense decode ideas.** Check `vm.watermark_boost_factor=0` (needs sudo; avoids ~10% `kcompactd0` spikes when `pool_mib` leaves <100 MiB headroom). Note `reclaimed-180k` CUPTI shows `kernels=11.40 ms/tok`, `big H2D=8.97 ms` (6.95 ms overlapped), `idle=1.97 ms` — remaining large gains would need smaller weights or speculation.
 
 ## Optimization order
 
