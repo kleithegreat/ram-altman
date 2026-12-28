@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Mon, 28 Dec 2026 09:51:23 -0500
+Subject: [PATCH] expert cache: enable read-ahead, adoption and early upload at
+ width 512
+
+
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index f8c90b2..06b4e0e 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1247,6 +1247,7 @@ struct llama_moe_cache::impl {
+     int32_t marked_il = -1; // layer whose selection was marked, until its lookup
+     int32_t early_il  = -1; // layer of a large batch whose uploads overlap its attention
+     int32_t n_early   = 0;  // expert tensors of a layer to upload that way
++    int64_t bulk_min_tokens = 512; // minimum batch size for read-ahead, adoption and early upload
+     std::unordered_map<const ggml_tensor *, int32_t> mark_of;      // mark -> layer
+     std::unordered_map<const ggml_tensor *, int32_t> down_wait_of; // down_wait -> layer
+     std::unordered_map<const ggml_tensor *, int32_t> miss_of;      // miss map -> layer
+@@ -1482,13 +1483,13 @@ struct llama_moe_cache::impl {
+     }
+ 
+     void count_selected(const ggml_tensor * w, const std::vector<int32_t> & sel, int64_t n_tokens) {
+-        if (n_tokens < 1024) {
++        if (n_tokens < bulk_min_tokens) {
+             settle_pool();
+         } else {
+             release_ring_if_borrowed();
+         }
+         const auto it = bindings.find(w);
+-        if (!read_ahead || !read_ahead->ok || n_tokens < 1024 || it == bindings.end() || pool->class_of[it->second[0].il] < 0) {
++        if (!read_ahead || !read_ahead->ok || n_tokens < bulk_min_tokens || it == bindings.end() || pool->class_of[it->second[0].il] < 0) {
+             return;
+         }
+         const int32_t il = it->second[0].il;
+@@ -1840,6 +1841,10 @@ struct llama_moe_cache::impl {
+             trace_split_dma = env_split_dma_trace != nullptr && strcmp(env_split_dma_trace, "1") == 0;
+             const char * env_early = getenv("LLAMA_MOE_CACHE_EARLY_UPLOAD");
+             n_early = use_async && env_early != nullptr ? atoi(env_early) : 0;
++            const char * env_bulk_min = getenv("LLAMA_MOE_CACHE_BULK_MIN_TOKENS");
++            if (env_bulk_min != nullptr && *env_bulk_min != '\0') {
++                bulk_min_tokens = std::max<int64_t>(64, atoll(env_bulk_min));
++            }
+             const char * env_guess = getenv("LLAMA_MOE_CACHE_GUESS");
+             n_guess = use_async && env_guess != nullptr ? atoi(env_guess) : 0;
+             n_guess_active = n_guess;
+@@ -1848,7 +1853,8 @@ struct llama_moe_cache::impl {
+             if (const char * env = getenv("LLAMA_MOE_CACHE_PREFETCH")) {
+                 n_prefetch = atoi(env);
+             }
+-            LLAMA_LOG_INFO("%s: uploads on a second stream during the attention: %s\n", __func__, use_async ? "on" : "not supported");
++            LLAMA_LOG_INFO("%s: uploads on a second stream during the attention: %s (bulk_min_tokens=%lld)\n",
++                           __func__, use_async ? "on" : "not supported", (long long) bulk_min_tokens);
+         }
+ 
+         // borrow() later gives layers of the largest group more slots in the compute buffer. With the expected size of these
+@@ -3414,7 +3420,7 @@ struct llama_moe_cache::impl {
+             layer const & l = layers[il];
+             l.early = nullptr;
+             // a large batch reads the host experts: their copies must not share memory with the attention
+-            if (n_early > 0 && selected->ne[1] >= 1024 && groups[l.ig].host && get_slot_map(il, selected->ne[1], selected->ne[0], false) == nullptr) {
++            if (n_early > 0 && selected->ne[1] >= bulk_min_tokens && groups[l.ig].host && get_slot_map(il, selected->ne[1], selected->ne[0], false) == nullptr) {
+                 ggml_tensor * t = ggml_scale(g.ctx0, l.mark, 1.0f);
+                 ggml_backend_sched_set_tensor_backend(g.sched, t, backend(il));
+                 g.cb(t, "ffn_moe_mark", il);
+@@ -4694,7 +4700,7 @@ void llama_moe_cache::flush_uploads(ggml_backend_t backend, ggml_backend_t up, i
+     pimpl->uploads_pool.clear();
+     if (!pimpl->uploads.empty()) {
+         // narrow batches need other experts: their reads would teach and follow a wrong order
+-        if (n_tokens < 1024 || !pimpl->upload_ahead(up)) {
++        if (n_tokens < pimpl->bulk_min_tokens || !pimpl->upload_ahead(up)) {
+             pimpl->reader->upload(backend, pimpl->uploads, up);
+         }
+         pimpl->uploads.clear();
