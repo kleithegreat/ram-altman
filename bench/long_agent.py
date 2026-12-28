@@ -91,13 +91,18 @@ def history(text):
 
 
 def fit(text, target, render):
+    base = text
+    vol = 2
+    while len(text) < 4 * target:
+        text = f"{text}\n=== archive-volume-{vol} ===\n{base}"
+        vol += 1
     size = min(len(text), 3 * target)
-    for _ in range(10):
+    for _ in range(15):
         messages = history(text[:size])
         count, _ = render(messages)
         if abs(count - target) <= 128:
             return messages
-        size = min(len(text), round(size * target / count))
+        size = max(1, min(len(text), round(size * target / count)))
     raise ValueError(f"could not fit {target} rendered tokens; got {count}")
 
 
@@ -264,14 +269,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("model", choices=("nemochonk",))
     ap.add_argument("out", type=Path)
-    ap.add_argument("--tokens", type=int, choices=(8000, 50000, 100000, 180000), required=True)
-    ap.add_argument("--context", type=int, choices=(65536, 131072, 204800), required=True)
+    ap.add_argument("--tokens", type=int, choices=(8000, 50000, 100000, 180000, 248000, 312000, 376000, 442000, 500000, 562000, 625000, 688000), required=True)
+    ap.add_argument("--context", type=int, choices=(65536, 131072, 204800, 262144, 327680, 393216, 458752, 524288, 589824, 655360, 720896), required=True)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--port", type=int, default=18094)
     ap.add_argument("--budget", action="store_true", help="use experimental admission")
+    ap.add_argument("--use-long", action="store_true", help="launch server with --long")
     ap.add_argument("--quant", choices=REVISIONS, default="UD-Q2_K_XL")
     ap.add_argument("--host-pool", help="control: auto, off or fixed MiB")
-    ap.add_argument("--width", type=int, choices=(2048, 3072, 4096, 6144, 8192), help="control: prompt batch width without --budget")
+    ap.add_argument("--width", type=int, choices=(1024, 2048, 3072, 4096, 6144, 8192), help="control: prompt batch width without --budget")
     ap.add_argument("--monitor", action="store_true", help="sample outside CPU and memory every five seconds")
     ap.add_argument("--max-power-w", type=int, default=180, help="require this GPU power ceiling or lower")
     ap.add_argument("--cpu-power", action="store_true", help="also log CPU package power")
@@ -281,6 +287,8 @@ def main():
         ap.error("insufficient context")
     if a.width and a.budget:
         ap.error("--width conflicts with --budget")
+    if a.use_long and a.budget:
+        ap.error("--use-long conflicts with --budget")
     if a.host_pool and not re.fullmatch("auto|off|[1-9][0-9]*", a.host_pool):
         ap.error("invalid pool setting")
     if any(k.startswith(("LLAMA_MOE_CACHE_", "LLAMA_ARG_")) or k == "GGML_OP_OFFLOAD_MIN_BATCH" for k in os.environ):
@@ -289,7 +297,14 @@ def main():
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", a.port))
     server = (ROOT / f"build/server-{a.model}/bin/ram-{a.model}").resolve(strict=True)
-    options = ["--budget", str(a.context)] if a.budget else (["--context", str(a.context)] if a.context == 131072 else ["--long"] if a.context > 65536 else [])
+    if a.budget:
+        options = ["--budget", str(a.context)]
+    elif a.use_long:
+        options = ["--long"]
+    elif a.context > 65536:
+        options = ["--context", str(a.context)]
+    else:
+        options = []
     if a.host_pool:
         options.extend(["--host-pool", a.host_pool])
     if a.width:

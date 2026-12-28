@@ -37,7 +37,7 @@ while (( $# )); do
             CTX=204800
             ;;
         --context)
-            CTX="${2:?--context requires 65536, 131072 or 204800}"
+            CTX="${2:?--context requires 65536, 131072, 204800, 262144, 327680, 393216, 458752, 524288, 589824, 655360 or 720896}"
             shift
             ;;
         --budget)
@@ -137,19 +137,32 @@ source "$(dirname "$0")/model-lock.sh"
 source "$(dirname "$0")/vram.sh"
 profile() { # estimated non-cache use and scratch loan of a prompt width, MiB
     case "$CTX/$1" in
-        65536/256)   BASE_MIB=4864 BORROW_MIB=677 ;;
-        65536/1024)  BASE_MIB=5312 BORROW_MIB=1025 ;;
-        65536/2048)  BASE_MIB=5792 BORROW_MIB=1489 ;;
-        65536/4096)  BASE_MIB=6816 BORROW_MIB=2416 ;;
-        65536/6144)  BASE_MIB=7794 BORROW_MIB=3350 ;;
-        65536/8192)  BASE_MIB=8691 BORROW_MIB=4279 ;;
-        131072/3072) BASE_MIB=7056 BORROW_MIB=2103 ;;
-        131072/4096) BASE_MIB=7648 BORROW_MIB=2695 ;;
-        131072/6144) BASE_MIB=8838 BORROW_MIB=3883 ;;
-        204800/2048) BASE_MIB=7284 BORROW_MIB=2118 ;;
-        204800/3072) BASE_MIB=7852 BORROW_MIB=2674 ;;
-        204800/4096) BASE_MIB=8544 BORROW_MIB=3308 ;;
-        *) echo "Unknown profile $CTX/$1: 65536 takes width 256, 1024, 2048, 4096, 6144 or 8192; 131072 takes 3072, 4096 or 6144; 204800 takes 2048, 3072 or 4096" >&2; exit 2 ;;
+        65536/256)   BASE_MIB=4494 BORROW_MIB=67 ;;
+        65536/1024)  BASE_MIB=5428 BORROW_MIB=1001 ;;
+        65536/2048)  BASE_MIB=5768 BORROW_MIB=1340 ;;
+        65536/4096)  BASE_MIB=6372 BORROW_MIB=1944 ;;
+        65536/6144)  BASE_MIB=7028 BORROW_MIB=2600 ;;
+        65536/8192)  BASE_MIB=7696 BORROW_MIB=3268 ;;
+        131072/3072) BASE_MIB=6386 BORROW_MIB=1619 ;;
+        131072/4096) BASE_MIB=6720 BORROW_MIB=1953 ;;
+        131072/6144) BASE_MIB=7364 BORROW_MIB=2607 ;;
+        204800/2048) BASE_MIB=6454 BORROW_MIB=1315 ;;
+        204800/3072) BASE_MIB=6758 BORROW_MIB=1619 ;;
+        204800/4096) BASE_MIB=7080 BORROW_MIB=1941 ;;
+        262144/2048) BASE_MIB=6762 BORROW_MIB=1315 ;;
+        262144/4096) BASE_MIB=7390 BORROW_MIB=1942 ;;
+        327680/2048) BASE_MIB=7102 BORROW_MIB=1315 ;;
+        393216/2048) BASE_MIB=7556 BORROW_MIB=1429 ;;
+        458752/2048) BASE_MIB=7976 BORROW_MIB=1509 ;;
+        524288/1024) BASE_MIB=8182 BORROW_MIB=1372 ;;
+        524288/2048) BASE_MIB=8400 BORROW_MIB=1590 ;;
+        589824/1024) BASE_MIB=8594 BORROW_MIB=1444 ;;
+        589824/2048) BASE_MIB=8820 BORROW_MIB=1670 ;;
+        655360/1024) BASE_MIB=9006 BORROW_MIB=1517 ;;
+        655360/2048) BASE_MIB=9240 BORROW_MIB=1751 ;;
+        720896/256)  BASE_MIB=9210 BORROW_MIB=1380 ;;
+        720896/1024) BASE_MIB=9418 BORROW_MIB=1589 ;;
+        *) echo "Unknown profile $CTX/$1: 65536 takes 256, 1024, 2048, 4096, 6144 or 8192; 131072 takes 3072, 4096 or 6144; 204800 takes 2048, 3072 or 4096; 262144 takes 2048 or 4096; 327680..458752 take 2048; 524288..655360 take 1024 or 2048; 720896 takes 256 or 1024" >&2; exit 2 ;;
     esac
     case "$QUANT" in
         GSQ-RCO-IQ2_S) BASE_MIB=$((BASE_MIB - 880)) ;;
@@ -157,10 +170,19 @@ profile() { # estimated non-cache use and scratch loan of a prompt width, MiB
     esac
 }
 if [[ -z "$WIDTH" ]]; then
-    widths=(4096 3072) # the next one if the desktop leaves too little VRAM
-    if (( CTX == 65536 )); then widths=(4096 2048); fi
-    if (( CTX == 65536 && ${BUDGET:-0} > 32768 )); then widths=(6144 4096 2048); fi # 6144 is slower for short prompts
-    if (( CTX == 204800 )); then widths+=(2048); fi
+    case "$CTX" in
+        65536)
+            widths=(4096 2048)
+            if (( ${BUDGET:-0} > 32768 )); then widths=(6144 4096 2048); fi # 6144 is slower for short prompts
+            ;;
+        131072) widths=(4096 3072) ;;
+        204800) widths=(4096 3072 2048) ;;
+        262144) widths=(4096 2048) ;;
+        327680|393216|458752) widths=(2048) ;;
+        524288|589824|655360) widths=(2048 1024) ;;
+        720896) widths=(1024 256) ;;
+        *) widths=(4096 3072) ;;
+    esac
     for WIDTH in "${widths[@]}"; do
         profile "$WIDTH"
         if (size_cache "$BASE_MIB" 512 "" "$@") 2>/dev/null; then break; fi
