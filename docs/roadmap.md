@@ -4,7 +4,7 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 ## Resume here
 
-**25 December 2026.** Primary: make [NemoChonk Nano](nemochonk-tuning.md) fast and reliable at **occupied** long contexts, including follow-ups. [Qwen4 is retired](archive/qwen4-roadmap.md).
+**28 December 2026.** Primary: maximize [NemoChonk Nano](nemochonk-tuning.md) decode speed at short and occupied long contexts, then calibrate `--long` for `GSQ-RCO-IQ2_S` (`Q8_0` KV) to the longest verified context sustaining ≥30 committed tok/s when nearly full. [Qwen4 is retired](archive/qwen4-roadmap.md).
 
 | NemoChonk now (`GSQ-RCO-IQ2_S`) | Import | Decode | Follow-up starts in |
 |---|---:|---:|---:|
@@ -16,16 +16,20 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 **Default:** `GSQ-RCO-IQ2_S` with **Vibe 3.2.2**. Combined across 12 matched graded runs per quant, both are 11/12 (IQ2_S 8/8 coding + 3/4 180K; UD-Q2_K_XL 7/8 coding with 2 timeouts + 4/4 180K). IQ2_S is +20% faster per token at 65K (73.4 vs 61.2 tok/s), +16% faster on 180K import, +8% faster on 180K decode, and leaves ~0.9 GiB more VRAM headroom. Autolith 0.78.0 passed 1/8 with 8/8 timeouts ([harness results](long-agent.md#coding-tasks-in-two-harnesses)).
 
-**Next:** optional kernel compaction check (needs sudo); adaptive orchestration, per-layer whole pinning, per-turn telemetry and `16/3/6` defaults are landed (`0015`–`0017`).
+**Next:** Wave 1 is underway (fix `moe_read_ahead::quiesce()` queued-slot deadlock, baseline 50K/180K CUPTI decode timelines, and exact SM86 warp-ballot `sparse-vec` decode attention). See [Planned work](#planned-work) for Waves 1–5.
 
-**GPU queue open at the owner's request, 24 December, 14:03,** at stock limits and 3200 MT/s after the [eighth reset](host32.md#abrupt-resets). The next reset stops the queue. None in the 162 runs since (20 sessions on 24 December; 6 at 180K, 24 coding runs, 17 slot A/B runs, 36 IQ2_S fixed-sweep runs, 9 turn-telemetry runs and 50 trace/whole-layer/adaptive/parity/Vibe runs on 25 December).
+**GPU queue open at stock 320 W / 3200 MT/s (`gpu_unlock` off).** On 28 December the owner confirmed past abrupt resets were likely the old power strip (no longer in use, no issues since). Stop the queue on any new reset or hardware fault. None in the 162 runs between reset 8 and 25 December (20 sessions on 24 December; 6 at 180K, 24 coding runs, 17 slot A/B runs, 36 IQ2_S fixed-sweep runs, 9 turn-telemetry runs and 50 trace/whole-layer/adaptive/parity/Vibe runs on 25 December).
 
 ## Planned work
 
 In priority order; the [optimization order](#optimization-order) and [adaptive orchestration](#adaptive-orchestration) sections hold the reasoning. Remove an item when its result is in `results/` and the relevant guide.
 
-1. **Kernel compaction check (optional, needs sudo).** Memory compaction uses about 2% of the CPU in some sessions (spiking to ~10% `kcompactd0` when `pool_mib=24064` leaves < 100 MiB headroom above `reserve + other`); `vm.watermark_boost_factor=0` is untested and needs sudo.
-2. **Re-measure 100K (131,072 slot) and full Vibe coding matrix (optional).** Current 100K baseline predates patches `0015`–`0017` and `16/3/6` defaults; `0017` is verified on held-out 50K (12/16/23.25 GiB) and 180K (22 GiB).
+1. **Wave 1 — `quiesce()` deadlock fix, baseline CUPTI & exact SM86 `sparse-vec` decode attention.** Fix the queued-slot deadlock in `engines/nemochonk/src/llama-moe-read-ahead.h`, capture depth-resolved 50K/180K decode CUPTI timelines, and implement exact SM86 warp-ballot `sparse-vec` attention (`D=256`, `Q8_0`/`Q4_0`, 1 query, 1 sequence) via GPT-6.3 Astra with explicit precedence over sparse MMA. Gate on 0-byte synthetic parity, `0.0000` `dev/parity.py`, mirrored 50K/180K `long_agent.py` A/B, and post-`sparse-vec` 180K CUPTI.
+2. **Wave 2 — Eliminate full `width × CTX` F16 causal mask.** Replace full GPU+host causal mask allocations with compact cell metadata / on-GPU tile generation and bound 2,048-token prefill tails to reclaim 1.2–1.6 GiB at 205K and 3–4+ GiB at 393K–524K.
+3. **Wave 3 — Single-row `k=2048` radix top-k, packed selection bitset & 4-head indexer.** Re-rank using post-`sparse-vec` CUPTI; specialize single-row top-k + direct 32-bit bitset mask (16× smaller than F16) and single-query 4-head direct `Q8_0` lightning indexer via GPT-6.3 Astra.
+4. **Wave 4 — All-context decode speedups.** Up-before-down async DMA pipeline + split host-pool readiness counters, SM86 NemoChonk GDP 3-step specialization + 3-stream HC + `ReLU²` softcap/`Q8_1` pack fusions via GPT-6.3 Astra, router-to-host pinned IDs, and per-layer adaptive GPU prefetch.
+5. **Wave 5 — Extended `--long` calibration (`GSQ-RCO-IQ2_S`, `Q8_0` KV).** Measure worst-case buffer sizing (`dev/buffers`) and sweep `204,800 → 262,144 → 327,680 → 393,216 → 458,752 → 524,288 → [655,360]`, requiring ≥95% occupied context, ≥30 committed tok/s (target ≥33 tok/s headroom) across seeds/reversed order, ≥512 MiB free VRAM, 0 swap, and passing deep recall/repair/rewind; update `serve`, `test_serve.py`, `nemochonk-tuning.md` and this roadmap.
+6. **Low-priority optional.** Kernel compaction check (`vm.watermark_boost_factor=0`, needs sudo; spikes ~10% `kcompactd0` only when `pool_mib` leaves <100 MiB headroom) and re-measuring 100K / full Vibe coding matrix.
 
 ## Optimization order
 
