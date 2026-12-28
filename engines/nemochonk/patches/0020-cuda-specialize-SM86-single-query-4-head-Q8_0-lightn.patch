@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Mon, 28 Dec 2026 03:59:59 -0500
+Subject: [PATCH] cuda: specialize SM86 single-query 4-head Q8_0 lightning
+ indexer
+
+Assisted-by: GPT-6.3 Astra
+
+diff --git a/ggml/src/ggml-cuda/lightning-indexer.cu b/ggml/src/ggml-cuda/lightning-indexer.cu
+index 81a38bc..5ba4511 100644
+--- a/ggml/src/ggml-cuda/lightning-indexer.cu
++++ b/ggml/src/ggml-cuda/lightning-indexer.cu
+@@ -345,6 +345,60 @@ static __global__ void lightning_indexer_kernel_vec(
+     }
+ }
+ 
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++static constexpr int FAST_INDEXER_WARPS = 4;
++static constexpr int FAST_INDEXER_KEYS_PER_WARP = 2;
++
++static __global__ void lightning_indexer_kernel_q8_0_decode(
++        const float * Q, const char * K, const float * W, lightning_indexer_mask M, float * dst,
++        int n_kv, size_t nb1, size_t nb3, size_t nbq1, size_t nbq3, size_t nbk2, size_t nbk3, size_t nbw3) {
++    const int i_batch  = blockIdx.y;
++    const int i_stream = blockIdx.z;
++    const int i_lane   = threadIdx.x;
++    const int start_kv = (blockIdx.x * FAST_INDEXER_WARPS + threadIdx.y) * FAST_INDEXER_KEYS_PER_WARP;
++
++    const char  * q_base   = (const char *) Q + i_stream*nbq3;
++    const float * w_base   = (const float *) ((const char *) W + i_stream*nbw3);
++    float       * dst_base = (float *) ((char *) dst + i_batch*nb1 + i_stream*nb3);
++
++    float4 q[4];
++    float w[4];
++#pragma unroll
++    for (int h = 0; h < 4; ++h) {
++        q[h] = ((const float4 *) (q_base + h*nbq1))[i_lane];
++        w[h] = __ldg(w_base + h);
++    }
++
++    constexpr dequantize_V_t dequantize_k = get_dequantize_V<GGML_TYPE_Q8_0, float, 4>();
++#pragma unroll
++    for (int k = 0; k < FAST_INDEXER_KEYS_PER_WARP; ++k) {
++        const int i_kv = start_kv + k;
++        if (i_kv >= n_kv) {
++            return;
++        }
++
++        float4 key;
++        dequantize_k(K + i_kv*nbk2 + i_stream*nbk3, &key, i_lane * 4);
++        float score = 0.0f;
++#pragma unroll
++        for (int h = 0; h < 4; ++h) {
++            float qk = 0.0f;
++            ggml_cuda_mad(qk, q[h].x, key.x);
++            ggml_cuda_mad(qk, q[h].y, key.y);
++            ggml_cuda_mad(qk, q[h].z, key.z);
++            ggml_cuda_mad(qk, q[h].w, key.w);
++            const float sum = warp_reduce_sum<WARP_SIZE, true>(qk);
++            score += fmaxf(sum, 0.0f) * w[h];
++        }
++
++        if (i_lane == 0) {
++            // Keep the vec kernel's FP32 rounding boundary before the mask addition.
++            dst_base[i_kv] = __fadd_rn(score, M.get<4>(i_kv, i_batch, i_stream));
++        }
++    }
++}
++#endif
++
+ // one block scores a tile of K_VECS_PER_BLOCK keys against TOKENS_PER_BLOCK tokens: the keys are
+ // staged in half precision and the queries of every head in float, each thread owns KEYS_PER_THREAD
+ // keys for one token, a warp shares its token so the query reads are broadcasts, and every key
+@@ -567,6 +621,30 @@ void ggml_cuda_lightning_indexer(ggml_backend_cuda_context & ctx, ggml_tensor *
+     const int device = ggml_cuda_get_device();
+     const int cc     = ggml_cuda_info().devices[device].cc;
+ 
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++    if (cc == GGML_CUDA_CC_AMPERE_GA10X && n_embd == 128 && n_head == 4 && n_batch == 1 && k->type == GGML_TYPE_Q8_0) {
++        static const bool enabled = [] {
++            const char * value = std::getenv("LLAMA_NEMOCHONK_FAST_INDEXER");
++            if (value && std::strcmp(value, "0") == 0) {
++                return false;
++            }
++            const char * trace = std::getenv("LLAMA_NEMOCHONK_FAST_INDEXER_TRACE");
++            if (trace && std::strcmp(trace, "1") == 0) {
++                std::fprintf(stderr, "LLAMA_NEMOCHONK_FAST_INDEXER: SM86 Q8_0 128x4 decode\n");
++            }
++            return true;
++        }();
++        if (enabled) {
++            constexpr unsigned int keys_per_block = FAST_INDEXER_WARPS * FAST_INDEXER_KEYS_PER_WARP;
++            const dim3 block(WARP_SIZE, FAST_INDEXER_WARPS);
++            const dim3 grid((n_kv + keys_per_block - 1) / keys_per_block, 1, n_stream);
++            lightning_indexer_kernel_q8_0_decode<<<grid, block, 0, ctx.stream()>>>(
++                q_d, k_d, w_d, m_d, dst_d, n_kv, nb1, nb3, nbq1, nbq3, nbk2, nbk3, nbw3);
++            return;
++        }
++    }
++#endif
++
+     if (n_embd == 128 && n_head == 64) {
+         if ((turing_mma_available(cc) || amd_mfma_available(cc) || amd_wmma_available(cc)) && k->type != GGML_TYPE_F32 && k->type != GGML_TYPE_BF16) {
+             constexpr int K_VECS_PER_BLOCK = 32;
