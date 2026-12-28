@@ -334,6 +334,12 @@ struct moe_read_ahead {
         }
         {
             std::unique_lock<std::mutex> lock(mutex);
+            for (int32_t i : urgent) {
+                slots[i].state = SLOT_FREE;
+            }
+            for (int32_t i : ahead) {
+                slots[i].state = SLOT_FREE;
+            }
             urgent.clear();
             ahead.clear();
             cv_done.wait(lock, [this] {

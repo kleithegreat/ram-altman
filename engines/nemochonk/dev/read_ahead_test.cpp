@@ -117,6 +117,47 @@ int main(int argc, char ** argv) {
                     ahead.n_ahead, ahead.n_late, ahead.n_miss);
         }
     }
+    // regression test: quiesce() must not deadlock when more ahead reads are queued than worker threads
+    {
+        moe_read_ahead ahead;
+        if (!ahead.init(ggml_backend_get_device(backend), 64*moe_read_ahead::slot_size)) {
+            return 2;
+        }
+        std::vector<uint8_t> mapped_first(expert_size);
+        if (pread(buffered, mapped_first.data(), expert_size, offset_of(0, 0)) != ssize_t(expert_size)) {
+            return 2;
+        }
+        std::vector<moe_read_ahead::piece> first_pieces;
+        for (size_t done = 0; done < expert_size; ) {
+            const size_t offs = offset_of(0, 0) + done;
+            const size_t skew = offs % page;
+            const size_t n    = std::min(expert_size - done, moe_read_ahead::slot_size - skew);
+            const size_t size = GGML_PAD(skew + n, page);
+            first_pieces.push_back({ { direct, offs - skew, size, std::min(size, size_t(st.st_size) - (offs - skew)), page },
+                                     dst, done, mapped_first.data() + done, skew, n });
+            done += n;
+        }
+        std::vector<moe_read_ahead::request> burst;
+        for (int e = 0; e < n_expert; ++e) {
+            const size_t offs = offset_of(1, e);
+            const size_t skew = offs % page;
+            const size_t n    = std::min(expert_size, moe_read_ahead::slot_size - skew);
+            const size_t size = GGML_PAD(skew + n, page);
+            burst.push_back({ direct, offs - skew, size, std::min(size, size_t(st.st_size) - (offs - skew)), page });
+        }
+        for (int iter = 0; iter < 5; ++iter) {
+            ahead.upload(backend, first_pieces, burst);
+            ahead.quiesce();
+            ahead.upload(backend, first_pieces, {});
+            ggml_backend_tensor_get(dst, got.data(), 0, expert_size);
+            if (memcmp(mapped_first.data(), got.data(), expert_size) != 0) {
+                printf("MISMATCH: quiesce burst iter %d\n", iter);
+                return 1;
+            }
+            ++checked;
+        }
+        printf("quiesce burst test passed (5 iterations, %d queued ahead requests)\n", n_expert);
+    }
     printf("%ld experts equal the file\n", checked);
     ggml_backend_buffer_free(buffer);
     ggml_free(ctx);
