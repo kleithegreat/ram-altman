@@ -1,6 +1,6 @@
 # Host: hardware, triage and resets
 
-Current state on 24 December: i5-11400, RTX 3080 10 GB, 32 GB mixed DDR4, NixOS. `gpu_unlock` is an opt-in GRUB entry and off by default. The GPU limit returns to the stock 320 W at every boot; `sudo nvidia-smi -pl 180` sets the limit used by every run except reset 6 since the fourth reset. Memory runs at 2133 MT/s (checked 24 December).
+Current state on 28 December: i5-11400, RTX 3080 10 GB, 32 GB mixed DDR4, NixOS. `gpu_unlock.targets=all` (`gpu_unlock: unlocked`) is active on the current Dec 26 NixOS generation (`nixos-system-desktop-27.05.20261226.08188e7`). Earlier notes listed `gpu_unlock` as off, so Dec 28 Waves 1–7B runs actually ran with `gpu_unlock: unlocked`. The GPU limit returns to the stock 320 W at every boot; `sudo nvidia-smi -pl 180` sets the lower-risk limit. Memory runs at 3200 MT/s.
 
 ## Hardware change · 21 December 2026
 
@@ -23,7 +23,7 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 
 ## Abrupt resets
 
-**GPU queue open again since 24 December, 14:03, at the owner's request,** at stock limits and 3200 MT/s until the next reset. The PC has reset eight times without any logged error, each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt. [Full log](archive/resets.md). The wall outlet alone does not prevent it.
+**GPU queue open again since 28 December, 11:28 EST, at the owner's request,** as-is (`gpu_unlock: on`, stock 320 W, no clock cap, 3200 MT/s). The PC has reset nine times without any logged error; resets 1–8 were each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt ([Full log](archive/resets.md)). The wall outlet alone does not prevent it.
 
 | | `gpu_unlock` | GPU limit | Memory | Other load | Result |
 |---|---|---|---|---|---|
@@ -44,6 +44,8 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 | IQ2_S fixed-parameter sweep and 50K/180K A/B, wall outlet, 25 December | off | 320 W, no clock cap | 3200 | idle | no reset in 36 runs (103 consecutive reset-free runs since reset 8; 1 early exit from omitted `--quant UD-Q2_K_XL` VRAM reserve, 0 kernel errors) |
 | Turn telemetry parity and overhead A/B, wall outlet, 25 December | off | 320 W, no clock cap | 3200 | idle | no reset in 9 runs (112 consecutive reset-free runs since reset 8; 2 `short-off1` runs stopped on `kcompactd0` outside CPU p95 9.9–10.0%) |
 | Traces, per-layer whole pinning, adaptive `GUESS` A/B, packaged parity and Vibe check, wall outlet, 25 December | off | 320 W, no clock cap | 3200 | idle | no reset in 50 runs (162 consecutive reset-free runs since reset 8, 0 kernel errors) |
+| Waves 1–7B (patches `0001`–`0025`, 50K–752K runs), 28 December | on | 320 W, no clock cap | 3200 | quiet | no reset (earlier docs assumed `gpu_unlock` off; boot cmdline confirmed `gpu_unlock.targets=all`) |
+| Reset 9 (28 December, 11:23–11:25 EST), wall outlet | on | 320 W, no clock cap | 3200 | Tensor Core MMA test | abrupt reboot mid-run (`indexer-mask-default.log` 0 bytes); 0 kernel/MCE/NVRM errors |
 
 **No software setting prevents it.** Unlock off, 180 W and 2133 MT/s together make resets rarer at best. An instant restart with nothing logged fits a dip in power delivery during a sudden load change: the outlet, the supply (650 W; NVIDIA recommends 750 W), its cables or the board. The [room light once dimmed](archive/resets.md) around that time. The mixed memory kits remain possible.
 

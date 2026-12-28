@@ -1,0 +1,271 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Mon, 28 Dec 2026 11:33:47 -0500
+Subject: [PATCH] cuda: tensor-core prefill and 4-key decode Q8_0 lightning
+ indexer
+
+
+diff --git a/ggml/src/ggml-cuda/lightning-indexer.cu b/ggml/src/ggml-cuda/lightning-indexer.cu
+index 5ba4511..fcdde26 100644
+--- a/ggml/src/ggml-cuda/lightning-indexer.cu
++++ b/ggml/src/ggml-cuda/lightning-indexer.cu
+@@ -5,6 +5,7 @@
+ #include "lightning-indexer.cuh"
+ #include "fattn-vec-quant.cuh"
+ #include "convert.cuh"
++#include "cp-async.cuh"
+ #include "mma.cuh"
+ 
+ // tokens scored per block by the tile kernel
+@@ -346,55 +347,191 @@ static __global__ void lightning_indexer_kernel_vec(
+ }
+ 
+ #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++static constexpr int MMA_INDEXER_WARPS = 8;
++static constexpr int MMA_INDEXER_KEYS = 8*MMA_INDEXER_WARPS;
++
++static __global__ void __launch_bounds__(32*MMA_INDEXER_WARPS, 4) lightning_indexer_kernel_q8_0_prefill(
++        const float * Q, const char * K, const float * W, lightning_indexer_mask M, float * __restrict__ dst,
++        int n_batch, int n_kv, size_t nb1, size_t nbq1, size_t nbq2, size_t nbk2, size_t nbw1) {
++#ifdef AMPERE_MMA_AVAILABLE
++    using namespace ggml_cuda_mma;
++    constexpr int row_bytes = 4*sizeof(block_q8_0);
++    static_assert(row_bytes == 136, "unexpected Q8_0 layout");
++    const int tile_k = blockIdx.z*gridDim.y + blockIdx.y;
++    if (tile_k > (n_kv - 1)/MMA_INDEXER_KEYS) {
++        return;
++    }
++    const int lane = threadIdx.x;
++    const int warp = threadIdx.y;
++    const int q0   = 8*blockIdx.x;
++    const int kv0  = MMA_INDEXER_KEYS*tile_k + 8*warp;
++
++    __shared__ __align__(16) half2 qs[32][64];
++    __shared__ __align__(16) half2 ks[MMA_INDEXER_KEYS][64];
++    auto rows = ks + 8*warp;
++    if (((uintptr_t(K) | nbk2) & 7) == 0) {
++        // Copy two 128-byte spans per warp instruction, then the last eight bytes of each row.
++#pragma unroll
++        for (int i = 0; i < 5; ++i) {
++            const int r = i < 4 ? 2*i + lane/16 : lane;
++            const int c = i < 4 ? 8*(lane%16) : 128;
++            if (r < 8) {
++                const char * src = K + min(kv0 + r, n_kv - 1)*nbk2 + c;
++                asm volatile("cp.async.ca.shared.global [%0], [%1], 8;"
++                    : : "r"(ggml_cuda_cvta_generic_to_shared((char *) rows[r] + c)), "l"(src) : "memory");
++            }
++        }
++    } else {
++#pragma unroll 1
++        for (int i = lane; i < 8*row_bytes; i += 32) {
++            const int r = i/row_bytes;
++            ((char *) rows[r])[i%row_bytes] = K[min(kv0 + r, n_kv - 1)*nbk2 + i%row_bytes];
++        }
++    }
++
++    // One weight per lane keeps shared memory at 24 KiB per block.
++    const int qw = min(q0 + lane/4, n_batch - 1);
++    const float w = ((const float *) ((const char *) W + qw*nbw1))[lane%4];
++
++    // Rows r and r+8 hold heads 0/1 or 2/3 of the same query.
++#pragma unroll
++    for (int r = warp; r < 32; r += MMA_INDEXER_WARPS) {
++        const int q = q0 + 4*(r/16) + (r/2)%4;
++        const int h = 2*(r%2) + (r/8)%2;
++        float4 v = make_float4(0, 0, 0, 0);
++        if (q < n_batch) {
++            v = ((const float4 *) ((const char *) Q + q*nbq2 + h*nbq1))[lane];
++        }
++        alignas(8) const half2 pair[2] = {__floats2half2_rn(v.x, v.y), __floats2half2_rn(v.z, v.w)};
++        ggml_cuda_memcpy_1<8>(&qs[r][(2*lane) ^ (4*(r%8))], pair);
++    }
++    cp_async_wait_all();
++    __syncwarp();
++
++    // Read all scales and quants before overwriting the compressed rows in place.
++    half2 expanded[8][2];
++#pragma unroll
++    for (int r = 0; r < 8; ++r) {
++        const block_q8_0 * blocks = (const block_q8_0 *) rows[r];
++#pragma unroll
++        for (int j = 0; j < 2; ++j) {
++            const block_q8_0 & b = blocks[2*j + lane/16];
++            const uint16_t pair = ((const uint16_t *) b.qs)[lane%16];
++            const uint32_t bits = __byte_perm(pair ^ 0x8080u, 0x64u, 0x4140);
++            half2 biased;
++            memcpy(&biased, &bits, sizeof(bits));
++            const half2 val = __hsub2(biased, __float2half2_rn(1152.0f));
++            expanded[r][j] = __hmul2(val, __half2half2(b.d));
++        }
++    }
++    __syncwarp();
++#pragma unroll
++    for (int r = 0; r < 8; ++r) {
++        rows[r][lane ^ (4*r)]      = expanded[r][0];
++        rows[r][lane ^ (4*r) ^ 32] = expanded[r][1];
++    }
++    __syncthreads();
++
++    tile<16, 8, float> dots[2];
++#pragma unroll
++    for (int step = 0; step < 8; ++step) {
++        // XOR each 16-byte chunk with its row to keep ldmatrix bank-conflict free.
++        tile<8, 8, half2> key;
++        const int kc = (8*step + 4*((lane/8)%2)) ^ (4*(lane%8));
++        const unsigned kaddr = ggml_cuda_cvta_generic_to_shared(&rows[lane%8][kc]);
++        int * y = (int *) key.x;
++        asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0, %1}, [%2];"
++            : "=r"(y[0]), "=r"(y[1]) : "r"(kaddr) : "memory");
++#pragma unroll
++        for (int g = 0; g < 2; ++g) {
++            tile<16, 8, half2> a;
++            const int col = (8*step + 4*(lane/16)) ^ (4*(lane%8));
++            const unsigned addr = ggml_cuda_cvta_generic_to_shared(&qs[16*g + lane%16][col]);
++            int * x = (int *) a.x;
++            asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];"
++                : "=r"(x[0]), "=r"(x[1]), "=r"(x[2]), "=r"(x[3]) : "r"(addr) : "memory");
++            mma(dots[g], a, key);
++        }
++    }
++
++    // Exchange one key of each pair with the lane holding the other two heads.
++    const bool odd = (lane & 4) != 0;
++    const int kv = kv0 + 2*(lane%4) + int(odd);
++#pragma unroll
++    for (int g = 0; g < 2; ++g) {
++        const int t = 4*g + lane/8;
++        const int q = q0 + t;
++        const float * d = dots[g].x;
++        const float peer0 = __shfl_xor_sync(0xffffffffu, odd ? d[0] : d[1], 4);
++        const float peer1 = __shfl_xor_sync(0xffffffffu, odd ? d[2] : d[3], 4);
++        float score = 0.0f;
++        score = fmaf(fmaxf(odd ? peer0 : d[0], 0.0f), __shfl_sync(0xffffffffu, w, 4*t + 0), score);
++        score = fmaf(fmaxf(odd ? peer1 : d[2], 0.0f), __shfl_sync(0xffffffffu, w, 4*t + 1), score);
++        score = fmaf(fmaxf(odd ? d[1] : peer0, 0.0f), __shfl_sync(0xffffffffu, w, 4*t + 2), score);
++        score = fmaf(fmaxf(odd ? d[3] : peer1, 0.0f), __shfl_sync(0xffffffffu, w, 4*t + 3), score);
++        if (q < n_batch && kv < n_kv) {
++            ((float *) ((char *) dst + q*nb1))[kv] = __fadd_rn(score, M.get<4>(kv, q, 0));
++        }
++    }
++#else
++    GGML_UNUSED_VARS(Q, K, W, M, dst, n_batch, n_kv, nb1, nbq1, nbq2, nbk2, nbw1);
++    NO_DEVICE_CODE;
++#endif
++}
++
+ static constexpr int FAST_INDEXER_WARPS = 4;
+-static constexpr int FAST_INDEXER_KEYS_PER_WARP = 2;
++static constexpr int FAST_INDEXER_KEYS_PER_WARP = 4;
+ 
+ static __global__ void lightning_indexer_kernel_q8_0_decode(
+         const float * Q, const char * K, const float * W, lightning_indexer_mask M, float * dst,
+         int n_kv, size_t nb1, size_t nb3, size_t nbq1, size_t nbq3, size_t nbk2, size_t nbk3, size_t nbw3) {
++    constexpr int lanes = WARP_SIZE / FAST_INDEXER_KEYS_PER_WARP;
++    static_assert(lanes * 4 == QK8_0);
+     const int i_batch  = blockIdx.y;
+     const int i_stream = blockIdx.z;
+-    const int i_lane   = threadIdx.x;
+-    const int start_kv = (blockIdx.x * FAST_INDEXER_WARPS + threadIdx.y) * FAST_INDEXER_KEYS_PER_WARP;
++    const int i_lane   = threadIdx.x % lanes;
++    const int i_kv     = (blockIdx.x * FAST_INDEXER_WARPS + threadIdx.y) * FAST_INDEXER_KEYS_PER_WARP + threadIdx.x / lanes;
++    if (i_kv >= n_kv) {
++        return;
++    }
+ 
+     const char  * q_base   = (const char *) Q + i_stream*nbq3;
++    const char  * k_base   = K + i_kv*nbk2 + i_stream*nbk3;
+     const float * w_base   = (const float *) ((const char *) W + i_stream*nbw3);
+     float       * dst_base = (float *) ((char *) dst + i_batch*nb1 + i_stream*nb3);
+ 
+-    float4 q[4];
+-    float w[4];
++    constexpr dequantize_V_t dequantize_k = get_dequantize_V<GGML_TYPE_Q8_0, float, 4>();
++    float4 key[4];
+ #pragma unroll
+-    for (int h = 0; h < 4; ++h) {
+-        q[h] = ((const float4 *) (q_base + h*nbq1))[i_lane];
+-        w[h] = __ldg(w_base + h);
++    for (int b = 0; b < 4; ++b) {
++        dequantize_k(k_base, &key[b], b*QK8_0 + i_lane*4);
+     }
+ 
+-    constexpr dequantize_V_t dequantize_k = get_dequantize_V<GGML_TYPE_Q8_0, float, 4>();
++    const float mask = i_lane == 0 ? M.get<4>(i_kv, i_batch, i_stream) : 0.0f;
++    float score = 0.0f;
+ #pragma unroll
+-    for (int k = 0; k < FAST_INDEXER_KEYS_PER_WARP; ++k) {
+-        const int i_kv = start_kv + k;
+-        if (i_kv >= n_kv) {
+-            return;
+-        }
+-
+-        float4 key;
+-        dequantize_k(K + i_kv*nbk2 + i_stream*nbk3, &key, i_lane * 4);
+-        float score = 0.0f;
++    for (int h = 0; h < 4; ++h) {
++        const float4 * q = (const float4 *) (q_base + h*nbq1);
++        float dot[4] = {};
+ #pragma unroll
+-        for (int h = 0; h < 4; ++h) {
+-            float qk = 0.0f;
+-            ggml_cuda_mad(qk, q[h].x, key.x);
+-            ggml_cuda_mad(qk, q[h].y, key.y);
+-            ggml_cuda_mad(qk, q[h].z, key.z);
+-            ggml_cuda_mad(qk, q[h].w, key.w);
+-            const float sum = warp_reduce_sum<WARP_SIZE, true>(qk);
+-            score += fmaxf(sum, 0.0f) * w[h];
++        for (int b = 0; b < 4; ++b) {
++            const float4 v = q[b*lanes + i_lane];
++            ggml_cuda_mad(dot[b], v.x, key[b].x);
++            ggml_cuda_mad(dot[b], v.y, key[b].y);
++            ggml_cuda_mad(dot[b], v.z, key[b].z);
++            ggml_cuda_mad(dot[b], v.w, key[b].w);
+         }
+ 
+-        if (i_lane == 0) {
+-            // Keep the vec kernel's FP32 rounding boundary before the mask addition.
+-            dst_base[i_kv] = __fadd_rn(score, M.get<4>(i_kv, i_batch, i_stream));
+-        }
++        // Reproduce XOR 16 and 8 locally, then reduce XOR 4, 2 and 1 within the key.
++        const float even = __fadd_rn(dot[0], dot[2]);
++        const float odd  = __fadd_rn(dot[1], dot[3]);
++        const float sum  = warp_reduce_sum<lanes, true>(__fadd_rn(even, odd));
++        score += fmaxf(sum, 0.0f) * __ldg(w_base + h);
++    }
++
++    if (i_lane == 0) {
++        // Keep the vec kernel's FP32 rounding boundary before the mask addition.
++        dst_base[i_kv] = __fadd_rn(score, mask);
+     }
+ }
+ #endif
+@@ -622,6 +759,20 @@ void ggml_cuda_lightning_indexer(ggml_backend_cuda_context & ctx, ggml_tensor *
+     const int cc     = ggml_cuda_info().devices[device].cc;
+ 
+ #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++    if (cc >= GGML_CUDA_CC_AMPERE && ampere_mma_available(cc) && n_embd == 128 && n_head == 4 &&
++            n_stream == 1 && n_batch >= 4 && n_kv > 0 && k->type == GGML_TYPE_Q8_0) {
++        const char * value = std::getenv("LLAMA_NEMOCHONK_MMA_INDEXER");
++        if (!value || std::strcmp(value, "0") != 0) {
++            // Adjacent blocks share keys in L2; split large key grids across y and z.
++            const int tiles = (n_kv - 1)/MMA_INDEXER_KEYS + 1;
++            const int slabs = (tiles - 1)/65535 + 1;
++            const dim3 grid((n_batch - 1)/8 + 1, (tiles - 1)/slabs + 1, slabs);
++            const dim3 block(32, MMA_INDEXER_WARPS);
++            lightning_indexer_kernel_q8_0_prefill<<<grid, block, 0, ctx.stream()>>>(
++                q_d, k_d, w_d, m_d, dst_d, n_batch, n_kv, nb1, nbq1, nbq2, nbk2, nbw1);
++            return;
++        }
++    }
+     if (cc == GGML_CUDA_CC_AMPERE_GA10X && n_embd == 128 && n_head == 4 && n_batch == 1 && k->type == GGML_TYPE_Q8_0) {
+         static const bool enabled = [] {
+             const char * value = std::getenv("LLAMA_NEMOCHONK_FAST_INDEXER");
+@@ -760,7 +911,7 @@ void ggml_cuda_lightning_indexer(ggml_backend_cuda_context & ctx, ggml_tensor *
+             GGML_ABORT("fatal error");
+         }
+     } else if (n_embd == 128 && n_head == 4 && n_batch >= LIGHTNING_INDEXER_TILE_TOKENS) {
+-        // too few heads for a wmma tile, the tile kernel shares the keys across the tokens
++        // The scalar fallback shares keys across eight queries.
+         constexpr int WARPS_PER_BLOCK = 8;
+         constexpr int K_VECS_PER_BLOCK = 64;
+ 
