@@ -31,6 +31,7 @@
 
 struct moe_host_pool {
     static constexpr size_t  page      = 4096;
+    static constexpr size_t  max_parts = 4;
     static constexpr int32_t n_threads = 8;
     static constexpr double  half_life_tokens = 128.0;
     static constexpr double  guess_use        = 0.4; // of a guess, in uses
@@ -46,9 +47,11 @@ struct moe_host_pool {
 
     struct slot {
         uint8_t * base;
-        int32_t   key  = -1;
-        int64_t   last = 0; // tick of the last use or guess
-        std::atomic<int32_t> * left = nullptr; // parts still being read
+        int32_t   key     = -1;
+        int64_t   last    = 0; // tick of the last use or guess
+        int32_t   n_parts = 0; // parts in this slot, for per-part readiness
+        std::atomic<int32_t> * left      = nullptr; // parts still being read
+        std::atomic<int32_t> * part_left = nullptr; // [max_parts] per-part remaining count
     };
 
     // the layers with the same expert sizes share their slots
@@ -62,7 +65,8 @@ struct moe_host_pool {
         const tensor * t;
         int32_t        e;
         uint8_t      * dst; // the part of the slot
-        std::atomic<int32_t> * left; // parts of the slot still to read
+        std::atomic<int32_t> * left;                // parts of the slot still to read
+        std::atomic<int32_t> * part_left = nullptr; // this part still to read, or nullptr
     };
 
     int32_t n_expert = 0;
@@ -72,7 +76,8 @@ struct moe_host_pool {
     std::vector<int32_t> slot_of;             // [n_layer*n_expert] -1 if not in the pool
     std::vector<ggml_backend_buffer_ptr> bufs;
     std::vector<int> fds;
-    std::unique_ptr<std::atomic<int32_t>[]> left; // of all slots
+    std::unique_ptr<std::atomic<int32_t>[]> left;      // of all slots
+    std::unique_ptr<std::atomic<int32_t>[]> part_left; // [n_total * max_parts]
     int64_t tick = 0; // lookups of all layers
     double  half_life = 0; // ticks until a use counts half
     std::vector<double> rank; // [n_layer*n_expert] log2 of the decayed uses, relative to the time: evict the lowest first
@@ -82,6 +87,7 @@ struct moe_host_pool {
     bool   ring_borrowed = false;
     std::vector<size_t> base_slots;
     std::unique_ptr<std::atomic<int32_t>[]> ring_left;
+    std::unique_ptr<std::atomic<int32_t>[]> ring_part_left;
     int64_t t_read = 0;
 
     std::vector<std::thread> workers;
@@ -124,6 +130,9 @@ struct moe_host_pool {
             n += r;
         }
 #endif
+        if (j.part_left != nullptr) {
+            j.part_left->fetch_sub(1, std::memory_order_release);
+        }
         j.left->fetch_sub(1, std::memory_order_release);
     }
 
@@ -181,19 +190,50 @@ struct moe_host_pool {
         return s >= 0 ? &classes[class_of[il]].slots[s] : nullptr;
     }
 
-    // start to read expert e of layer il into a slot
-    bool start(int32_t il, int32_t e, std::vector<job> & js) {
+    const std::atomic<int32_t> * part_counter(const slot * sl, size_t ip) const {
+        if (sl->part_left != nullptr && sl->n_parts > 0 && sl->n_parts <= (int32_t) max_parts && ip < (size_t) sl->n_parts) {
+            return &sl->part_left[ip];
+        }
+        return sl->left;
+    }
+
+    bool part_ready(const slot * sl, size_t ip) const {
+        return part_counter(sl, ip)->load(std::memory_order_acquire) == 0;
+    }
+
+    void wait_part(const slot * sl, size_t ip) {
+        wait(*part_counter(sl, ip));
+    }
+
+    // start to read expert e of layer il into a slot, routing part down_ip to js_down when >= 0
+    bool start_split(int32_t il, int32_t e, int32_t down_ip, std::vector<job> & js_first, std::vector<job> & js_down) {
         slot * sl = take(il, e);
         if (sl == nullptr) {
             return false;
         }
-        sl->left->store((int32_t) tensors[il].size(), std::memory_order_relaxed);
-        for (const tensor & t : tensors[il]) {
-            js.push_back({ &t, e, sl->base + t.part, sl->left });
+        const size_t n_parts = tensors[il].size();
+        const bool track_parts = sl->part_left != nullptr && n_parts <= max_parts;
+        sl->n_parts = (int32_t) n_parts;
+        if (sl->part_left != nullptr) {
+            for (size_t ip = 0; ip < max_parts; ++ip) {
+                sl->part_left[ip].store(track_parts && ip < n_parts ? 1 : 0, std::memory_order_relaxed);
+            }
+        }
+        sl->left->store((int32_t) n_parts, std::memory_order_relaxed);
+        for (size_t ip = 0; ip < n_parts; ++ip) {
+            const tensor & t = tensors[il][ip];
+            std::atomic<int32_t> * pl = track_parts ? &sl->part_left[ip] : nullptr;
+            std::vector<job> & dst_js = ((int32_t) ip == down_ip) ? js_down : js_first;
+            dst_js.push_back({ &t, e, sl->base + t.part, sl->left, pl });
             bytes_read += t.size;
         }
         n_read++;
         return true;
+    }
+
+    // start to read expert e of layer il into a slot
+    bool start(int32_t il, int32_t e, std::vector<job> & js) {
+        return start_split(il, e, -1, js, js);
     }
 
     // count n uses of expert e of layer il, a guess is less than one
@@ -272,13 +312,16 @@ struct moe_host_pool {
             return;
         }
         ring_left.reset(new std::atomic<int32_t>[added_total]());
+        ring_part_left.reset(new std::atomic<int32_t>[added_total * max_parts]());
         size_t idx = 0;
         for (size_t ic = 0; ic < classes.size(); ++ic) {
             auto [ptr, m] = slices[ic];
             for (size_t k = 0; k < m; ++k) {
                 slot sl;
-                sl.base = ptr + k*classes[ic].bytes;
-                sl.left = &ring_left[idx++];
+                sl.base      = ptr + k*classes[ic].bytes;
+                sl.left      = &ring_left[idx];
+                sl.part_left = &ring_part_left[idx * max_parts];
+                idx++;
                 classes[ic].slots.push_back(sl);
             }
         }
@@ -438,10 +481,13 @@ struct moe_host_pool {
             n_total += c.slots.size();
         }
         left.reset(new std::atomic<int32_t>[n_total]());
+        part_left.reset(new std::atomic<int32_t>[n_total * max_parts]());
         size_t n_done = 0, bytes = 0;
         for (auto & c : classes) {
             for (auto & sl : c.slots) {
-                sl.left = &left[n_done++];
+                sl.left      = &left[n_done];
+                sl.part_left = &part_left[n_done * max_parts];
+                n_done++;
             }
             size_t n = 0;
             for (int32_t e = 0; e < n_expert && n < c.slots.size(); ++e) {
@@ -449,9 +495,17 @@ struct moe_host_pool {
                     const int32_t il = c.layers[k];
                     c.slots[n].key = key(il, e);
                     slot_of[c.slots[n].key] = (int32_t) n;
-                    c.slots[n].left->store((int32_t) tensors[il].size());
-                    for (const tensor & t : tensors[il]) {
-                        js.push_back({ &t, e, c.slots[n].base + t.part, c.slots[n].left });
+                    const size_t n_parts = tensors[il].size();
+                    const bool track_parts = n_parts <= max_parts;
+                    c.slots[n].n_parts = (int32_t) n_parts;
+                    for (size_t ip = 0; ip < max_parts; ++ip) {
+                        c.slots[n].part_left[ip].store(track_parts && ip < n_parts ? 1 : 0, std::memory_order_relaxed);
+                    }
+                    c.slots[n].left->store((int32_t) n_parts, std::memory_order_relaxed);
+                    for (size_t ip = 0; ip < n_parts; ++ip) {
+                        const tensor & t = tensors[il][ip];
+                        std::atomic<int32_t> * pl = track_parts ? &c.slots[n].part_left[ip] : nullptr;
+                        js.push_back({ &t, e, c.slots[n].base + t.part, c.slots[n].left, pl });
                         bytes += t.size;
                     }
                 }
