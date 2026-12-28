@@ -158,7 +158,7 @@ def advance(turn, run):
 
 def session(a, proc, record, save):
     root = f"http://127.0.0.1:{a.port}"
-    a.base_url, a.timeout, a.chat = root + "/v1", 3600, False
+    a.base_url, a.timeout, a.chat = root + "/v1", 5400, False
     record["ready_s"] = harness.wait_health(root, proc=proc)
     headers = {"Content-Type": "application/json"}
 
@@ -269,15 +269,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("model", choices=("nemochonk",))
     ap.add_argument("out", type=Path)
-    ap.add_argument("--tokens", type=int, choices=(8000, 50000, 100000, 180000, 248000, 312000, 376000, 442000, 500000, 562000, 625000, 688000), required=True)
-    ap.add_argument("--context", type=int, choices=(65536, 131072, 204800, 262144, 327680, 393216, 458752, 524288, 589824, 655360, 720896), required=True)
+    ap.add_argument("--tokens", type=int, choices=(8000, 50000, 100000, 180000, 248000, 312000, 376000, 442000, 500000, 562000, 625000, 688000, 752000), required=True)
+    ap.add_argument("--context", type=int, choices=(65536, 131072, 204800, 262144, 327680, 393216, 458752, 524288, 589824, 655360, 720896, 786432), required=True)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--port", type=int, default=18094)
     ap.add_argument("--budget", action="store_true", help="use experimental admission")
     ap.add_argument("--use-long", action="store_true", help="launch server with --long")
     ap.add_argument("--quant", choices=REVISIONS, default="UD-Q2_K_XL")
     ap.add_argument("--host-pool", help="control: auto, off or fixed MiB")
-    ap.add_argument("--width", type=int, choices=(1024, 2048, 3072, 4096, 6144, 8192), help="control: prompt batch width without --budget")
+    ap.add_argument("--width", type=int, choices=(256, 512, 1024, 2048, 3072, 4096, 6144, 8192), help="control: prompt batch width without --budget")
     ap.add_argument("--monitor", action="store_true", help="sample outside CPU and memory every five seconds")
     ap.add_argument("--max-power-w", type=int, default=180, help="require this GPU power ceiling or lower")
     ap.add_argument("--cpu-power", action="store_true", help="also log CPU package power")

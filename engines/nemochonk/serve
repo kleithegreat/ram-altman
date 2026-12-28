@@ -6,6 +6,7 @@ DIRECT_IO=""
 HOST_POOL=auto
 WIDTH=""
 CTX=65536
+LONG=0
 BUDGET=""
 EXTRA_FLAGS=()
 while (( $# )); do
@@ -34,10 +35,10 @@ while (( $# )); do
             shift
             ;;
         --long)
-            CTX=204800
+            LONG=1
             ;;
         --context)
-            CTX="${2:?--context requires 65536, 131072, 204800, 262144, 327680, 393216, 458752, 524288, 589824, 655360 or 720896}"
+            CTX="${2:?--context requires 65536, 131072, 204800, 262144, 327680, 393216, 458752, 524288, 589824, 655360, 720896 or 786432}"
             shift
             ;;
         --budget)
@@ -48,16 +49,16 @@ while (( $# )); do
             EXTRA_FLAGS+=(--fit on --verbosity 1)
             ;;
         -h|--help)
-            echo "ram-nemochonk [--uncensored|--quant NAME] [--width 256|1024|2048|3072|4096|6144|8192] [--long|--context N|--budget N] [--host-pool auto|off|MIB] [--direct-io|--no-direct-io] [--plan] [llama-server options]"
+            echo "ram-nemochonk [--uncensored|--quant NAME] [--width 256|512|1024|2048|3072|4096|6144|8192] [--long|--context N|--budget N] [--host-pool auto|off|MIB] [--direct-io|--no-direct-io] [--plan] [llama-server options]"
             echo "--quant: GSQ-RCO-IQ2_S (default), Uncensored-GSQ-RCO-IQ2_S (Abiray, shorthand --uncensored), UD-IQ2_XXS or UD-Q2_K_XL"
             echo "--budget selects the smallest known profile for prompt + tools + output, with a conservative automatic pool (experimental)"
             echo "--plan starts the server with upstream fitting enabled; it is not a dry run"
             echo "Default model store: \$HOME/.magnitude/models/hub/models--ISTA-DASLab--NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF/ (default GSQ-RCO-IQ2_S; --quant UD-Q2_K_XL uses the unsloth store)"
-            echo "Defaults: 127.0.0.1:18080, 65536 Q8_0 KV (--long: 204800), b/ub 4096 (--budget 32769..65536: 6144), temp 1.0, top_k 40, top_p 1.0, min_p 0.005"
+            echo "Defaults: 127.0.0.1:18080, 65536 Q8_0 KV (--long: 786432 for GSQ-RCO-IQ2_S, 720896 for --uncensored, 524288 for UD-Q2_K_XL), b/ub 4096 (--budget 32769..65536: 6144), temp 1.0, top_k 40, top_p 1.0, min_p 0.005"
             echo "Expert cache targets 9.5 GiB total VRAM including desktop; generation borrows the prompt scratch back"
             echo "Host pool: pinned memory for experts; auto takes the available memory minus 4 GiB, at most 22 GiB (20 GiB with --long), or none below 20 GiB; small pools (8192) are slower than off"
             echo "Default pool: leaves RAM_RESERVE_MIB (1792) of system memory available, 29.5 GiB in use on a 32 GB host"
-            echo "Default env: LLAMA_MOE_CACHE_IN_GRAPH=0, LLAMA_MOE_CACHE_ASYNC=1, LLAMA_MOE_CACHE_GUESS=16, LLAMA_MOE_CACHE_HOST_WHOLE=6, LLAMA_MOE_CACHE_PREFETCH=3, LLAMA_MOE_CACHE_READ_AHEAD_MIB=512 (204800 positions: 1024), GGML_OP_OFFLOAD_MIN_BATCH=6 (cache below 1152 MiB: 2)"
+            echo "Default env: LLAMA_MOE_CACHE_IN_GRAPH=0, LLAMA_MOE_CACHE_ASYNC=1, LLAMA_MOE_CACHE_GUESS=16, LLAMA_MOE_CACHE_HOST_WHOLE=6, LLAMA_MOE_CACHE_PREFETCH=3, LLAMA_MOE_CACHE_READ_AHEAD_MIB=512 (>131072 positions: 1024), GGML_OP_OFFLOAD_MIN_BATCH=6 (cache below 1152 MiB: 2)"
             exec "$(dirname "$0")/llama-server" --help
             ;;
         *)
@@ -68,12 +69,20 @@ while (( $# )); do
 done
 QUANT=${QUANT:-GSQ-RCO-IQ2_S}
 
+if (( LONG )); then
+    case "$QUANT" in
+        GSQ-RCO-IQ2_S)            CTX=786432 ;;
+        Uncensored-GSQ-RCO-IQ2_S) CTX=720896 ;;
+        *)                        CTX=524288 ;;
+    esac
+fi
+
 if [[ -n "$BUDGET" ]]; then
-    if [[ ! "$BUDGET" =~ ^[1-9][0-9]{0,5}$ ]] || (( BUDGET > 204800 )); then
-        echo "--budget must be 1..204800 positions" >&2
+    if [[ ! "$BUDGET" =~ ^[1-9][0-9]{0,5}$ ]] || (( BUDGET > 786432 )); then
+        echo "--budget must be 1..786432 positions" >&2
         exit 2
     fi
-    if [[ "$CTX" != 65536 || -n "$WIDTH" || ! "$QUANT" =~ ^(UD-Q2_K_XL|(Uncensored-)?GSQ-RCO-IQ2_S)$ || -n "${LLAMA_MOE_CACHE_BORROW_MIB:-}" || ${#EXTRA_FLAGS[@]} != 0 ]]; then
+    if [[ "$CTX" != 65536 || "$LONG" == 1 || -n "$WIDTH" || ! "$QUANT" =~ ^(UD-Q2_K_XL|(Uncensored-)?GSQ-RCO-IQ2_S)$ || -n "${LLAMA_MOE_CACHE_BORROW_MIB:-}" || ${#EXTRA_FLAGS[@]} != 0 ]]; then
         echo "--budget requires UD-Q2_K_XL or either GSQ-RCO-IQ2_S profile without --long, --context, --plan, --width or borrow overrides" >&2
         exit 2
     fi
@@ -84,7 +93,18 @@ if [[ -n "$BUDGET" ]]; then
                 exit 2 ;;
         esac
     done
-    if (( BUDGET > 131072 )); then CTX=204800; elif (( BUDGET > 65536 )); then CTX=131072; fi
+    if   (( BUDGET > 720896 )); then CTX=786432
+    elif (( BUDGET > 655360 )); then CTX=720896
+    elif (( BUDGET > 589824 )); then CTX=655360
+    elif (( BUDGET > 524288 )); then CTX=589824
+    elif (( BUDGET > 458752 )); then CTX=524288
+    elif (( BUDGET > 393216 )); then CTX=458752
+    elif (( BUDGET > 327680 )); then CTX=393216
+    elif (( BUDGET > 262144 )); then CTX=327680
+    elif (( BUDGET > 204800 )); then CTX=262144
+    elif (( BUDGET > 131072 )); then CTX=204800
+    elif (( BUDGET > 65536 ));  then CTX=131072
+    fi
 fi
 if (( ! ${#EXTRA_FLAGS[@]} )); then EXTRA_FLAGS+=(--fit off); fi
 
@@ -149,20 +169,23 @@ profile() { # estimated non-cache use and scratch loan of a prompt width, MiB
         204800/2048) BASE_MIB=6454 BORROW_MIB=1315 ;;
         204800/3072) BASE_MIB=6758 BORROW_MIB=1619 ;;
         204800/4096) BASE_MIB=7080 BORROW_MIB=1941 ;;
-        262144/2048) BASE_MIB=6762 BORROW_MIB=1315 ;;
+        262144/2048) BASE_MIB=6586 BORROW_MIB=1315 ;;
         262144/4096) BASE_MIB=7390 BORROW_MIB=1942 ;;
-        327680/2048) BASE_MIB=7102 BORROW_MIB=1315 ;;
-        393216/2048) BASE_MIB=7556 BORROW_MIB=1429 ;;
-        458752/2048) BASE_MIB=7976 BORROW_MIB=1509 ;;
-        524288/1024) BASE_MIB=8182 BORROW_MIB=1372 ;;
-        524288/2048) BASE_MIB=8400 BORROW_MIB=1590 ;;
-        589824/1024) BASE_MIB=8594 BORROW_MIB=1444 ;;
-        589824/2048) BASE_MIB=8820 BORROW_MIB=1670 ;;
-        655360/1024) BASE_MIB=9006 BORROW_MIB=1517 ;;
-        655360/2048) BASE_MIB=9240 BORROW_MIB=1751 ;;
-        720896/256)  BASE_MIB=9210 BORROW_MIB=1380 ;;
-        720896/1024) BASE_MIB=9418 BORROW_MIB=1589 ;;
-        *) echo "Unknown profile $CTX/$1: 65536 takes 256, 1024, 2048, 4096, 6144 or 8192; 131072 takes 3072, 4096 or 6144; 204800 takes 2048, 3072 or 4096; 262144 takes 2048 or 4096; 327680..458752 take 2048; 524288..655360 take 1024 or 2048; 720896 takes 256 or 1024" >&2; exit 2 ;;
+        327680/2048) BASE_MIB=6926 BORROW_MIB=1315 ;;
+        393216/2048) BASE_MIB=7380 BORROW_MIB=1429 ;;
+        458752/2048) BASE_MIB=7800 BORROW_MIB=1509 ;;
+        524288/1024) BASE_MIB=7942 BORROW_MIB=1372 ;;
+        524288/2048) BASE_MIB=8224 BORROW_MIB=1590 ;;
+        589824/1024) BASE_MIB=8354 BORROW_MIB=1444 ;;
+        589824/2048) BASE_MIB=8644 BORROW_MIB=1670 ;;
+        655360/1024) BASE_MIB=8766 BORROW_MIB=1517 ;;
+        655360/2048) BASE_MIB=9064 BORROW_MIB=1751 ;;
+        720896/256)  BASE_MIB=8940 BORROW_MIB=1380 ;;
+        720896/1024) BASE_MIB=9180 BORROW_MIB=1589 ;;
+        720896/2048) BASE_MIB=9485 BORROW_MIB=1831 ;;
+        786432/256)  BASE_MIB=9358 BORROW_MIB=1458 ;;
+        786432/512)  BASE_MIB=9427 BORROW_MIB=1528 ;;
+        *) echo "Unknown profile $CTX/$1: 65536 takes 256, 1024, 2048, 4096, 6144 or 8192; 131072 takes 3072, 4096 or 6144; 204800 takes 2048, 3072 or 4096; 262144 takes 2048 or 4096; 327680..458752 take 2048; 524288..655360 take 1024 or 2048; 720896 takes 256, 1024 or 2048; 786432 takes 256 or 512" >&2; exit 2 ;;
     esac
     case "$QUANT" in
         GSQ-RCO-IQ2_S) BASE_MIB=$((BASE_MIB - 880)) ;;
@@ -181,6 +204,7 @@ if [[ -z "$WIDTH" ]]; then
         327680|393216|458752) widths=(2048) ;;
         524288|589824|655360) widths=(2048 1024) ;;
         720896) widths=(1024 256) ;;
+        786432) widths=(512 256) ;;
         *) widths=(4096 3072) ;;
     esac
     for WIDTH in "${widths[@]}"; do
