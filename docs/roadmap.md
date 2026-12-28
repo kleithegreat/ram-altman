@@ -4,7 +4,7 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 ## Resume here
 
-**28 December 2026.** Primary: [NemoChonk Nano](nemochonk-tuning.md) decode speedups (Waves 1–4, patches `0018`–`0022`), safe VRAM reclamation, and extended `--long` calibration (`786,432` on default `GSQ-RCO-IQ2_S`, `Q8_0` KV) are **complete and verified**. [Qwen4 is retired](archive/qwen4-roadmap.md).
+**28 December 2026.** Primary: push [NemoChonk Nano](nemochonk-tuning.md) prefill and decode speed further across an autonomous multi-wave run through **12:00 AM EST (29 December 2026)**. Waves 1–4 (patches `0001`–`0022`), safe VRAM reclamation, and extended `--long` calibration (`786,432` on default `GSQ-RCO-IQ2_S`, `Q8_0` KV) are complete and verified. [Qwen4 is retired](archive/qwen4-roadmap.md).
 
 | NemoChonk now (`GSQ-RCO-IQ2_S`, `Q8_0` KV) | Import | Decode | Follow-up starts in |
 |---|---:|---:|---:|
@@ -20,17 +20,22 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 **Default:** `GSQ-RCO-IQ2_S` with **Vibe 3.2.2**. Combined across 12 matched graded runs per quant (pre-Wave-1), both are 11/12 (IQ2_S 8/8 coding + 3/4 180K; UD-Q2_K_XL 7/8 coding with 2 timeouts + 4/4 180K). IQ2_S is +20% faster per token at 65K (73.4 vs 61.2 tok/s pre-Wave-1), +16% faster on 180K import, +8% faster on 180K decode, and leaves ~0.9 GiB more VRAM headroom. Autolith 0.78.0 passed 1/8 with 8/8 timeouts ([harness results](long-agent.md#coding-tasks-in-two-harnesses)).
 
-**Next:** Ready for daily use. Optional follow-ups are in [Planned work](#planned-work).
+**Next:** Execute Waves 6–9 (and stretch Wave 10) per GPT-6.3 Astra's roofline and agentic timeline audit; see [Planned work](#planned-work).
 
 **GPU queue open at stock 320 W / 3200 MT/s (`gpu_unlock` off).** On 28 December the owner confirmed past abrupt resets were likely the old power strip (no longer in use, no issues since). Stop the queue on any new reset or hardware fault. Zero resets across all sessions since reset 8 (including Waves 1–5 and 7/7 extended `524K`–`786K` runs through 28 December).
 
 ## Planned work
 
-In priority order; the [optimization order](#optimization-order) and [adaptive orchestration](#adaptive-orchestration) sections hold the reasoning. Remove an item when its result is in `results/` and the relevant guide.
+Ordered per GPT-6.3 Astra's 28 December roofline and agentic timeline calibration (`#1 → #2 → #4 → #5 → #3`; projections, not measurements). Remove an item when its result is in `results/` and the relevant guide.
 
-1. **Optional: 3rd seed (`seed=43`) at `786,432` and live checks for `--uncensored` (`720,896`) / `UD-Q2_K_XL` (`524,288`) caps.** Verify `524K` tightened `width=2048` margin live (covered by math and `655K` `seed=42`).
-2. **Optional: re-measure 100K (`131,072`) and full Vibe coding matrix** on `0001`–`0022` with reclaimed VRAM margins.
-3. **Optional: kernel compaction & further `M1big`/dense decode ideas.** Check `vm.watermark_boost_factor=0` (needs sudo; avoids ~10% `kcompactd0` spikes when `pool_mib` leaves <100 MiB headroom). Note `reclaimed-180k` CUPTI shows `kernels=11.40 ms/tok`, `big H2D=8.97 ms` (6.95 ms overlapped), `idle=1.97 ms` — remaining large gains would need smaller weights or speculation.
+1. **Wave 6 (`#1`, ~45–90 m agentic) — Enable `w=512` bulk-prefill read-ahead, pool adoption, and `EARLY_UPLOAD=1`.** Lower hardcoded `>= 1024` gates in `llama-moe-cache.cpp` (lines 1485, 1491, 3417, 4697) via `LLAMA_MOE_CACHE_BULK_MIN_TOKENS=512` to fix `5.73 TB` unassisted reads (`ra=(0/0/0)`) at `786,432/512`. Target: **−500 to −1,100 s** at 752K (`53.4 → 35–45 min`).
+2. **Wave 7 (`#2`, ~1.5–3 h agentic) — Shrink `786,432/1024` compute scratch by ~200–350 MiB** (or windowed layer-major expert reuse) to unlock native `width=1024` at `786,432` (`786432/1024` already has `free=590 MiB` at `cache=512`, `compute=1702 MiB`). Target: **−300 to −700 s additional** at 752K.
+3. **Wave 8 (`#4`, ~2.5–5 h agentic) — Decode speedups (same `GSQ-RCO-IQ2_S`, `Q8_0` KV, no speculation):** 3-stream HC/norm/router fusions (`mul_mat_small_k`, `k_argsort_rank`, shared `quantize_q8_1`), dominant GEMV tuning (`IQ3_S`/`IQ2_S`, `408 MiB` `IQ4_XS` output head, `Q8_0`), smarter H2D prefetch gating (`~35 MiB/tok` wasted prefetch at 180K), decode indexer / parallel radix threshold scan, and token-boundary / CUDA-graph replay audit. Target: **`85–95`** @ 50K, **`80–90`** @ 180K, **`69–78`** @ 500K, **`59–68 tok/s`** @ 752K.
+4. **Wave 9 (`#5`, ~3–5 h agentic) — 4-head Tensor Core prefill `lightning-indexer` (`4q × 4h = 16` MMA rows) + fused/compacted exact radix top-k** (via GPT-6.3 Astra). Target: **−60 to −130 s** @ 500K, **−130 to −280 s** @ 752K.
+5. **Wave 10 (`#3`, stretch/defer, ~4–8 h agentic) — True `D=256` sparse MMA prefill attention.** `fattn-mma-f16.cuh` currently sets `use_sparse=false` on prefill (~37 PFLOP dense vs ~0.20 PFLOP sparse at 752K). Target: **−130 to −260 s** @ 500K, **−300 to −600 s** @ 752K (high numerical-parity risk).
+6. **Optional: 3rd seed (`seed=43`) at `786,432` and live checks for `--uncensored` (`720,896`) / `UD-Q2_K_XL` (`524,288`) caps.** Verify `524K` tightened `width=2048` margin live (covered by math and `655K` `seed=42`).
+7. **Optional: re-measure 100K (`131,072`) and full Vibe coding matrix** on latest patches with reclaimed VRAM margins.
+8. **Optional: kernel compaction (`vm.watermark_boost_factor=0`, needs sudo)** — avoids ~10% `kcompactd0` spikes when `pool_mib` leaves <100 MiB headroom.
 
 ## Optimization order
 
