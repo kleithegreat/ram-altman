@@ -416,3 +416,22 @@ Patch `0018` (`LLAMA_NEMOCHONK_SPARSE_VEC=1` default) adds an exact SM86 warp-ba
   - **50K** (`65,536` slot, `pool=23808`, `cache=1533.49 MiB`, `min_free=590 MiB`, `swap=0`, seed 42): `64.06–67.56` (`off`) → **`69.07–75.38 tok/s`** (`on`, **+7.8–12.5%** across all 6 turns; retry 11/11 and turn 2–6 `response_sha256` identical across all three runs).
   - **180K** (`204,800` slot, `pool=22528`, `cache=766.1 MiB`, `min_free=535–550 MiB`, `swap=0`, seed 44): `42.89–43.89` (`off`) → **`62.91–67.13 tok/s`** (`on`, **+46.2–53.2%** across all 5 turns; 11/11 edit and turn 2–5 `response_sha256` identical across all three runs; prefill unchanged at `133.5–133.6 s`).
 - **180K CUPTI decode profile** (`204,800` slot, `180,154` occupied, `pool=22528`, [`results/nemochonk-decode-profile.jsonl`](../results/nemochonk-decode-profile.jsonl)): `flash_attn_ext_vec_q8_0` dropped from **8.548 ms/tok** (`1072.1 us × 8`, 43.1% of kernel time) to **0.707 ms/tok** (`89.2 us × 7.9`, **12.1×** faster). Total kernel time fell `19.83 → 11.83 ms/tok`. Remaining top items: `copy M1 big` `9.284 ms/tok` (212.4 MiB/tok @ 24.0 GB/s, 6.84 ms overlapped), `lightning_indexer_kernel_vec` `0.912 ms/tok`, `top_k_radix_select` `0.195 ms/tok`, and `idle` `2.09 ms/tok`.
+
+### Compact causal metadata and packed masks (0019)
+
+Patch `0019` (`LLAMA_NEMOCHONK_COMPACT_MASK=1` default) replaces the full `[n_kv, width]` F16 causal mask on both `CUDA0` and `CUDA_Host` with two I32 position vectors (`cell_pos`, `query_pos`), inline causality in `lightning-indexer` (slicing to 256 queries above 204,800 cells without creating sub-8-query ragged tails), and a packed 32-bit selection bitset (`[n_kv/32, logical_width]` I32, 16× smaller than F16) consumed directly by both `fattn-mma-f16` (expanding bits to `0x0000`/`0xfc00` in shared memory) and `fattn-vec`. Existing logical FA call widths and `grid_reference` occupancy are preserved.
+
+- **Exactness.** Synthetic [`compact_mask_test.cpp`](../engines/nemochonk/bench/compact_mask_test.cpp) passed with **0-byte diff** across inline-causal `lightning-indexer` (`n_kv=4096..205056`, `n_q=1..512`), packed `top-k+FA` (`n_kv=4096..524288`, `n_q=1..2048` incl. `257/513/580/1023/1024`), packed `VEC` (`Q8_0`/`Q4_0`, 5 mask layouts), and causal-only `2048`/`2304` cases; F16 `sparse_vec_test` also stayed 0-byte identical. Server parity (`dev/parity.py`, `GSQ-RCO-IQ2_S`, `Q8_0` KV, 320 W): **identical `0.0000`** on both turns at 131K (`57,362` tokens, `width=4096`) and ragged tail (`555` tokens, `width=2048`).
+- **`dev/buffers` sizing** (`GSQ-RCO-IQ2_S`, `Q8_0` KV, 512 MiB cache control, MiB):
+
+| Slot / width | `EARLY_UPLOAD` | `CUDA0` compute (before → after) | `CUDA_Host` compute (before → after) | Free VRAM |
+|---|---:|---:|---:|---:|
+| `204800/4096` | `2` | `4240.22` → **`2641.58`** | `1696.13` → **`240.92`** | `2691` |
+| `204800/2048` | `2` | `3420.11` → **`2015.57`** | `848.06` → **`120.85`** | `3317` |
+| `393216/2048` | `2` | OOM (`5076.11`) → **`2129.01`** | **`121.57`** | `2225` |
+| `524288/2048` | `2` | OOM (`6228.11`) → **`2290.01`** | **`122.07`** | `1383` |
+| `524288/2048` | `1` | OOM → **`1630.01`** | **`122.07`** | `2031` |
+| `655360/2048` | `1` | OOM → **`1791.01`** | **`122.57`** | `1191` |
+| `786432/1024` | `1` | OOM → **`1702.00`** | **`63.04`** | `599` |
+
+- **180K `long_agent.py` audit** (`cm-180k-on1`, `204,800` slot, `pool=22528`, seed 44, 320 W / 3200 MT/s / `gpu_unlock` off, [`results/nemochonk-compact-mask.jsonl`](../results/nemochonk-compact-mask.jsonl)): `ok=True`, `compute_mib=2641.58`, `cache_mib=766.1`, `min_free_mib=2095` (up from `548 MiB`), `swap=0`, prefill **`129.88 s`** (down from `133.62 s`), 11/11 edit cases, turns 2–5 `response_sha256` identical to Wave 1. Decode was `62.86 / 64.64 / 63.80 / 65.03 / 64.40 tok/s` (vs Wave 1 `62.91–67.12`) because `serve` has not yet lowered `BASE_MIB` to move the reclaimed `~1.5 GiB` into fixed cache slots.
