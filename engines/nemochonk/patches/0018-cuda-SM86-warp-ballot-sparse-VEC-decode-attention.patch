@@ -1,0 +1,207 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Mon, 28 Dec 2026 02:20:13 -0500
+Subject: [PATCH] cuda: SM86 warp-ballot sparse VEC decode attention
+
+Assisted-by: GPT-6.3 Astra
+
+diff --git a/ggml/src/ggml-cuda/fattn-common.cuh b/ggml/src/ggml-cuda/fattn-common.cuh
+index 6c1ec0b..638be6e 100644
+--- a/ggml/src/ggml-cuda/fattn-common.cuh
++++ b/ggml/src/ggml-cuda/fattn-common.cuh
+@@ -751,7 +751,7 @@ void launch_fattn(
+     ggml_backend_cuda_context & ctx, ggml_tensor * dst, fattn_kernel_t fattn_kernel,
+     const int nwarps, const size_t nbytes_shared,
+     const int nbatch_fa, const bool need_f16_K, const bool need_f16_V, const bool stream_k, const bool use_sparse,
+-    const int warp_size = WARP_SIZE, const bool async_kv_preload = false
++    const int warp_size = WARP_SIZE, const bool async_kv_preload = false, fattn_kernel_t grid_reference = nullptr
+ ) {
+     constexpr int ncols = ncols1 * ncols2;
+ 
+@@ -947,7 +947,8 @@ void launch_fattn(
+ 
+     const dim3 block_dim(warp_size, nwarps, 1);
+     int max_blocks_per_sm = 1; // Max. number of active blocks limited by occupancy.
+-    CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&max_blocks_per_sm, fattn_kernel, block_dim.x * block_dim.y * block_dim.z, nbytes_shared));
++    // Preserve split-K reduction groups even if the sparse variant has a different register count.
++    CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&max_blocks_per_sm, grid_reference ? grid_reference : fattn_kernel, block_dim.x * block_dim.y * block_dim.z, nbytes_shared));
+     GGML_ASSERT(max_blocks_per_sm > 0);
+     int parallel_blocks = max_blocks_per_sm;
+ 
+diff --git a/ggml/src/ggml-cuda/fattn-vec.cuh b/ggml/src/ggml-cuda/fattn-vec.cuh
+index e39c625..7236ca3 100644
+--- a/ggml/src/ggml-cuda/fattn-vec.cuh
++++ b/ggml/src/ggml-cuda/fattn-vec.cuh
+@@ -5,6 +5,20 @@
+ #include "fattn-common.cuh"
+ #include "fattn-vec-quant.cuh"
+ 
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++bool ggml_cuda_fattn_vec_shall_use_sparse(int cc, const ggml_tensor * dst);
++
++inline bool ggml_cuda_fattn_vec_sparse_trace_enabled() {
++    static const bool trace = [] {
++        const char * value = std::getenv("LLAMA_NEMOCHONK_SPARSE_VEC_TRACE");
++        return value && std::strcmp(value, "1") == 0;
++    }();
++    return trace;
++}
++
+ static int ggml_cuda_fattn_vec_get_nthreads_host(const int cc) {
+     return 128;
+     GGML_UNUSED(cc);
+@@ -20,7 +34,7 @@ static constexpr __device__ int ggml_cuda_fattn_vec_get_nthreads_device() {
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wpass-failed"
+ #endif // __clang__
+-template<int D, int ncols, ggml_type type_K, ggml_type type_V, bool use_logit_softcap, bool bias_indexed, bool use_kv_rows> // D == head size
++template<int D, int ncols, ggml_type type_K, ggml_type type_V, bool use_logit_softcap, bool bias_indexed, bool use_kv_rows, bool sparse_vec = false>
+ __launch_bounds__(ggml_cuda_fattn_vec_get_nthreads_device(), 1)
+ static __global__ void flash_attn_ext_vec(
+         const float2 * Q_ptr,
+@@ -288,6 +302,17 @@ static __global__ void flash_attn_ext_vec(
+ 
+         // Calculate KQ tile and keep track of new maximum KQ values:
+         float KQ_reg[ncols]; // KQ in registers.
++        unsigned live = 0;
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++        if constexpr (sparse_vec) {
++            static_assert(ncols == 1 && nthreads_KQ == 32 && nthreads_V == 32 && WARP_SIZE == 32);
++            live = __ballot_sync(0xffffffff, __half_as_ushort(maskh[tid]) != 0xfc00);
++            if (!live) {
++                continue;
++            }
++            KQ_reg[0] = -INFINITY;
++        }
++#endif
+ 
+         float KQ_max_new[ncols];
+ #pragma unroll
+@@ -297,6 +322,7 @@ static __global__ void flash_attn_ext_vec(
+ 
+ #pragma unroll
+         for (int i_KQ_0 = 0; i_KQ_0 < nthreads_KQ; ++i_KQ_0) {
++            if (sparse_vec && !(live & (1u << i_KQ_0))) continue;
+             const int i_KQ = threadIdx.y*WARP_SIZE + (nthreads_KQ == WARP_SIZE ? 0 : (threadIdx.x & ~(nthreads_KQ-1))) + i_KQ_0;
+             const char * K_row = use_kv_rows ? K + int64_t(max(rows[k_VKQ_0 + i_KQ], 0))*s11 : K + i_KQ*s11;
+ 
+@@ -361,6 +387,8 @@ static __global__ void flash_attn_ext_vec(
+ 
+ #pragma unroll
+         for (int k0 = 0; k0 < WARP_SIZE; k0 += V_cols_per_iter) {
++            // Keep the first multiply-add with the running rescale, even for a zero weight.
++            if (sparse_vec && k0 != 0 && !(live & (1u << k0))) continue;
+             const int k = threadIdx.y*WARP_SIZE + k0 + (nthreads_V == WARP_SIZE ? 0 : threadIdx.x / nthreads_V);
+             const char * V_row = V + (use_kv_rows ? int64_t(max(rows[k_VKQ_0 + k], 0))*s21 : k*s21);
+ 
+@@ -592,7 +620,22 @@ void ggml_cuda_flash_attn_ext_vec_case_impl(ggml_backend_cuda_context & ctx, ggm
+     const bool need_f16_K = type_K == GGML_TYPE_F16;
+     const bool need_f16_V = type_V == GGML_TYPE_F16;
+     constexpr size_t nbytes_shared = 0;
+-    launch_fattn<D, cols_per_block, 1, char, char>(ctx, dst, fattn_kernel, nwarps, nbytes_shared, D, need_f16_K, need_f16_V, false, false);
++    const auto grid_reference = fattn_kernel;
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++    if constexpr (D == 256 && cols_per_block == 1 && !use_logit_softcap && type_K == type_V &&
++                  (type_K == GGML_TYPE_Q8_0 || type_K == GGML_TYPE_Q4_0)) {
++        if (ggml_cuda_fattn_vec_shall_use_sparse(cc, dst)) {
++            fattn_kernel = flash_attn_ext_vec<D, 1, type_K, type_V, false, false, false, true>;
++            if (ggml_cuda_fattn_vec_sparse_trace_enabled()) {
++                [[maybe_unused]] static const int logged = std::fprintf(stderr,
++                    "nemochonk sparse-vec: type=%s n_kv=%lld bound=%d\n",
++                    ggml_type_name(type_K), (long long) dst->src[1]->ne[1], ggml_get_op_params_i32(dst, 4));
++            }
++        }
++    }
++#endif
++    launch_fattn<D, cols_per_block, 1, char, char>(ctx, dst, fattn_kernel, nwarps, nbytes_shared, D,
++        need_f16_K, need_f16_V, false, false, WARP_SIZE, false, grid_reference);
+ }
+ 
+ template <int D, ggml_type type_K, ggml_type type_V>
+diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
+index 2460f38..3f1dfe1 100644
+--- a/ggml/src/ggml-cuda/fattn.cu
++++ b/ggml/src/ggml-cuda/fattn.cu
+@@ -9,6 +9,9 @@
+ #include "fattn-vec.cuh"
+ #include "fattn.cuh"
+ 
++#include <cstdlib>
++#include <cstring>
++
+ template <int ncols1>
+ __launch_bounds__(FATTN_KQ_STRIDE/2, 1)
+ static __global__ void flash_attn_mask_to_KV_max(
+@@ -856,6 +859,36 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
+     return nullptr;
+ }
+ 
++static bool ggml_cuda_fattn_vec_sparse_eligible(const int cc, const ggml_tensor * dst) {
++#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
++    GGML_UNUSED_VARS(cc, dst);
++    return false;
++#else
++    const ggml_tensor * Q    = dst->src[0];
++    const ggml_tensor * K    = dst->src[1];
++    const ggml_tensor * V    = dst->src[2];
++    const ggml_tensor * mask = dst->src[3];
++    const int32_t bound = ggml_get_op_params_i32(dst, 4);
++
++    return cc == GGML_CUDA_CC_AMPERE_GA10X && Q->ne[1] == 1 && Q->ne[3] == 1 &&
++        Q->ne[0] == 256 && K->ne[0] == 256 && V->ne[0] == 256 && K->ne[1] % FATTN_KQ_STRIDE == 0 &&
++        K->type == V->type && (K->type == GGML_TYPE_Q8_0 || K->type == GGML_TYPE_Q4_0) &&
++        !dst->src[5] && !ggml_flash_attn_ext_bias_is_indexed(dst) &&
++        ggml_get_op_params_f32(dst, 1) == 0.0f && ggml_get_op_params_f32(dst, 2) == 0.0f &&
++        mask && mask->type == GGML_TYPE_F16 && mask->ne[2] == 1 && mask->ne[3] == 1 &&
++        mask->ne[0] == K->ne[1] && bound > 0 && mask->ne[0] >= std::max<int64_t>(4096, 2LL*bound) &&
++        ggml_is_contiguous(mask) && ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type) != nullptr;
++#endif
++}
++
++bool ggml_cuda_fattn_vec_shall_use_sparse(const int cc, const ggml_tensor * dst) {
++    static const bool enabled = [] {
++        const char * value = std::getenv("LLAMA_NEMOCHONK_SPARSE_VEC");
++        return !value || std::strcmp(value, "0") != 0;
++    }();
++    return enabled && ggml_cuda_fattn_vec_sparse_eligible(cc, dst);
++}
++
+ static void ggml_cuda_flash_attn_ext_vec(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     const ggml_tensor * Q = dst->src[0];
+     const ggml_tensor * K = dst->src[1];
+@@ -1070,6 +1103,11 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+     // the vec kernel cases with an indexed bias are selected above
+     const bool can_use_vector_kernel = !bias_indexed && Q->ne[0] <= 256 && Q->ne[0] % 64 == 0 && Q->ne[0] != 192 && K->ne[1] % FATTN_KQ_STRIDE == 0;
+ 
++    // Keep the disabled control on dense VEC with the same allocation and split-K groups.
++    if (ggml_cuda_fattn_vec_sparse_eligible(cc, dst)) {
++        return BEST_FATTN_KERNEL_VEC;
++    }
++
+     // If Turing tensor cores are available, use them:
+     if (turing_mma_available(cc)) {
+         if (can_use_vector_kernel) {
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index ce40c22..72ced88 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -3689,6 +3689,7 @@ ggml_tensor * llm_graph_context::build_attn(
+     // batches up to 2048 tokens stay whole: the kernel rounds differently for other numbers of rows
+     const int64_t slice = 512;
+     const bool in_slices = top_k && mask && !cparams.training && n_tokens > 2048 && mask->ne[1] == n_tokens && !kq_b && !sinks;
++    const int64_t n_kv_max = top_k && !cparams.training && !in_slices && n_tokens == 1 ? top_k->ne[0] : 0;
+ 
+     if (top_k) {
+         mask = mask ? mask : inp->self_attn_mask.raw;
+@@ -3774,7 +3775,7 @@ ggml_tensor * llm_graph_context::build_attn(
+             m_i = build_top_k_mask(ggml_view_2d(ctx0, kq_mask, kq_mask->ne[0], n_i, kq_mask->nb[1], i*kq_mask->nb[1]),
+                     ggml_view_2d(ctx0, top_k, top_k->ne[0], n_i, top_k->nb[1], i*top_k->nb[1]), il);
+         }
+-        ggml_tensor * out = build_attn_mha(q_i, k, v, m_i, kv_rows, kq_b, nullptr, sinks, v_mla, 0, kq_scale, il,
++        ggml_tensor * out = build_attn_mha(q_i, k, v, m_i, kv_rows, kq_b, nullptr, sinks, v_mla, n_kv_max, kq_scale, il,
+                 mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
+         cur = cur ? ggml_concat(ctx0, cur, out, 1) : out;
+         if (in_slices) {
