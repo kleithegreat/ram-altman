@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Thu, 31 Dec 2026 03:19:42 -0500
+Subject: [PATCH] expert cache: confidence-gated decode prefetch by layer and
+ guess rank
+
+
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 2812761..bc23448 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1240,6 +1240,13 @@ struct llama_moe_cache::impl {
+     size_t  n_adapt_switches = 0;
+     std::vector<int32_t> guess_ids;
+     int32_t n_prefetch   = 2;     // guessed experts to upload per layer (LLAMA_MOE_CACHE_PREFETCH)
++    float   prefetch_conf = 0.0f; // min EWMA hit rate for speculative upload (LLAMA_MOE_CACHE_PREFETCH_CONF)
++    bool    prefetch_conf_log = false;
++    std::vector<std::vector<int32_t>> last_guess_ids;
++    std::vector<float>   pf_conf_hit;
++    std::vector<int32_t> pf_conf_n;
++    std::vector<int64_t> pf_rank_hit;
++    std::vector<int64_t> pf_rank_tot;
+     int64_t hold_gen     = 0;
+     size_t  n_prefetched = 0;
+     size_t  stats_prefetch = 0;   // bytes
+@@ -1853,6 +1860,19 @@ struct llama_moe_cache::impl {
+             if (const char * env = getenv("LLAMA_MOE_CACHE_PREFETCH")) {
+                 n_prefetch = atoi(env);
+             }
++            if (const char * env = getenv("LLAMA_MOE_CACHE_PREFETCH_CONF")) {
++                prefetch_conf = (float) atof(env);
++            }
++            if (const char * env = getenv("LLAMA_MOE_CACHE_PREFETCH_CONF_LOG")) {
++                prefetch_conf_log = atoi(env) != 0;
++            }
++            if (n_guess > 0 && (prefetch_conf > 0.0f || prefetch_conf_log)) {
++                last_guess_ids.resize(layers.size());
++                pf_conf_hit.assign(layers.size() * (size_t) n_guess, 0.75f);
++                pf_conf_n.assign(layers.size() * (size_t) n_guess, 0);
++                pf_rank_hit.assign(n_guess, 0);
++                pf_rank_tot.assign(n_guess, 0);
++            }
+             LLAMA_LOG_INFO("%s: uploads on a second stream during the attention: %s (bulk_min_tokens=%lld)\n",
+                            __func__, use_async ? "on" : "not supported", (long long) bulk_min_tokens);
+         }
+@@ -2547,6 +2567,9 @@ struct llama_moe_cache::impl {
+             }
+         };
+         const int32_t active_guess = use_adapt ? n_guess_active : n_guess;
++        if (!last_guess_ids.empty() && n_guess > 0) {
++            last_guess_ids[il].assign(guess_ids.begin(), guess_ids.end());
++        }
+         for (int32_t e : ids) {
+             hold(cur, il_cur, e);
+         }
+@@ -2580,9 +2603,16 @@ struct llama_moe_cache::impl {
+             if (sl == nullptr) {
+                 continue;
+             }
+-            if (!has_bank || n >= n_prefetch || (int32_t) (i % n_guess) >= n_expert_used || sl->left->load(std::memory_order_acquire) != 0) {
++            const int32_t rank = (int32_t) (i % n_guess);
++            if (!has_bank || n >= n_prefetch || rank >= n_expert_used || sl->left->load(std::memory_order_acquire) != 0) {
+                 continue;
+             }
++            if (prefetch_conf > 0.0f && !pf_conf_n.empty()) {
++                const size_t idx = (size_t) il * (size_t) n_guess + (size_t) rank;
++                if (pf_conf_n[idx] >= 16 && pf_conf_hit[idx] < prefetch_conf) {
++                    continue;
++                }
++            }
+             const int32_t s = g.lru.prefetch(il, e, hold_gen);
+             if (s < 0) {
+                 break;
+@@ -3657,6 +3687,27 @@ struct llama_moe_cache::impl {
+             }
+         }
+ 
++        // Score the previous layer-il guess against the actual single-token selection.
++        if (!last_guess_ids.empty() && n_tokens == 1 && !last_guess_ids[pil].empty() && n_guess > 0) {
++            const auto & prev = last_guess_ids[pil];
++            const size_t stride = std::min<size_t>(prev.size(), (size_t) n_guess);
++            for (size_t r = 0; r < stride; ++r) {
++                const int32_t ge = prev[r];
++                const bool hit = std::find(ids.begin(), ids.end(), ge) != ids.end();
++                const size_t idx = (size_t) pil * (size_t) n_guess + r;
++                if (pf_conf_n[idx] == 0) {
++                    pf_conf_hit[idx] = hit ? 1.0f : 0.0f;
++                } else {
++                    const float alpha = std::max(1.0f / 32.0f, 1.0f / (float) (pf_conf_n[idx] + 1));
++                    pf_conf_hit[idx] += alpha * ((hit ? 1.0f : 0.0f) - pf_conf_hit[idx]);
++                }
++                pf_conf_n[idx] = std::min(pf_conf_n[idx] + 1, 10000);
++                pf_rank_hit[r] += hit ? 1 : 0;
++                pf_rank_tot[r] += 1;
++            }
++            last_guess_ids[pil].clear();
++        }
++
+         // part of the misses is computed on the CPU once the cache is full, the carry keeps the share right on average
+         const uint32_t share_q = has_cpu && g.lru.n_filled == g.lru.n_slots ? cpu_share_q : 0;
+         auto n_cpu = [&](size_t n_miss) {
+@@ -4336,6 +4387,16 @@ struct llama_moe_cache::impl {
+             if (use_adapt) {
+                 LLAMA_LOG_INFO("llama_moe_cache: adapt guess: final=%d/%d, switches=%zu\n", n_guess_active, n_guess, n_adapt_switches);
+             }
++            if (prefetch_conf_log && !pf_rank_tot.empty()) {
++                std::string msg = "llama_moe_cache: guess rank hit:";
++                for (size_t r = 0; r < pf_rank_tot.size(); ++r) {
++                    char buf[64];
++                    const double pct = pf_rank_tot[r] > 0 ? 100.0 * (double) pf_rank_hit[r] / (double) pf_rank_tot[r] : 0.0;
++                    snprintf(buf, sizeof(buf), " r%zu=%.1f%%(%lld)", r, pct, (long long) pf_rank_tot[r]);
++                    msg += buf;
++                }
++                LLAMA_LOG_INFO("%s\n", msg.c_str());
++            }
+         }
+         if (n_adopted > 0) {
+             LLAMA_LOG_INFO("%s: host pool: %zu experts taken over from large batches\n", "llama_moe_cache", n_adopted);
