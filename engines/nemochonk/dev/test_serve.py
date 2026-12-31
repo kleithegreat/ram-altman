@@ -29,7 +29,7 @@ class Sizing(unittest.TestCase):
                 env["MODEL"] = str(d / "model.gguf")
             (d / "nvidia-smi").write_text(f"#!/bin/sh\necho '10240, {vram}'\n")
             (d / "llama-server").write_text(
-                '#!/bin/sh\necho "pool=${LLAMA_MOE_CACHE_HOST_MIB:-off} borrow=$LLAMA_MOE_CACHE_BORROW_MIB guess=${LLAMA_MOE_CACHE_GUESS:-} prefetch=${LLAMA_MOE_CACHE_PREFETCH:-} whole=${LLAMA_MOE_CACHE_HOST_WHOLE:-} $*"\n')
+                '#!/bin/sh\necho "pool=${LLAMA_MOE_CACHE_HOST_MIB:-off} borrow=$LLAMA_MOE_CACHE_BORROW_MIB guess=${LLAMA_MOE_CACHE_GUESS:-} prefetch=${LLAMA_MOE_CACHE_PREFETCH:-} conf=${LLAMA_MOE_CACHE_PREFETCH_CONF:-} whole=${LLAMA_MOE_CACHE_HOST_WHOLE:-} $*"\n')
             for stub in ("nvidia-smi", "llama-server"):
                 (d / stub).chmod(0o755)
             return subprocess.run(
@@ -60,16 +60,17 @@ class Sizing(unittest.TestCase):
         for args, vram, width in ((("--quant", "UD-Q2_K_XL"), 9601, 4096),
                                   (("--quant", "UD-Q2_K_XL", "--budget", "65536"), 9601, 6144),
                                   (("--quant", "UD-Q2_K_XL", "--long"), 9601, 2048),
-                                  (("--quant", "UD-Q2_K_XL", "--context", "204800"), 9601, 4096),
+                                  (("--quant", "UD-Q2_K_XL", "--context", "204800"), 9601, 6144),
                                   (("--quant", "UD-Q2_K_XL", "--context", "204800"), 7900, 3072),
                                   (("--quant", "UD-Q2_K_XL", "--context", "204800"), 7600, 2048),
                                   (("--quant", "UD-Q2_K_XL", "--context", "131072"), 7600, 3072),
-                                  (("--long",), 9601, 2048),
+                                  (("--long",), 9601, 2560),
+                                  (("--long",), 9450, 2048),
                                   (("--long",), 9200, 1024),
                                   (("--long",), 8950, 512),
                                   (("--context", "720896"), 9601, 2048),
                                   (("--context", "720896"), 9000, 1024),
-                                  (("--context", "204800"), 9601, 4096),
+                                  (("--context", "204800"), 9601, 6144),
                                   (("--context", "204800"), 7000, 3072)):
             with self.subTest(args=args, vram=vram):
                 _, got, cache = self.sizes(*args, vram=vram)
@@ -77,7 +78,7 @@ class Sizing(unittest.TestCase):
                 self.assertGreaterEqual(cache, 512)
 
     def test_smaller_dense_layers_leave_more_cache(self):
-        for args, width in ((("--budget", "65536"), 6144), (("--context", "131072"), 4096), (("--context", "204800"), 4096)):
+        for args, width in ((("--budget", "65536"), 6144), (("--context", "131072"), 4096), (("--context", "204800"), 6144)):
             _, base, cache = self.sizes(*args, "--quant", "UD-Q2_K_XL")
             _, got, more = self.sizes(*args)
             self.assertEqual((base, got), (width, width))
@@ -87,7 +88,7 @@ class Sizing(unittest.TestCase):
     def test_default_tuning_env(self):
         row = self.serve()
         self.assertEqual(row.returncode, 0, row.stderr)
-        self.assertIn("guess=6 prefetch=2 whole=6", row.stdout)
+        self.assertIn("guess=6 prefetch=2 conf=0.75 whole=6", row.stdout)
 
     def test_long_context_caps_by_quant(self):
         for args, ctx in ((("--long",), 786432), (("--quant", "UD-Q2_K_XL", "--long"), 524288)):

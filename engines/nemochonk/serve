@@ -49,7 +49,7 @@ while (( $# )); do
             EXTRA_FLAGS+=(--fit on --verbosity 1)
             ;;
         -h|--help)
-            echo "ram-nemochonk [--uncensored|--quant NAME] [--width 256|512|1024|2048|3072|4096|6144|8192] [--long|--context N|--budget N] [--host-pool auto|off|MIB] [--direct-io|--no-direct-io] [--plan] [llama-server options]"
+            echo "ram-nemochonk [--uncensored|--quant NAME] [--width 256|512|1024|1536|2048|2560|3072|4096|5120|6144|8192] [--long|--context N|--budget N] [--host-pool auto|off|MIB] [--direct-io|--no-direct-io] [--plan] [llama-server options]"
             echo "--quant: GSQ-RCO-IQ2_S (default), Uncensored-GSQ-RCO-IQ2_S (Abiray, shorthand --uncensored), UD-IQ2_XXS or UD-Q2_K_XL"
             echo "--budget selects the smallest known profile for prompt + tools + output, with a conservative automatic pool (experimental)"
             echo "--plan starts the server with upstream fitting enabled; it is not a dry run"
@@ -58,7 +58,7 @@ while (( $# )); do
             echo "Expert cache targets 9.5 GiB total VRAM including desktop; generation borrows the prompt scratch back"
             echo "Host pool: pinned memory for experts; auto takes the available memory minus 4 GiB, at most 22 GiB (20 GiB with --long), or none below 20 GiB; small pools (8192) are slower than off"
             echo "Default pool: leaves RAM_RESERVE_MIB (1792) of system memory available, 29.5 GiB in use on a 32 GB host"
-            echo "Default env: LLAMA_MOE_CACHE_IN_GRAPH=0, LLAMA_MOE_CACHE_ASYNC=1, LLAMA_MOE_CACHE_GUESS=6, LLAMA_MOE_CACHE_HOST_WHOLE=6, LLAMA_MOE_CACHE_PREFETCH=2, LLAMA_MOE_CACHE_READ_AHEAD_MIB=512 (>131072 positions: 1024), GGML_OP_OFFLOAD_MIN_BATCH=6 (cache below 1152 MiB: 2)"
+            echo "Default env: LLAMA_MOE_CACHE_IN_GRAPH=0, LLAMA_MOE_CACHE_ASYNC=1, LLAMA_MOE_CACHE_GUESS=6, LLAMA_MOE_CACHE_HOST_WHOLE=6, LLAMA_MOE_CACHE_PREFETCH=2, LLAMA_MOE_CACHE_PREFETCH_CONF=0.75, LLAMA_MOE_CACHE_READ_AHEAD_MIB=512 (>131072 positions: 1024), GGML_OP_OFFLOAD_MIN_BATCH=6 (cache below 1152 MiB: 2)"
             exec "$(dirname "$0")/llama-server" --help
             ;;
         *)
@@ -169,6 +169,8 @@ profile() { # estimated non-cache use and scratch loan of a prompt width, MiB
         204800/2048) BASE_MIB=6454 BORROW_MIB=1315 ;;
         204800/3072) BASE_MIB=6758 BORROW_MIB=1619 ;;
         204800/4096) BASE_MIB=7059 BORROW_MIB=1865 ;;
+        204800/5120) BASE_MIB=7200 BORROW_MIB=2062 ;;
+        204800/6144) BASE_MIB=7516 BORROW_MIB=2342 ;;
         262144/2048) BASE_MIB=6586 BORROW_MIB=1315 ;;
         262144/4096) BASE_MIB=7390 BORROW_MIB=1942 ;;
         327680/2048) BASE_MIB=6926 BORROW_MIB=1315 ;;
@@ -177,6 +179,8 @@ profile() { # estimated non-cache use and scratch loan of a prompt width, MiB
         524288/1024) BASE_MIB=7942 BORROW_MIB=1372 ;;
         524288/2048) BASE_MIB=7915 BORROW_MIB=1286 ;;
         524288/4096) BASE_MIB=8707 BORROW_MIB=1866 ;;
+        524288/5120) BASE_MIB=8830 BORROW_MIB=2064 ;;
+        524288/6144) BASE_MIB=9160 BORROW_MIB=2344 ;;
         589824/1024) BASE_MIB=8354 BORROW_MIB=1444 ;;
         589824/2048) BASE_MIB=8644 BORROW_MIB=1670 ;;
         655360/1024) BASE_MIB=8766 BORROW_MIB=1517 ;;
@@ -189,9 +193,12 @@ profile() { # estimated non-cache use and scratch loan of a prompt width, MiB
         786432/512)  BASE_MIB=8727 BORROW_MIB=830 ;;
         786432/1024) BASE_MIB=8937 BORROW_MIB=1008 ;;
         786432/2048) BASE_MIB=9287 BORROW_MIB=1248 ;;
+        786432/2560) BASE_MIB=9345 BORROW_MIB=1366 ;;
+        851968/512)  BASE_MIB=9072 BORROW_MIB=834 ;;
         851968/1024) BASE_MIB=9235 BORROW_MIB=976 ;;
+        851968/1536) BASE_MIB=9340 BORROW_MIB=1086 ;;
         917504/512)  BASE_MIB=9377 BORROW_MIB=810 ;;
-        *) echo "Unknown profile $CTX/$1: 65536 takes 256..8192; 131072 takes 3072..6144; 204800 takes 2048..4096; 262144 takes 2048 or 4096; 327680..458752 take 2048; 524288/655360 take 1024, 2048 or 4096; 589824 takes 1024 or 2048; 720896 takes 256, 1024 or 2048; 786432 takes 256, 512, 1024 or 2048; 851968 takes 1024; 917504 takes 512" >&2; exit 2 ;;
+        *) echo "Unknown profile $CTX/$1: 65536 takes 256..8192; 131072 takes 3072..6144; 204800 takes 2048..6144; 262144 takes 2048 or 4096; 327680..458752 take 2048; 524288 takes 1024, 2048, 4096, 5120 or 6144; 655360 takes 1024, 2048 or 4096; 589824 takes 1024 or 2048; 720896 takes 256, 1024 or 2048; 786432 takes 256, 512, 1024, 2048 or 2560; 851968 takes 512, 1024 or 1536; 917504 takes 512" >&2; exit 2 ;;
     esac
     case "$QUANT" in
         GSQ-RCO-IQ2_S) BASE_MIB=$((BASE_MIB - 880)) ;;
@@ -205,15 +212,15 @@ if [[ -z "$WIDTH" ]]; then
             if (( ${BUDGET:-0} > 32768 )); then widths=(6144 4096 2048); fi # 6144 is slower for short prompts
             ;;
         131072) widths=(4096 3072) ;;
-        204800) widths=(4096 3072 2048) ;;
+        204800) widths=(6144 5120 4096 3072 2048) ;;
         262144) widths=(4096 2048) ;;
         327680|393216|458752) widths=(2048) ;;
-        524288) widths=(4096 2048 1024) ;;
+        524288) widths=(6144 5120 4096 2048 1024) ;;
         589824) widths=(2048 1024) ;;
         655360) widths=(4096 2048 1024) ;;
         720896) widths=(2048 1024 256) ;;
-        786432) widths=(2048 1024 512 256) ;;
-        851968) widths=(1024) ;;
+        786432) widths=(2560 2048 1024 512 256) ;;
+        851968) widths=(1536 1024 512) ;;
         917504) widths=(512) ;;
         *) widths=(4096 3072) ;;
     esac
@@ -246,6 +253,7 @@ export GGML_OP_OFFLOAD_MIN_BATCH="${GGML_OP_OFFLOAD_MIN_BATCH:-$MIN_BATCH}"
 export LLAMA_MOE_CACHE_ASYNC="${LLAMA_MOE_CACHE_ASYNC:-1}"
 export LLAMA_MOE_CACHE_GUESS="${LLAMA_MOE_CACHE_GUESS:-6}"
 export LLAMA_MOE_CACHE_PREFETCH="${LLAMA_MOE_CACHE_PREFETCH:-2}"
+export LLAMA_MOE_CACHE_PREFETCH_CONF="${LLAMA_MOE_CACHE_PREFETCH_CONF:-0.75}"
 export LLAMA_MOE_CACHE_HOST_WHOLE="${LLAMA_MOE_CACHE_HOST_WHOLE:-6}"
 READ_AHEAD=512
 if (( CTX > 131072 )); then READ_AHEAD=1024; fi # with the larger pool of the other slots it causes swapping
