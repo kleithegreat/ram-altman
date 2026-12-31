@@ -19,10 +19,20 @@ using indices = std::vector<int32_t>;
 
 enum class distribution { indexer, random, narrow, masked, ties, zeros, empty, sparse_ties };
 
+static int query_pos(int n, int rows, int r, distribution d) {
+    if (d == distribution::indexer) {
+        return n*7/8 - rows + r;
+    }
+    if (d == distribution::masked) {
+        return (n > 65539 ? n/8 : 1700) + 32*r - 1;
+    }
+    return n - 1;
+}
+
 static void fill(std::vector<float> & data, int n, int rows, distribution d) {
     uint32_t seed = 11400;
     for (int r = 0; r < rows; ++r) {
-        const int limit = n*7/8 - rows + r + 1;
+        const int limit = query_pos(n, rows, r, d) + 1;
         for (int c = 0; c < n; ++c) {
             seed ^= seed << 13;
             seed ^= seed >> 17;
@@ -33,7 +43,7 @@ static void fill(std::vector<float> & data, int n, int rows, distribution d) {
                 case distribution::indexer: x = c < limit && c%97 ? 1.0f + u : -INFINITY; break;
                 case distribution::random:  x = 2*u - 1; break;
                 case distribution::narrow:  x = 1.0f + u/256; break;
-                case distribution::masked:  x = c < (n > 65539 ? n/8 : 1700) + 32*r && c%13 ? u : -INFINITY; break;
+                case distribution::masked:  x = c < limit && c%13 ? u : -INFINITY; break;
                 case distribution::ties:    x = c%103 == 0 ? 3 : (c%3 ? 2 : -1); break;
                 case distribution::zeros:   x = c%((r & 1) ? 2 : 64) ? -0.0f : +0.0f; break;
                 case distribution::empty:   x = -INFINITY; break;
@@ -118,7 +128,7 @@ static int64_t free_bytes() {
 }
 
 static bool run(ggml_backend_t * gpu, int n, int rows, distribution d, const char * name, bool reverse) {
-    auto * ctx = ggml_init({2*ggml_graph_overhead() + 65536, nullptr, true});
+    auto * ctx = ggml_init({3*ggml_graph_overhead() + 65536, nullptr, true});
     auto * graph = ggml_new_graph(ctx);
     ggml_tensor * x;
     if (d == distribution::sparse_ties) {
@@ -130,6 +140,15 @@ static bool run(ggml_backend_t * gpu, int n, int rows, distribution d, const cha
     auto * y = ggml_top_k(ctx, x, k);
     ggml_build_forward_expand(graph, y);
     GGML_ASSERT(ggml_backend_supports_op(gpu[0], y));
+    // CUB can return unsorted picks for a single row. Force generic radix with three copies.
+    auto * ref_x = rows == 1 ? ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, 3) : x;
+    auto * ref_y = rows == 1 ? ggml_top_k(ctx, ref_x, k) : y;
+    auto * ref_graph = rows == 1 ? ggml_new_graph(ctx) : graph;
+    if (rows == 1) {
+        ggml_build_forward_expand(ref_graph, ref_y);
+    }
+    ggml_cgraph * graphs[] = {ref_graph, graph};
+    ggml_tensor * outputs[] = {ref_y, y};
 
     // Keep the consumer out of the timed graph. Pad odd rows only for the bit mask.
     const int padded = (n + 31)/32*32;
@@ -145,11 +164,16 @@ static bool run(ggml_backend_t * gpu, int n, int rows, distribution d, const cha
     std::vector<float> data(size_t(n)*rows);
     fill(data, n, rows, d);
     ggml_backend_tensor_set(x, data.data(), 0, ggml_nbytes(x));
+    if (rows == 1) {
+        for (int i = 0; i < 3; ++i) {
+            ggml_backend_tensor_set(ref_x, data.data(), i*ggml_nbytes(x), ggml_nbytes(x));
+        }
+    }
 
     indices out[4];
-    auto read = [&](indices & v) {
+    auto read = [&](int m, indices & v) {
         v.resize(size_t(k)*rows);
-        ggml_backend_tensor_get(y, v.data(), 0, ggml_nbytes(y));
+        ggml_backend_tensor_get(outputs[m], v.data(), 0, ggml_nbytes(y));
     };
     auto toggle = [](int mode) {
         GGML_ASSERT((mode ? unsetenv(flag) : setenv(flag, "0", 1)) == 0);
@@ -160,23 +184,29 @@ static bool run(ggml_backend_t * gpu, int n, int rows, distribution d, const cha
     for (int m : {0, 1}) {
         toggle(m);
         const auto before = free_bytes();
-        GGML_ASSERT(ggml_backend_graph_compute(gpu[m], graph) == GGML_STATUS_SUCCESS);
+        GGML_ASSERT(ggml_backend_graph_compute(gpu[m], graphs[m]) == GGML_STATUS_SUCCESS);
         growth[m] = before - free_bytes();
-        GGML_ASSERT(ggml_backend_graph_compute(gpu[m], graph) == GGML_STATUS_SUCCESS);
-        read(out[m]);
+        GGML_ASSERT(ggml_backend_graph_compute(gpu[m], graphs[m]) == GGML_STATUS_SUCCESS);
+        read(m, out[m]);
     }
     for (int m : {int(reverse), int(!reverse)}) {
         toggle(m);
-        ggml_backend_tensor_memset(y, 0xff, 0, ggml_nbytes(y));
-        us[m] = measure(gpu[m], graph);
-        read(out[2 + m]);
+        ggml_backend_tensor_memset(outputs[m], 0xff, 0, ggml_nbytes(outputs[m]));
+        us[m] = measure(gpu[m], graphs[m]);
+        read(m, out[2 + m]);
+    }
+    if (rows == 1) {
+        us[0] = NAN;
     }
     const size_t ref_self = diff(out[0], out[2]);
     const size_t fast_self = diff(out[1], out[3]);
     const size_t raw = diff(out[2], out[3]);
 
-    indices pos(padded), q(rows, n - 1), masks[2];
+    indices pos(padded), q(rows), masks[2];
     std::iota(pos.begin(), pos.end(), 0);
+    for (int r = 0; r < rows; ++r) {
+        q[r] = query_pos(n, rows, r, d);
+    }
     ggml_backend_tensor_set(cells, pos.data(), 0, ggml_nbytes(cells));
     ggml_backend_tensor_set(queries, q.data(), 0, ggml_nbytes(queries));
     for (int m : {0, 1}) {
@@ -187,6 +217,16 @@ static bool run(ggml_backend_t * gpu, int n, int rows, distribution d, const cha
     }
     const size_t mask = diff(masks[0], masks[1]);
     const size_t normalized = check(data, n, rows, out);
+    indices expected(masks[0].size(), 0);
+    for (int r = 0; r < rows; ++r) {
+        for (int i = 0; i < k; ++i) {
+            const int c = out[0][k*r + i];
+            if (c <= q[r]) {
+                expected[r*(padded/32) + c/32] |= 1u << (c%32);
+            }
+        }
+    }
+    GGML_ASSERT(expected == masks[0]);
     const double kb = ggml_nbytes(x)/1000.0;
     const int scratch = rows*(128 + std::min(64, (n + 1023)/1024)*1024);
     std::printf("%s %d %d %.3f %.3f %.3f %.2f %.2f %zu %zu %zu %zu %zu %d %lld %lld\n",
@@ -205,9 +245,17 @@ int main() {
     std::puts("case n_kv n_q ref_us fast_us speedup ref_GB/s fast_GB/s ref_self_bytes fast_self_bytes "
               "diff_bytes normalized_diff_bytes mask_diff_bytes scratch_B ref_free_drop_B fast_free_drop_B");
     int raw_fail = 0, count = 0;
-    for (int rows : {1, 32, 64, 128}) {
-        for (int n : {4096, 65536, 204800, 524288, 786432, 851968}) {
+    for (int rows : {1, 32, 64, 128, 256, 512}) {
+        for (int n : {4096, 65536, 131072, 204800, 524288, 786432, 851968, 917504}) {
+            // Larger slices fall back above 131072; keep one maximum-width control.
+            if (rows > 128 && n > 131072 && n != 917504) {
+                continue;
+            }
             raw_fail += !run(gpu, n, rows, distribution::indexer, "indexer", count++ % 2);
+        }
+        if (rows > 128) {
+            raw_fail += !run(gpu, 131071, rows, distribution::sparse_ties, "offset", count++ % 2);
+            raw_fail += !run(gpu, 131073, rows, distribution::indexer, "fallback", count++ % 2);
         }
         for (auto p : {std::pair{distribution::random, "random"}, {distribution::narrow, "narrow"},
                        {distribution::masked, "masked"}, {distribution::ties, "ties"},
