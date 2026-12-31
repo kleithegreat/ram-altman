@@ -483,3 +483,33 @@ Nearly-full (`95.4–95.6%` occupied, full `3×4096 + 1024` generation headroom)
 *Tightened per-width lazy VRAM margin runs (`+256 MiB` at `2048`, `+192 MiB` at `1024`). Note `720k-s42` was run in reversed order immediately after `786k-s42`.
 
 All **7/7** extended runs passed deep recall, sandboxed 11/11 repair on the first try, and stale-value rewind with `0` swap and `min_free_mib >= 581 MiB`. `--long` is therefore set to **`786,432`** for default `GSQ-RCO-IQ2_S` (falling back to width `256` down to `9,502 MiB` free VRAM), **`720,896`** for `--uncensored`, and **`524,288`** for `--quant UD-Q2_K_XL`. `--budget` supports `1..786,432`. Note that `786,432` cold import at width `512` takes ~`53.4 min` (`49–54 tok/s` decode); for faster imports (~`11.8–26.4 min`), pass `--context 524288` (`60–62 tok/s`), `--context 655360` (`56–59 tok/s`), or `--context 720896` (`54–57 tok/s`).
+
+### Waves 6–9d: sparse prefill, fusions, MMVQ/top-k, prefetch gating, and wider batches (`0023`–`0034`)
+
+All CUDA kernels authored by GPT-6.3 Astra and verified `0`-byte diff (except `0026` prefill MMA: `common0=5/5`, `top1_diff=0.0423`, `0` NaN/Inf). Packaged in `build/server-nemochonk` (`d5e80b7`):
+
+- **`0023`–`0025`:** `w=512` bulk read-ahead/early-upload, `128 MiB` compact indexer score slicing (`LLAMA_NEMOCHONK_INDEXER_SLICE_MIB=128`), and SM86 direct `Q8_0` sparse MMA prefill attention (`LLAMA_NEMOCHONK_SPARSE_PREFILL=1`). Physically unlocked `851,968`/`917,504` contexts on 10 GB VRAM.
+- **`0026`:** Tensor Core prefill + 4-key decode `Q8_0` lightning indexer (`LLAMA_NEMOCHONK_MMA_INDEXER=1`). Wave 8 (`results/nemochonk-wave8-indexer.jsonl`): 180K `96.0 s`, 500K `305.1 s`, 752K `762.0 s`.
+- **`0027`–`0029` + `GUESS=6, PREFETCH=2`:** Exact FP32 `softcap+relu_sqr` fusion (`1.76–1.98×`) + 3-way QKV `concat3` (`2.53–2.55×`, `-2.00 MiB`), NemoChonk `d=128, v=64, r=3` specialized `gated_delta_net_cuda` (`1.46–2.70×`, **`-82.50 MiB`** VRAM), and bitonic warp/shared descending argsort for 512-expert router (`1.72–3.78×`). Wave 9 (`results/nemochonk-wave9-fusions.jsonl`): 50K `21.57 s`, 180K `92.96 s`, 500K `295.85 s`, 752K `744.05 s`.
+- **`0030`–`0032`:** HC3 3-stream read+RMS (`1.48–1.61×`) & write (`2.48–2.86×`, **`-41.50 MiB`** VRAM), SM86 decode MMVQ tuning (`143/145` wins across 50 GGUF shapes; `IQ4_XS` 408 MiB head already hits `710.7 GB/s` = `93.5%` peak), and exact radix `top-k` compaction (`1.68×` decode / `1.26–1.32×` prefill, `0`-byte diff across `89.9 MB` masks).
+- **`0033`–`0034` + wider default widths:** Demand-first non-blocking prefill read-ahead (`LLAMA_MOE_CACHE_FAST_RA=1`, `−1.83 s` at 180K), confidence-gated decode prefetch by `(layer, guess_rank)` (`LLAMA_MOE_CACHE_PREFETCH_CONF=0.75`, `-77.6%` waste on 180K), and wider default batch widths (`204,800`: `6144 5120 4096 3072 2048`, `524,288`: `6144 5120 4096 2048 1024`, `786,432`: `2560 2048 1024 512 256`, `851,968`: `1536 1024 512`).
+
+**Wave 9d final benchmarks** (`GSQ-RCO-IQ2_S` `e9144389…`, `0001`–`0034`, `Q8_0` KV, embedded template, no PLE or speculation, `GUESS=6, PREFETCH=2, PREFETCH_CONF=0.75`, `gpu_unlock: on`, `320 W`, `3200 MT/s`, `seed=44`, fresh server with OS cache retained, `swap=0`, all `11/11` edit on 1st try; [`results/nemochonk-wave9d-final.jsonl`](../results/nemochonk-wave9d-final.jsonl)):
+
+| Session (slot / width) | `cache_mib` | Import s (tok/s) | Decode tok/s (all turns) | `min_free_mib` |
+|---|---:|---:|---|---:|
+| 50K (`65,536 / 6144`) | `2,297.8` | **`20.66`** (`2,421.6`) | **`78.06–83.15`** | `781` |
+| 180K (`204,800 / 6144`) | `1,657.4` | **`73.23`** (`2,458.7`) | **`71.02–78.50`** | `595` |
+| 500K (`524,288 / 6144`) | `664.5` | **`271.54`** (`1,841.7`) | **`62.90–67.63`** | `603` |
+| 752K (`786,432 / 2560`) | `511.0` | **`622.64`** (`1,207.8`) | **`56.34–59.72`** | `581` |
+
+*Earlier `851,968/1024` (`816K` prompt, `0029`, `seed=44`, [`results/nemochonk-wave10-long.jsonl`](../results/nemochonk-wave10-long.jsonl)):* `1,257.1 s` (`20.95 m`), `51.8–54.8 tok/s`, `11/11`, `min_free=559 MiB`, `swap=0`.
+
+**Post-`0034` `177K` CUPTI profile** (`w9d-0034-180k`, `204,800/6144`, `ov=2`, `PREFETCH_CONF=0.75`, `cache=1,657 MiB`, greedy; [`results/nemochonk-decode-profile.jsonl`](../results/nemochonk-decode-profile.jsonl)):
+
+- Prefill: `72.23 s` wall (down from `89.95 s` on `0032 w=4096`), `kern=65.22 s`, `h2d=23.28 s / 512.2 GiB` (down from `40.35 s / 862.3 GiB`), `ra_wait=6.82 s` (down from `15.1 s`).
+- Decode: `15.53 ms/tok`, `kern=9.90 ms/tok` (down from `11.19 ms/tok` on `0026`), `big_h2d=5.45 ms/tok / 124.9 MiB/tok` (down from `9.21 ms/tok / 209.9 MiB/tok`), `both=3.61 ms/tok`, `idle=3.79 ms/tok`.
+
+### Warm multi-seed replay (`bench/long_agent.py --seeds`)
+
+To avoid repeating expensive cold prefills (`9–42 min` per pair at `500K–816K`), `bench/long_agent.py` now supports `--seeds S1 S2 ... [--slot-cache DIR] [--reuse-prefix]`. It cold-imports the rendered prefix once via `POST /completion` (`n_predict: 0`), saves `prefix.bin` + SHA-256 `prefix.json` via `POST /slots/0?action=save`, restores `prefix.bin` before each seed via `POST /slots/0?action=restore`, enables `return_progress: true` on `lookup` to abort immediately if `prompt_progress.cache < 0.9 * prefix_count`, and emits one audited row per seed via `bench/long_agent_report.py`. The original cold-import mode remains unchanged.

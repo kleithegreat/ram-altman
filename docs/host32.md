@@ -23,7 +23,7 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 
 ## Abrupt resets
 
-**GPU queue open again since 28 December, 11:28 EST (resumed 31 December at the owner's request),** as-is (`gpu_unlock: on`, stock 320 W, no clock cap, 3200 MT/s). The PC has reset ten times without any logged error; resets 1–8 were each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt ([Full log](archive/resets.md)). Reset 10 occurred ~4.5 min into an `851K` prefill, and Boot `-1` later powered off abruptly while idle. The wall outlet alone does not prevent it.
+**GPU queue paused (31 December 2026) pending owner power/clock/CPU caps and hardware triage.** The PC has reset eleven times without any logged error; resets 1–8 were each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt ([Full log](archive/resets.md)). Resets 10 and 11 occurred mid-prefill during `851K/1536` runs at stock `320 W`, Boot `-2` later powered off while idle at the SDDM greeter, and Boot `-4` (Dec 28) also ended uncleanly. The wall outlet alone does not prevent it.
 
 | | `gpu_unlock` | GPU limit | Memory | Other load | Result |
 |---|---|---|---|---|---|
@@ -48,7 +48,21 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 | Reset 9 (28 December, 11:23–11:25 EST), wall outlet | on | 320 W, no clock cap | 3200 | Tensor Core MMA test | abrupt reboot mid-run (`indexer-mask-default.log` 0 bytes); 0 kernel/MCE/NVRM errors |
 | Waves 8–9d, `851K` `s44` (`0029`), CUPTI captures (30–31 December), wall outlet | on | 320 W, no clock cap | 3200 | quiet | no reset across all runs through `0001`–`0034` Wave 9d (`50K`–`752K`) and post-`0034` CUPTI (`177K`) |
 | Reset 10 (31 December, 04:26:52–04:27:15 EST), wall outlet | on | 320 W, no clock cap | 3200 | Wave 10 `851K/1536` `s44` | abrupt reboot 4m27s in at `215,040/816,000` tok (peaks `319.23 W`, `58.28 °C`, `min_free=607 MiB`); 0 kernel/MCE/NVRM/OOM errors |
-| Idle shutoff (31 December, 10:43:02–12:24:23 EST), wall outlet | on | 320 W, no clock cap | 3200 | none (idle desktop) | Boot `-1` ended without systemd shutdown sequence while idle; no GPU/benchmark load running |
+| Idle shutoff (31 December, 10:43:02–12:24:23 EST), wall outlet | on | 320 W, no clock cap | 3200 | none (SDDM greeter) | Boot `-2` had local ext4 activity through `10:46:36.355 EST`; `Hypridle` was not running; stayed off 1h41m |
+| Reset 11 (31 December, 13:00:13–13:00:34 EST), wall outlet | on | 320 W, no clock cap | 3200 | Wave 10 `851K/1536` `s44` | abrupt reboot 15m08s in at `775,680/816,000` tok (`95%`, peaks `344.61 W`, `60.88 °C`, `min_free=551 MiB`); 0 kernel/MCE/NVRM/OOM errors; evidence kept in `build/nemo-w10-851k-s44/` |
+
+**Forensic audit (31 December 2026, GPT-6.3 Astra, read-only).** Five findings update our triage:
+1. **Boot `-2` idle event** stayed alive past `10:43:02` (local ext4 activity at `10:46:36.355 EST`) at the SDDM login greeter with `Hypridle` not running — automatic suspend is ruled out.
+2. **Reset #11 power/thermals** (`344.61 W` / `60.88 °C` peak) were *below* passing Wave 9d runs (`500K`: `349.30 W` / `63.44 °C`; `752K`: `350.94 W` / `62.81 °C`), though mean power and ≥100 W swings climbed with depth (`220.7 W` early → `273.9 W` final 15 s) and sub-ms spikes fall between 100 ms samples.
+3. **`gpu_unlock` softdep confounder:** `nvidia.ko` declares `softdep: pre: ... gpu_unlock post: nvidia-uvm`, so `gpu-unlock-2.0.0-unstable-2026-10-28` still *loaded* during Resets #6–#8 even without `targets=all` (the unlock op itself was disabled, confirmed by `59.42` vs `118.58` TFLOP/s).
+4. **Additional unclean boot:** Boot `-4` (Dec 28 `11:25–12:30 EST`) ended uncleanly (both ext4 journals recovered Dec 30).
+5. **Sensor/firmware gaps:** ACPI `TZ10` (`_PSL evaluation failure`, `16.8 °C`, critical `20.8 °C`) appears on all 46 retained boots (no trip logged); CPU RAPL PL1/PL2 are both unrestricted (`4,095 W`, `energy_uj` is world-readable); no +12 V/+5 V/+3.3 V/VRM/PSU sensors or `rasdaemon`/`kdump` archives exist; kernel panic reboot timeout is `0`. USB port 1-13 (`048d:5702`) logged intermittent `error -71` / `disabled by hub (EMI?)`.
+
+**Ranked suspects (ordinal priority, not probabilities):** NZXT C650 PSU (`8.5/10`), motherboard VRM/firmware `F9b`/reset logic (`7.5/10`), mixed DDR4 / 4-DIMM IMC (`6.5/10`), RTX 3080 / cables (`6/10`), `gpu_unlock` integration (`5/10`), household AC/outlet (`4.5/10`), driver/kernel (`4/10`), C-states (`3.5/10`, fits idle event), thermal (`2.5/10`), suspend/OOM (`0.5/10`). Note load-related auto-reboots (~20 s) and the idle Boot `-2` power-off (1h41m off) may be two separate faults.
+
+**Isolation plan (when diagnosing hardware):** Phase 0 physical inspection (unplugged PSU/24-pin/EPS/GPU cables) + check remote NFS client (`100.91.172.124`) / router logs for `10:46:36–12:24:23`; Phase 1 remote 1 s heartbeat/`netconsole`, `rasdaemon`, `journald` sync, `sudo ls -la /sys/fs/pstore`, GPU+RAPL 100 ms logging; Phase 2 known-good 850 W PSU with its own cables; Phase 3 original Corsair 2×8 GB control; Phase 4 genuinely stock NVIDIA boot (no `gpu_unlock` module/softdep); Phase 5 BIOS `F9b` (AC-loss restore, C-states, Intel-standard PL1/PL2) and `intel_idle.max_cstate=1`.
+
+**Capped testing guidance:** `-pl 180` alone still allowed Resets #4/#5/#7 (`191–210 W` sampled peaks). Pair it with `-lgc 210,1440` (`143–193 W` peaks, 0 resets across 35 prompts + ~110 launches on Dec 24) for correctness/parity/recall/VRAM gates; save uncapped `320 W` speed runs for after PSU triage. Preserved #11 SHA-256: `gpu.csv` `61c18dbf…`, `server.log` `4136528a…`, `record.json` `7adbee44…`.
 
 **No software setting prevents it.** Unlock off, 180 W and 2133 MT/s together make resets rarer at best. An instant restart with nothing logged fits a dip in power delivery during a sudden load change: the outlet, the supply (650 W; NVIDIA recommends 750 W), its cables or the board. The [room light once dimmed](archive/resets.md) around that time. The mixed memory kits remain possible.
 
