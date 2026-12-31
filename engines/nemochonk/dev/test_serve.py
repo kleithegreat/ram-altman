@@ -87,7 +87,7 @@ class Sizing(unittest.TestCase):
     def test_default_tuning_env(self):
         row = self.serve()
         self.assertEqual(row.returncode, 0, row.stderr)
-        self.assertIn("guess=16 prefetch=3 whole=6", row.stdout)
+        self.assertIn("guess=6 prefetch=2 whole=6", row.stdout)
 
     def test_long_context_caps_by_quant(self):
         for args, ctx in ((("--long",), 786432), (("--quant", "UD-Q2_K_XL", "--long"), 524288)):

@@ -1,0 +1,321 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Thu, 31 Dec 2026 00:15:54 -0500
+Subject: [PATCH] cuda: specialize NemoChonk d=128 v=64 r=3 gated delta net
+
+
+diff --git a/ggml/src/ggml-cuda/fusion.cu b/ggml/src/ggml-cuda/fusion.cu
+index 642569d..71b9396 100644
+--- a/ggml/src/ggml-cuda/fusion.cu
++++ b/ggml/src/ggml-cuda/fusion.cu
+@@ -453,8 +453,15 @@ static bool ggml_cuda_should_fuse_rms_norm_mul_rope(const ggml_tensor * rms_norm
+ static int ggml_cuda_try_gdn_cache_fusion(
+         const ggml_cgraph * cgraph, int node_idx, ggml_cuda_gated_delta_net_fused_cache & fused_state_cpy) {
+     const ggml_tensor * gdn = cgraph->nodes[node_idx];
++    const bool compact = gdn->op == GGML_OP_CUSTOM;
++    if (compact) {
++        const char * id = ggml_internal_op_id(gdn);
++        if (!id || strcmp(id, ggml_cuda_nemochonk_gdn_id) != 0 || !ggml_cuda_internal_op_supported(gdn)) {
++            return 0;
++        }
++    }
+     // the kernel skips the snapshot tail, so the gdn output must not be a graph output
+-    if (gdn->op != GGML_OP_GATED_DELTA_NET || gdn->type != GGML_TYPE_F32 ||
++    if ((!compact && gdn->op != GGML_OP_GATED_DELTA_NET) || gdn->type != GGML_TYPE_F32 ||
+         (gdn->flags & GGML_TENSOR_FLAG_OUTPUT)) {
+         return 0;
+     }
+@@ -462,10 +469,10 @@ static int ggml_cuda_try_gdn_cache_fusion(
+     const ggml_tensor * src_v     = gdn->src[2];
+     const int64_t       S_v       = src_v->ne[0];
+     const int64_t       H         = src_v->ne[1];
+-    const int64_t       n_tokens  = src_v->ne[2];
+-    const int64_t       n_seqs    = src_v->ne[3];
+-    const int64_t       D         = S_v * S_v * H;
+-    const int64_t       K         = ggml_get_op_params_i32(gdn, 0); // snapshot slot count
++    const int64_t       n_tokens  = compact ? src_v->ne[3] : src_v->ne[2];
++    const int64_t       n_seqs    = compact ? 1 : src_v->ne[3];
++    const int64_t       D         = compact ? ggml_nelements(gdn->src[5]) : S_v * S_v * H;
++    const int64_t       K         = compact ? 1 : ggml_get_op_params_i32(gdn, 0); // snapshot slot count
+     const int64_t       n_written = std::min<int64_t>(n_tokens, K); // newest n_written slots are written
+ 
+     // snapshot tail starts right after the attention scores
+@@ -507,6 +514,36 @@ static int ggml_cuda_try_gdn_cache_fusion(
+         return 0;
+     }
+ 
++    if (compact) {
++        // Only the cpy may read the state tail; all other views must fit in the attention prefix.
++        int uses = ggml_node_get_use_count(cgraph, node_idx);
++        if (uses <= 0 || src->src[0] != gdn || (src->flags & GGML_TENSOR_FLAG_OUTPUT)) {
++            return 0;
++        }
++        for (int j = node_idx + 1; j < cgraph->n_nodes && uses > 0; ++j) {
++            const ggml_tensor * view = cgraph->nodes[j];
++            if (view->src[0] != gdn) {
++                continue;
++            }
++            if (view == src) {
++                if (ggml_node_get_use_count(cgraph, j) != 1) {
++                    return 0;
++                }
++            } else if (view->op != GGML_OP_VIEW || view->view_offs > tail_off || ggml_nbytes(view) > tail_off - view->view_offs) {
++                return 0;
++            }
++            --uses;
++        }
++        if (uses != 0 || ggml_cuda_tensors_overlap(dst, gdn)) {
++            return 0;
++        }
++        for (int i = 0; i < 6; ++i) {
++            if ((i != 5 || dst->data != gdn->src[i]->data) && ggml_cuda_tensors_overlap(dst, gdn->src[i])) {
++                return 0;
++            }
++        }
++    }
++
+     fused_state_cpy.data        = (float *) dst->data; // rollback group 0 (newest)
+     fused_state_cpy.slot_stride = K > 1 ? (int64_t) (dst->nb[2] / sizeof(float)) : 0;
+ 
+@@ -2282,7 +2319,7 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+     }
+ 
+     // gated_delta_net -> cpy: scatter recurrent-state snapshots into the cache
+-    if (node->op == GGML_OP_GATED_DELTA_NET) {
++    if (node->op == GGML_OP_GATED_DELTA_NET || node->op == GGML_OP_CUSTOM) {
+         ggml_cuda_gated_delta_net_fused_cache fused_state_cpy;
+         const int nodes_to_skip = ggml_cuda_try_gdn_cache_fusion(cgraph, i, fused_state_cpy);
+         if (nodes_to_skip > 0) {
+diff --git a/ggml/src/ggml-cuda/gated_delta_net.cu b/ggml/src/ggml-cuda/gated_delta_net.cu
+index 380f9a8..9220284 100644
+--- a/ggml/src/ggml-cuda/gated_delta_net.cu
++++ b/ggml/src/ggml-cuda/gated_delta_net.cu
+@@ -654,8 +654,129 @@ void ggml_cuda_op_gated_delta_net(ggml_backend_cuda_context & ctx, ggml_tensor *
+     ggml_cuda_op_gated_delta_net_impl(ctx, dst, nullptr);
+ }
+ 
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++bool ggml_cuda_nemochonk_gdn_supported(const ggml_tensor * dst) {
++    if (dst->view_src || dst->type != GGML_TYPE_F32 || !ggml_is_vector(dst) || !ggml_is_contiguous(dst)) {
++        return false;
++    }
++    for (int i = 0; i < 6; ++i) {
++        const ggml_tensor * x = dst->src[i];
++        if (!x || x->type != GGML_TYPE_F32 || x->view_offs % sizeof(float) || (i != 2 && !ggml_is_contiguous(x))) {
++            return false;
++        }
++    }
++    for (int i = 6; i < GGML_MAX_SRC; ++i) {
++        if (dst->src[i]) {
++            return false;
++        }
++    }
++    const auto shape = [&](int i, int64_t a, int64_t b, int64_t c, int64_t d) {
++        const int64_t * ne = dst->src[i]->ne;
++        return ne[0] == a && ne[1] == b && ne[2] == c && ne[3] == d;
++    };
++    const ggml_tensor * v = dst->src[2];
++    const int64_t t = v->ne[3];
++    constexpr size_t v_bytes = 64*24*3*sizeof(float);
++    return t > 0 && t <= INT32_MAX && dst->ne[0] == 64*24*t + 128*128*24 &&
++        shape(0, 128, 24, 1, t) && shape(1, 128, 24, 3, t) && shape(2, 64, 24, 3, t) &&
++        shape(3, 24, t, 1, 1) && shape(4, 72, t, 1, 1) && shape(5, 128, 128, 24, 1) &&
++        ggml_is_contiguous_to_3(v) && v->nb[3] >= v_bytes && v->nb[3] % sizeof(float) == 0 &&
++        (t == 1 || v->nb[3] <= (SIZE_MAX - v_bytes)/(t - 1));
++}
++
++// Each group of eight lanes owns one column, with the same row order as gated_delta_net_cuda<float, 128>.
++static __global__ void nemochonk_gdn_cuda(
++        const float * __restrict__ q, const float * __restrict__ k, const float * __restrict__ v,
++        const float * __restrict__ g, const float * __restrict__ beta,
++        const float * curr_state, float * dst, float * state, int n_tokens, size_t sv, float scale) {
++    const int h    = blockIdx.x;
++    const int col  = blockIdx.y*8 + threadIdx.x/8;
++    const int lane = threadIdx.x % 8;
++    const int base = (h*128 + col)*128 + lane;
++
++    ggml_cuda_pdl_sync();
++    float s[16];
++#pragma unroll
++    for (int i = 0; i < 16; ++i) {
++        s[i] = curr_state[base + 8*i];
++    }
++
++    for (int64_t t = 0; t < n_tokens; ++t) {
++        // Stage the three updates together so the compiler can overlap loads.
++        const float log_gate = g[t*24 + h];
++        float b[3], value[3], key[3][16], query[16];
++#pragma unroll
++        for (int r = 0; r < 3; ++r) {
++            const int64_t step = (3*t + r)*24 + h;
++            b[r] = beta[step];
++            value[r] = v[t*sv + (r*24 + h)*64 + col];
++#pragma unroll
++            for (int i = 0; i < 16; ++i) {
++                key[r][i] = k[step*128 + 8*i + lane];
++            }
++        }
++#pragma unroll
++        for (int i = 0; i < 16; ++i) {
++            query[i] = q[(t*24 + h)*128 + 8*i + lane];
++        }
++
++#pragma unroll
++        for (int r = 0; r < 3; ++r) {
++            const float gate = r == 0 ? expf(log_gate) : 1.0f;
++            float kv = 0.0f;
++#pragma unroll
++            for (int i = 0; i < 16; ++i) {
++                kv = __fmaf_rn(s[i], key[r][i], kv);
++            }
++            const float delta = __fmul_rn(__fmaf_rn(-gate, warp_reduce_sum<8>(kv), value[r]), b[r]);
++#pragma unroll
++            for (int i = 0; i < 16; ++i) {
++                // SM86 rounds key*delta before the state FMA, even for unit decay.
++                s[i] = __fmaf_rn(gate, s[i], __fmul_rn(key[r][i], delta));
++            }
++        }
++
++        float attn = 0.0f;
++#pragma unroll
++        for (int i = 0; i < 16; ++i) {
++            attn = __fmaf_rn(s[i], query[i], attn);
++        }
++        attn = warp_reduce_sum<8, true>(attn);
++        if (lane == 0) {
++            dst[(t*24 + h)*64 + col] = attn * scale;
++        }
++    }
++
++#pragma unroll
++    for (int i = 0; i < 16; ++i) {
++        state[base + 8*i] = s[i];
++        state[base + 64*128 + 8*i] = 0.0f;
++    }
++}
++
++static void launch_nemochonk_gdn(ggml_backend_cuda_context & ctx, ggml_tensor * dst, float * state) {
++    const auto data = [&](int i) { return (const float *) dst->src[i]->data; };
++    const int t = (int) dst->src[2]->ne[3];
++    const size_t sv = dst->src[2]->nb[3]/sizeof(float);
++    const ggml_cuda_kernel_launch_params params(dim3(24, 8), dim3(64), 0, ctx.stream());
++    ggml_cuda_kernel_launch(nemochonk_gdn_cuda, params, data(0), data(1), data(2), data(3), data(4), data(5),
++                            (float *) dst->data, state, t, sv, 1.0f / sqrtf(128.0f));
++}
++
++void ggml_cuda_op_nemochonk_gdn(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    GGML_ASSERT(ggml_cuda_nemochonk_gdn_supported(dst));
++    launch_nemochonk_gdn(ctx, dst, (float *) dst->data + (dst->ne[0] - 128*128*24));
++}
++#endif
++
+ void ggml_cuda_op_gated_delta_net_fused_cache(
+         ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_cuda_gated_delta_net_fused_cache cache) {
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++    if (dst->op == GGML_OP_CUSTOM) {
++        launch_nemochonk_gdn(ctx, dst, cache.data);
++        return;
++    }
++#endif
+     ggml_cuda_op_gated_delta_net_impl(ctx, dst, &cache);
+ }
+ 
+diff --git a/ggml/src/ggml-cuda/gated_delta_net.cuh b/ggml/src/ggml-cuda/gated_delta_net.cuh
+index 85c9fd9..670f1ea 100644
+--- a/ggml/src/ggml-cuda/gated_delta_net.cuh
++++ b/ggml/src/ggml-cuda/gated_delta_net.cuh
+@@ -14,6 +14,10 @@ struct ggml_cuda_gated_delta_net_fused_cache {
+ 
+ void ggml_cuda_op_gated_delta_net(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+ 
++constexpr char ggml_cuda_nemochonk_gdn_id[] = "ggml_internal_nemochonk_gdn";
++bool ggml_cuda_nemochonk_gdn_supported(const ggml_tensor * dst);
++void ggml_cuda_op_nemochonk_gdn(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
++
+ // same op, but writes the snapshot(s) into the cache instead of dst (see ggml_cuda_try_gdn_cache_fusion)
+ void ggml_cuda_op_gated_delta_net_fused_cache(ggml_backend_cuda_context & ctx, ggml_tensor * dst,
+                                               ggml_cuda_gated_delta_net_fused_cache cache);
+diff --git a/ggml/src/ggml-cuda/internal-ops.cu b/ggml/src/ggml-cuda/internal-ops.cu
+index 3992fa6..554d84f 100644
+--- a/ggml/src/ggml-cuda/internal-ops.cu
++++ b/ggml/src/ggml-cuda/internal-ops.cu
+@@ -1,5 +1,6 @@
+ #include "common-context.cuh"
+ #include "common-launch.cuh"
++#include "gated_delta_net.cuh"
+ #include "internal-ops.cuh"
+ #include "lightning-indexer.cuh"
+ #include "top-k-mask.cuh"
+@@ -1101,6 +1102,7 @@ static const ggml_cuda_internal_op ggml_cuda_internal_ops[] = {
+     { "ggml_internal_lightning_indexer_compact", ggml_cuda_lightning_indexer_compact_supported, ggml_cuda_lightning_indexer },
+     { "ggml_internal_top_k_mask_packed", ggml_cuda_top_k_mask_packed_supported, ggml_cuda_op_top_k_mask_packed },
+ #ifdef GGML_CUDA_INTERNAL_CACHE_OPS
++    { ggml_cuda_nemochonk_gdn_id,   ggml_cuda_nemochonk_gdn_supported,         ggml_cuda_op_nemochonk_gdn      },
+     { "ggml_internal_cache_assign", ggml_cuda_internal_cache_assign_supported, ggml_cuda_internal_cache_assign },
+     { "ggml_internal_cache_book",   ggml_cuda_internal_cache_book_supported,   ggml_cuda_internal_cache_book   },
+     { "ggml_internal_cache_fill",   ggml_cuda_internal_cache_fill_supported,   ggml_cuda_internal_cache_fill   },
+diff --git a/src/models/nemochonk.cpp b/src/models/nemochonk.cpp
+index f9b079a..a459cc6 100644
+--- a/src/models/nemochonk.cpp
++++ b/src/models/nemochonk.cpp
+@@ -643,22 +643,46 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
+         g = ggml_clamp(ctx0, g, hparams.ssm_decay_min, 0.0f);
+     }
+ 
+-    // decay on the first update, read on the last one
+-    q = ggml_pad_ext(ctx0, q, 0, 0, 0, 0, r - 1, 0, 0, 0);
+-    g = ggml_pad(ctx0, ggml_reshape_3d(ctx0, g, h, 1, n_tokens), 0, r - 1, 0, 0);
+-
+-    // the delta-net kernel expects a square state
+-    value = ggml_pad(ctx0, value, d - v, 0, 0, 0);
+     auto * states = inp->mctx->get_s_l(il);
+     auto * state = ggml_reshape_4d(ctx0, build_rs(inp, states, hparams.n_embd_s(), s), d, d, h, s);
+-    auto * out = build_recurrent_attn(inp, states,
+-            ggml_reshape_4d(ctx0, q,     d, h, t*r, s),
+-            ggml_reshape_4d(ctx0, k,     d, h, t*r, s),
+-            ggml_reshape_4d(ctx0, value, d, h, t*r, s),
+-            ggml_reshape_4d(ctx0, g,     1, h, t*r, s),
+-            ggml_reshape_4d(ctx0, beta,  1, h, t*r, s), state, il);
+-    out = ggml_view_3d(ctx0, out, v, h, n_tokens, out->nb[1], r*out->nb[2], (r - 1)*out->nb[2]);
+-    out = ggml_cont_2d(ctx0, out, v*h, n_tokens);
++    ggml_tensor * out = nullptr;
++    const char * fast = std::getenv("LLAMA_NEMOCHONK_FAST_GDN");
++    if ((!fast || std::strcmp(fast, "0") != 0) && sched && cparams.offload_kqv && !cparams.training &&
++            !cparams.rs_replay && cparams.n_rs_seq == 0 && s == 1 && ubatch.n_seqs_unq == 1 &&
++            d == 128 && v == 64 && r == 3 && h == 24 && t > 0) {
++        auto * dev = model.dev_layer(il);
++        auto * reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
++        auto * backend = reg && std::strcmp(ggml_backend_reg_name(reg), "CUDA") == 0 ? layer_backend(sched, dev) : nullptr;
++        if (backend) {
++            ggml_tensor * args[] = { q, k, value, g, beta, state };
++            auto * result = ggml_custom_4d(ctx0, GGML_TYPE_F32, v*h*t + d*d*h, 1, 1, 1, args, 6,
++                    nullptr, GGML_N_TASKS_MAX, const_cast<char *>("ggml_internal_nemochonk_gdn"));
++            if (ggml_backend_supports_op(backend, result)) {
++                ggml_backend_sched_set_tensor_backend(sched, result, backend);
++                out = ggml_view_2d(ctx0, result, v*h, t, v*h*sizeof(float), 0);
++                // Keep the full square state and the same cache destination as build_recurrent_attn.
++                auto * next = ggml_view_4d(ctx0, result, d, d, h, 1, state->nb[1], state->nb[2], state->nb[3], ggml_nbytes(out));
++                cb(out, "attn_output", il);
++                cb(next, "new_state", il);
++                auto * dst = ggml_view_2d(ctx0, states, d*d*h, 1, states->nb[1], inp->mctx->get_head()*states->nb[1]);
++                ggml_build_forward_expand(gf, ggml_cpy(ctx0, next, dst));
++            }
++        }
++    }
++    if (!out) {
++        // Decay on the first update, read on the last one.
++        q = ggml_pad_ext(ctx0, q, 0, 0, 0, 0, r - 1, 0, 0, 0);
++        g = ggml_pad(ctx0, ggml_reshape_3d(ctx0, g, h, 1, n_tokens), 0, r - 1, 0, 0);
++        value = ggml_pad(ctx0, value, d - v, 0, 0, 0);
++        out = build_recurrent_attn(inp, states,
++                ggml_reshape_4d(ctx0, q,     d, h, t*r, s),
++                ggml_reshape_4d(ctx0, k,     d, h, t*r, s),
++                ggml_reshape_4d(ctx0, value, d, h, t*r, s),
++                ggml_reshape_4d(ctx0, g,     1, h, t*r, s),
++                ggml_reshape_4d(ctx0, beta,  1, h, t*r, s), state, il);
++        out = ggml_view_3d(ctx0, out, v, h, n_tokens, out->nb[1], r*out->nb[2], (r - 1)*out->nb[2]);
++        out = ggml_cont_2d(ctx0, out, v*h, n_tokens);
++    }
+     out = ggml_mul(ctx0, out, ggml_silu(ctx0, build_lora_mm(l.wg, x)));
+     out = ggml_rms_norm(ctx0, ggml_reshape_3d(ctx0, out, v, h, n_tokens), hparams.f_norm_rms_eps);
+     out = ggml_mul(ctx0, ggml_reshape_2d(ctx0, out, v*h, n_tokens), l.ssm_norm);

@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Thu, 31 Dec 2026 00:21:56 -0500
+Subject: [PATCH] cuda: bitonic warp/shared descending argsort for 512-expert
+ router
+
+
+diff --git a/ggml/src/ggml-cuda/argsort.cu b/ggml/src/ggml-cuda/argsort.cu
+index eb40698..0d9db4b 100644
+--- a/ggml/src/ggml-cuda/argsort.cu
++++ b/ggml/src/ggml-cuda/argsort.cu
+@@ -1,6 +1,9 @@
+ #include "common-context.cuh"
+ #include "argsort.cuh"
+ 
++#include <cstdlib>
++#include <cstring>
++
+ #ifdef GGML_CUDA_USE_CUB
+ #    include <cub/cub.cuh>
+     // strided_iterator was added in CCCL 3.1
+@@ -233,15 +236,20 @@ static __global__ void k_argsort_f32_i32(const float * x, int * dst, const int n
+ static constexpr int ARGSORT_RANK_THREADS = 128;
+ static constexpr int ARGSORT_RANK_MAX     = 1024;
+ 
++template<ggml_sort_order order>
++static inline __device__ int argsort_rank_key(float x) {
++    int key = __float_as_int(x + 0.0f); // -0 as +0
++    key ^= (key >> 31) & 0x7fffffff;    // a total order, also of NaNs
++    return order == GGML_SORT_ORDER_ASC ? key : ~key;
++}
++
+ template<ggml_sort_order order>
+ static __global__ void k_argsort_rank_f32_i32(const float * x, int * dst, const int ncols) {
+     __shared__ int keys[ARGSORT_RANK_MAX];
+     const size_t offs = size_t(blockIdx.y)*ncols;
+ 
+     for (int col = threadIdx.x; col < ncols; col += blockDim.x) {
+-        int key = __float_as_int(x[offs + col] + 0.0f); // -0 as +0
+-        key ^= (key >> 31) & 0x7fffffff;                // a total order, also of NaNs
+-        keys[col] = order == GGML_SORT_ORDER_ASC ? key : ~key;
++        keys[col] = argsort_rank_key<order>(x[offs + col]);
+     }
+     __syncthreads();
+ 
+@@ -260,6 +268,42 @@ static __global__ void k_argsort_rank_f32_i32(const float * x, int * dst, const
+     dst[offs + rank] = col;
+ }
+ 
++#if defined(GGML_CUDA_USE_CUB) && !defined(GGML_USE_MUSA)
++static constexpr int ROUTER_COLS = 512;
++
++static __global__ void k_argsort_router_f32_i32(const float * x, int * dst) {
++    __shared__ int64_t exchange[2][ROUTER_COLS];
++    const int col = threadIdx.x;
++    const int idx = blockIdx.x * ROUTER_COLS + col;
++    const int key = argsort_rank_key<GGML_SORT_ORDER_DESC>(x[idx]);
++    int64_t item = int64_t(key) * ROUTER_COLS + col; // lower column wins ties
++    int buffer = 0;
++
++#pragma unroll
++    for (int k = 2; k <= ROUTER_COLS; k *= 2) {
++#pragma unroll
++        for (int j = k/2; j > 0; j /= 2) {
++            // Mirror the first exchange to merge two ascending runs.
++            const int mask = j == k/2 ? k - 1 : j;
++            int64_t peer;
++            if (j < 32) {
++                peer = __shfl_xor_sync(0xffffffffu, item, mask);
++            } else {
++                exchange[buffer][col] = item;
++                __syncthreads();
++                peer = exchange[buffer][col ^ mask];
++                buffer ^= 1; // the next barrier protects this buffer from reuse
++            }
++            const bool take_max = (col & j) != 0;
++            if ((peer < item) != take_max) {
++                item = peer;
++            }
++        }
++    }
++    dst[idx] = int(item & (ROUTER_COLS - 1));
++}
++#endif
++
+ static int next_power_of_2(int x) {
+     int n = 1;
+     while (n < x) {
+@@ -318,6 +362,15 @@ void ggml_cuda_op_argsort(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     const size_t max_shared_mem = ggml_cuda_info().devices[ggml_cuda_get_device()].smpb;
+ 
+     if (ncols <= ARGSORT_RANK_MAX && nrows < 65536) {
++#ifndef GGML_USE_MUSA
++        if (ncols == ROUTER_COLS && nrows > 0 && order == GGML_SORT_ORDER_DESC) {
++            const char * value = std::getenv("LLAMA_NEMOCHONK_FAST_ROUTER_TOPK");
++            if (!value || std::strcmp(value, "0") != 0) {
++                k_argsort_router_f32_i32<<<nrows, ROUTER_COLS, 0, stream>>>(src0_d, (int *) dst_d);
++                return;
++            }
++        }
++#endif
+         const dim3 block_nums((ncols + ARGSORT_RANK_THREADS - 1)/ARGSORT_RANK_THREADS, nrows);
+         if (order == GGML_SORT_ORDER_ASC) {
+             k_argsort_rank_f32_i32<GGML_SORT_ORDER_ASC><<<block_nums, ARGSORT_RANK_THREADS, 0, stream>>>(src0_d, (int *) dst_d, ncols);

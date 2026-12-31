@@ -58,7 +58,7 @@ while (( $# )); do
             echo "Expert cache targets 9.5 GiB total VRAM including desktop; generation borrows the prompt scratch back"
             echo "Host pool: pinned memory for experts; auto takes the available memory minus 4 GiB, at most 22 GiB (20 GiB with --long), or none below 20 GiB; small pools (8192) are slower than off"
             echo "Default pool: leaves RAM_RESERVE_MIB (1792) of system memory available, 29.5 GiB in use on a 32 GB host"
-            echo "Default env: LLAMA_MOE_CACHE_IN_GRAPH=0, LLAMA_MOE_CACHE_ASYNC=1, LLAMA_MOE_CACHE_GUESS=16, LLAMA_MOE_CACHE_HOST_WHOLE=6, LLAMA_MOE_CACHE_PREFETCH=3, LLAMA_MOE_CACHE_READ_AHEAD_MIB=512 (>131072 positions: 1024), GGML_OP_OFFLOAD_MIN_BATCH=6 (cache below 1152 MiB: 2)"
+            echo "Default env: LLAMA_MOE_CACHE_IN_GRAPH=0, LLAMA_MOE_CACHE_ASYNC=1, LLAMA_MOE_CACHE_GUESS=6, LLAMA_MOE_CACHE_HOST_WHOLE=6, LLAMA_MOE_CACHE_PREFETCH=2, LLAMA_MOE_CACHE_READ_AHEAD_MIB=512 (>131072 positions: 1024), GGML_OP_OFFLOAD_MIN_BATCH=6 (cache below 1152 MiB: 2)"
             exec "$(dirname "$0")/llama-server" --help
             ;;
         *)
@@ -161,14 +161,14 @@ profile() { # estimated non-cache use and scratch loan of a prompt width, MiB
         65536/1024)  BASE_MIB=5428 BORROW_MIB=1001 ;;
         65536/2048)  BASE_MIB=5768 BORROW_MIB=1340 ;;
         65536/4096)  BASE_MIB=6372 BORROW_MIB=1944 ;;
-        65536/6144)  BASE_MIB=7028 BORROW_MIB=2600 ;;
+        65536/6144)  BASE_MIB=6868 BORROW_MIB=2440 ;;
         65536/8192)  BASE_MIB=7696 BORROW_MIB=3268 ;;
         131072/3072) BASE_MIB=6386 BORROW_MIB=1619 ;;
         131072/4096) BASE_MIB=6720 BORROW_MIB=1953 ;;
         131072/6144) BASE_MIB=7364 BORROW_MIB=2607 ;;
         204800/2048) BASE_MIB=6454 BORROW_MIB=1315 ;;
         204800/3072) BASE_MIB=6758 BORROW_MIB=1619 ;;
-        204800/4096) BASE_MIB=7107 BORROW_MIB=1993 ;;
+        204800/4096) BASE_MIB=6979 BORROW_MIB=1865 ;;
         262144/2048) BASE_MIB=6586 BORROW_MIB=1315 ;;
         262144/4096) BASE_MIB=7390 BORROW_MIB=1942 ;;
         327680/2048) BASE_MIB=6926 BORROW_MIB=1315 ;;
@@ -176,7 +176,7 @@ profile() { # estimated non-cache use and scratch loan of a prompt width, MiB
         458752/2048) BASE_MIB=7800 BORROW_MIB=1509 ;;
         524288/1024) BASE_MIB=7942 BORROW_MIB=1372 ;;
         524288/2048) BASE_MIB=7915 BORROW_MIB=1286 ;;
-        524288/4096) BASE_MIB=8771 BORROW_MIB=1994 ;;
+        524288/4096) BASE_MIB=8643 BORROW_MIB=1866 ;;
         589824/1024) BASE_MIB=8354 BORROW_MIB=1444 ;;
         589824/2048) BASE_MIB=8644 BORROW_MIB=1670 ;;
         655360/1024) BASE_MIB=8766 BORROW_MIB=1517 ;;
@@ -188,9 +188,9 @@ profile() { # estimated non-cache use and scratch loan of a prompt width, MiB
         786432/256)  BASE_MIB=9358 BORROW_MIB=1458 ;;
         786432/512)  BASE_MIB=8727 BORROW_MIB=830 ;;
         786432/1024) BASE_MIB=8937 BORROW_MIB=1008 ;;
-        786432/2048) BASE_MIB=9295 BORROW_MIB=1312 ;;
-        851968/1024) BASE_MIB=9267 BORROW_MIB=1008 ;;
-        917504/512)  BASE_MIB=9397 BORROW_MIB=830 ;;
+        786432/2048) BASE_MIB=9231 BORROW_MIB=1248 ;;
+        851968/1024) BASE_MIB=9235 BORROW_MIB=976 ;;
+        917504/512)  BASE_MIB=9377 BORROW_MIB=810 ;;
         *) echo "Unknown profile $CTX/$1: 65536 takes 256..8192; 131072 takes 3072..6144; 204800 takes 2048..4096; 262144 takes 2048 or 4096; 327680..458752 take 2048; 524288/655360 take 1024, 2048 or 4096; 589824 takes 1024 or 2048; 720896 takes 256, 1024 or 2048; 786432 takes 256, 512, 1024 or 2048; 851968 takes 1024; 917504 takes 512" >&2; exit 2 ;;
     esac
     case "$QUANT" in
@@ -244,8 +244,8 @@ MIN_BATCH=6
 if (( CACHE_MIB < 1152 )); then MIN_BATCH=2; fi
 export GGML_OP_OFFLOAD_MIN_BATCH="${GGML_OP_OFFLOAD_MIN_BATCH:-$MIN_BATCH}"
 export LLAMA_MOE_CACHE_ASYNC="${LLAMA_MOE_CACHE_ASYNC:-1}"
-export LLAMA_MOE_CACHE_GUESS="${LLAMA_MOE_CACHE_GUESS:-16}"
-export LLAMA_MOE_CACHE_PREFETCH="${LLAMA_MOE_CACHE_PREFETCH:-3}"
+export LLAMA_MOE_CACHE_GUESS="${LLAMA_MOE_CACHE_GUESS:-6}"
+export LLAMA_MOE_CACHE_PREFETCH="${LLAMA_MOE_CACHE_PREFETCH:-2}"
 export LLAMA_MOE_CACHE_HOST_WHOLE="${LLAMA_MOE_CACHE_HOST_WHOLE:-6}"
 READ_AHEAD=512
 if (( CTX > 131072 )); then READ_AHEAD=1024; fi # with the larger pool of the other slots it causes swapping
