@@ -63,7 +63,7 @@ def delta_text(delta, key):
     return text
 
 
-def read_stream(lines, elapsed_ms, emit=None, on_first_output=None):
+def read_stream(lines, elapsed_ms, emit=None, on_first_output=None, on_progress=None):
     content, reasoning, trace = [], [], []
     calls = {}
     response = {}
@@ -85,11 +85,13 @@ def read_stream(lines, elapsed_ms, emit=None, on_first_output=None):
             if event.get(key) is not None:
                 response[key] = event[key]
         sample = {"at_ms": at}
-        for key in ("usage", "timings", "progress"):
+        for key in ("usage", "timings", "progress", "prompt_progress"):
             if event.get(key) is not None:
                 if not isinstance(event[key], dict):
                     raise ValueError(f"invalid {key} in SSE event")
                 sample[key] = event[key]
+        if on_progress is not None and "prompt_progress" in sample:
+            on_progress(sample["prompt_progress"])
         usage = sample.get("usage", usage)
         timings = sample.get("timings", timings)
         trace.append(sample)
@@ -162,7 +164,7 @@ def read_stream(lines, elapsed_ms, emit=None, on_first_output=None):
     }
 
 
-def fetch(args, body, headers, on_first_output=None):
+def fetch(args, body, headers, on_first_output=None, on_progress=None):
     url = urlsplit(args.base_url)
     cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     conn = cls(url.hostname, url.port, timeout=args.timeout)
@@ -182,7 +184,7 @@ def fetch(args, body, headers, on_first_output=None):
                 detail = res.read(2048).decode("utf-8", "replace")
                 raise ValueError(f"expected HTTP 200 SSE, got {res.status} "
                                  f"{res.getheader('Content-Type')}: {detail}")
-            run = read_stream(res, elapsed_ms, emit if args.chat else None, on_first_output)
+            run = read_stream(res, elapsed_ms, emit if args.chat else None, on_first_output, on_progress)
             run["client"]["headers_ms"] = headers_ms
             run["http_server"] = res.getheader("Server")
             run["request_id"] = res.getheader("x-request-id")

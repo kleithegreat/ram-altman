@@ -36,6 +36,27 @@ class MeasurementTests(unittest.TestCase):
         bench.read_stream(io.BytesIO(stream(*events)), clock, on_first_output=lambda: observed.append(times[-1]))
         self.assertEqual(observed, [2])
 
+    def test_prompt_progress_callback_and_early_abort(self):
+        events = [
+            chunk({"role": "assistant", "content": None}, prompt_progress={"total": 1000, "cache": 950, "processed": 50, "time_ms": 12.5}),
+            chunk({"content": "ok"}),
+            {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        ]
+        seen = []
+        result = bench.read_stream(io.BytesIO(stream(*events)), iter([1, 2, 3, 4]).__next__,
+                                   on_progress=seen.append)
+        self.assertEqual(seen, [{"total": 1000, "cache": 950, "processed": 50, "time_ms": 12.5}])
+        self.assertEqual(result["trace"][0]["prompt_progress"]["cache"], 950)
+
+        def abort(prog):
+            if prog["cache"] < 900:
+                raise ValueError("unexpected cold replay")
+
+        cold = [chunk({"role": "assistant", "content": None}, prompt_progress={"total": 1000, "cache": 0, "processed": 50, "time_ms": 50.0}),
+                chunk({"content": "never"})]
+        with self.assertRaisesRegex(ValueError, "unexpected cold replay"):
+            bench.read_stream(io.BytesIO(stream(*cold)), iter([1, 2, 3]).__next__, on_progress=abort)
+
     def test_interleaved_tool_stream_without_visible_text(self):
         body = stream(
             chunk({"tool_calls": [{"index": 0, "id": "a", "function": {"name": "read", "arguments": '{"p":'}},

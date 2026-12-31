@@ -106,12 +106,34 @@ def fit(text, target, render):
     raise ValueError(f"could not fit {target} rendered tokens; got {count}")
 
 
-def check_counts(run, expected, first):
+def file_sha256(path):
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        while chunk := f.read(8 * 1024 * 1024):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read_rapl_limits():
+    limits = []
+    for i in (0, 1):
+        p = gpu_meter.RAPL / f"constraint_{i}_power_limit_uw"
+        try:
+            limits.append(round(int(p.read_text().strip()) / 1e6, 2))
+        except OSError:
+            return None
+    return limits
+
+
+def check_counts(run, expected, first, warm_first=False):
     t, u = run["server_timings"], run["usage"]
     if (t["predicted_n"] != u["completion_tokens"] or t["prompt_n"] + t["cache_n"] != expected
             or u["prompt_tokens"] != expected or t["cache_n"] != u["prompt_tokens_details"]["cached_tokens"]):
         raise ValueError("rendered prompt, usage and timings disagree")
-    if (not first and t["cache_n"]) or (first and t["cache_n"] < .9 * first):
+    if warm_first:
+        if t["cache_n"] < .9 * (first or expected):
+            raise ValueError("unexpected cold replay or lost prefix")
+    elif (not first and t["cache_n"]) or (first and t["cache_n"] < .9 * first):
         raise ValueError("unexpected warm import or lost prefix")
 
 
@@ -156,46 +178,14 @@ def advance(turn, run):
     return []
 
 
-def session(a, proc, record, save):
-    root = f"http://127.0.0.1:{a.port}"
-    a.base_url, a.timeout, a.chat = root + "/v1", 5400, False
-    record["ready_s"] = harness.wait_health(root, proc=proc)
-    headers = {"Content-Type": "application/json"}
-
-    def api(route, body=None):
-        req = urllib.request.Request(root + route, None if body is None else json.dumps(body).encode(), headers)
-        with urllib.request.urlopen(req, timeout=120) as response:
-            return json.load(response)
-
-    props = api("/props")
-    settings = props["default_generation_settings"]
-    if (props["total_slots"] != 1 or settings["n_ctx"] != a.context
-            or settings["params"]["speculative.types"] != "none"):
-        raise ValueError("wrong context, slots or speculation")
-    template = props.get("chat_template_tool_use") or props["chat_template"]
-    record.update(build=props["build_info"], model_file=Path(props["model_path"]).name,
-                  template_sha256=digest(template))
-    if record["model_file"] != f"NemoChonk-Nano-95B-A7B-Preview-{a.quant}.gguf":
-        raise ValueError(f"expected NemoChonk {a.quant}")
-    record["revision"] = REVISIONS[a.quant]
-    record["sampling"] = dict(temperature=1., seed=a.seed, top_k=40, top_p=1., min_p=.005)
-    params = dict(model=a.model, stream=True, stream_options={"include_usage": True},
-                  tools=[TOOL], max_tokens=CAP, **record["sampling"])
-
-    def render(messages):
-        prompt = api("/apply-template", dict(messages=messages, **params))["prompt"]
-        for msg in messages:
-            if msg.get("reasoning_content", "").strip() not in prompt:
-                raise ValueError("template discarded prior reasoning")
-        ids = api("/tokenize", dict(content=prompt, add_special=True, parse_special=True))["tokens"]
-        return len(ids), digest(prompt)
-
-    messages = fit(corpus(), a.tokens, render)
+def _run_turns(a, proc, render, messages, params, turns_out, save, prefix_count=0,
+               file_prefix="", warm_first=False):
     branch = messages.copy()
-    first = 0
+    first = prefix_count if warm_first else 0
     tasks = ["lookup", "result", "follow"]
     if a.edit:
         tasks.extend(["edit", "rewind"])
+    headers = {"Content-Type": "application/json"}
     for name in tasks:
         if name == "edit":
             messages[-1] = repo_session.user(EDIT)
@@ -207,17 +197,32 @@ def session(a, proc, record, save):
         count, sha = render(messages)
         if count + CAP > a.context:
             raise ValueError("insufficient generation headroom")
-        data = json.dumps(dict(messages=messages, **params)).encode()
+        req_params = dict(params)
+        on_progress = None
+        if warm_first and name == "lookup":
+            req_params["return_progress"] = True
+            checked = False
+
+            def on_progress(prog, _expected=prefix_count):
+                nonlocal checked
+                if not checked:
+                    checked = True
+                    cache = prog.get("cache")
+                    if cache is not None and cache < .9 * _expected:
+                        raise ValueError(f"unexpected cold replay on lookup: cache={cache} < {int(.9 * _expected)}")
+
+        data = json.dumps(dict(messages=messages, **req_params)).encode()
         with ThreadPoolExecutor(max_workers=1) as pool:
             stop = Event()
             watcher = pool.submit(monitor, proc.pid, stop) if a.monitor else None
             try:
                 before = snapshot(proc.pid)
-                run = chat_bench.fetch(a, data, headers)
+                run = (chat_bench.fetch(a, data, headers, on_progress=on_progress)
+                       if on_progress is not None else chat_bench.fetch(a, data, headers))
                 after = snapshot(proc.pid)
             finally:
                 stop.set()
-        (a.out / f"{name}.json").write_text(json.dumps({k: run[k] for k in
+        (a.out / f"{file_prefix}{name}.json").write_text(json.dumps({k: run[k] for k in
             ("usage", "finish_reason", "content", "reasoning", "tool_calls", "server_timings", "client")}))
         t, c = run["server_timings"], run["client"]
         step = dict(turn=name, prompt_sha256=sha, finish=run["finish_reason"], timings=t,
@@ -228,9 +233,9 @@ def session(a, proc, record, save):
                     http_ms=c["elapsed_ms"], first_ms=c["first_output_ms"], visible_ms=c["first_content_ms"],
                     gaps_ms=c["output_gap_ms"], load=watcher.result() if watcher else None,
                     available_kib_after=after["available_kib"], swap_kib=after["swap_kib"], **delta(before, after))
-        record["turns"].append(step)
+        turns_out.append(step)
         save()
-        check_counts(run, count, first)
+        check_counts(run, count, first, warm_first=warm_first)
         first = first or count
         if name in ("lookup", "result") and FACTS["rollback"] in (run["content"] + run["reasoning"]):
             raise ValueError("held-out value leaked into earlier answer")
@@ -250,12 +255,136 @@ def session(a, proc, record, save):
             messages.extend(advance(name, run))
             if name == "lookup":
                 branch = messages.copy()
-        print(f"{name}: {t['prompt_n']} new + {t['cache_n']} cached; {t['predicted_n']} generated; "
+        print(f"{file_prefix}{name}: {t['prompt_n']} new + {t['cache_n']} cached; {t['predicted_n']} generated; "
               f"prefill {t['prompt_ms']/1000:.2f}s, decode {step['committed_tps']} tok/s; "
               f"HTTP {c['elapsed_ms']/1000:.2f}s", flush=True)
-    grades = [t["grade"] for t in record["turns"] if "grade" in t]
+    grades = [t["grade"] for t in turns_out if "grade" in t]
     if grades and not all(grades[-1]["cases"]):
         raise ValueError("sandbox edit failed")
+
+
+def _session_setup(a, proc, record):
+    root = f"http://127.0.0.1:{a.port}"
+    a.base_url, a.timeout, a.chat = root + "/v1", 5400, False
+    record["ready_s"] = harness.wait_health(root, proc=proc)
+    headers = {"Content-Type": "application/json"}
+
+    def api(route, body=None, timeout=120):
+        req = urllib.request.Request(root + route, None if body is None else json.dumps(body).encode(), headers)
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            return json.load(response)
+
+    props = api("/props")
+    settings = props["default_generation_settings"]
+    if (props["total_slots"] != 1 or settings["n_ctx"] != a.context
+            or settings["params"]["speculative.types"] != "none"):
+        raise ValueError("wrong context, slots or speculation")
+    template = props.get("chat_template_tool_use") or props["chat_template"]
+    record.update(build=props["build_info"], model_file=Path(props["model_path"]).name,
+                  template_sha256=digest(template))
+    if record["model_file"] != f"NemoChonk-Nano-95B-A7B-Preview-{a.quant}.gguf":
+        raise ValueError(f"expected NemoChonk {a.quant}")
+    record["revision"] = REVISIONS[a.quant]
+
+    def render(messages, _tools=None):
+        params = dict(model=a.model, stream=True, stream_options={"include_usage": True},
+                      tools=[TOOL], max_tokens=CAP, temperature=1., seed=a.seed, top_k=40, top_p=1., min_p=.005)
+        prompt = api("/apply-template", dict(messages=messages, **params))["prompt"]
+        for msg in messages:
+            if msg.get("reasoning_content", "").strip() not in prompt:
+                raise ValueError("template discarded prior reasoning")
+        ids = api("/tokenize", dict(content=prompt, add_special=True, parse_special=True))["tokens"]
+        return len(ids), digest(prompt)
+
+    return root, api, render
+
+
+def session(a, proc, record, save):
+    _, _, render = _session_setup(a, proc, record)
+    record["sampling"] = dict(temperature=1., seed=a.seed, top_k=40, top_p=1., min_p=.005)
+    params = dict(model=a.model, stream=True, stream_options={"include_usage": True},
+                  tools=[TOOL], max_tokens=CAP, **record["sampling"])
+    messages = fit(corpus(), a.tokens, render)
+    _run_turns(a, proc, render, messages, params, record["turns"], save)
+
+
+def warm_session(a, proc, record, save):
+    _, api, render = _session_setup(a, proc, record)
+    slot_dir = (a.slot_cache or (a.out / "slot_cache")).resolve()
+    slot_dir.mkdir(parents=True, exist_ok=True)
+    slot_file = slot_dir / "prefix.bin"
+    manifest_file = slot_dir / "prefix.json"
+
+    base_params = dict(model=a.model, stream=True, stream_options={"include_usage": True},
+                       tools=[TOOL], max_tokens=CAP, temperature=1., seed=a.seeds[0], top_k=40, top_p=1., min_p=.005)
+    messages = fit(corpus(), a.tokens, render)
+    prompt = api("/apply-template", dict(messages=messages, **base_params))["prompt"]
+    prefix_ids = api("/tokenize", dict(content=prompt, add_special=True, parse_special=True))["tokens"]
+    prefix_count, prefix_sha = len(prefix_ids), digest(prompt)
+    expected_manifest = dict(
+        prompt_sha256=prefix_sha, tokens=prefix_count, context=a.context, quant=a.quant,
+        revision=record["revision"], model_file=record["model_file"], template_sha256=record["template_sha256"],
+    )
+
+    reused = False
+    if a.reuse_prefix and manifest_file.exists() and slot_file.exists():
+        manifest = json.loads(manifest_file.read_text())
+        if all(manifest.get(k) == v for k, v in expected_manifest.items()):
+            actual_sha = file_sha256(slot_file)
+            if manifest.get("slot_sha256") == actual_sha:
+                reused = True
+
+    if reused:
+        restored = api("/slots/0?action=restore", {"filename": "prefix.bin"}, timeout=600)
+        record["cache"] = "warm slot replay (saved prefix)"
+        record["prefix"] = dict(mode="restored", **expected_manifest,
+                                slot_bytes=restored.get("n_read"), slot_sha256=manifest["slot_sha256"],
+                                restore_ms=restored.get("timings", {}).get("restore_ms"))
+        print(f"prefix: restored {restored.get('n_restored')} tokens ({restored.get('n_read')} bytes) "
+              f"in {record['prefix']['restore_ms']} ms", flush=True)
+    else:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            stop = Event()
+            watcher = pool.submit(monitor, proc.pid, stop) if a.monitor else None
+            try:
+                before = snapshot(proc.pid)
+                imported = api("/completion", dict(prompt=prefix_ids, n_predict=0, id_slot=0, cache_prompt=True), timeout=5400)
+                after = snapshot(proc.pid)
+            finally:
+                stop.set()
+        imp_t = imported.get("timings") or {}
+        saved = api("/slots/0?action=save", {"filename": "prefix.bin"}, timeout=600)
+        slot_sha = file_sha256(slot_file)
+        manifest = dict(**expected_manifest, slot_bytes=saved.get("n_written"), slot_sha256=slot_sha)
+        manifest_file.write_text(json.dumps(manifest))
+        record["cache"] = "cold import + warm slot replay"
+        record["prefix"] = dict(mode="cold_import", **manifest,
+                                prompt_n=imp_t.get("prompt_n"), prompt_ms=imp_t.get("prompt_ms"),
+                                save_ms=saved.get("timings", {}).get("save_ms"),
+                                load=watcher.result() if watcher else None, **delta(before, after))
+        print(f"prefix: cold imported {imp_t.get('prompt_n')} tokens in {(imp_t.get('prompt_ms') or 0)/1000:.2f}s; "
+              f"saved {saved.get('n_written')} bytes in {record['prefix']['save_ms']} ms", flush=True)
+    save()
+
+    record["seeds"] = []
+    for i, seed in enumerate(a.seeds):
+        if i > 0 or reused:
+            restored = api("/slots/0?action=restore", {"filename": "prefix.bin"}, timeout=600)
+            if restored.get("n_restored", 0) < .9 * prefix_count:
+                raise ValueError(f"slot restore short: {restored}")
+        else:
+            # First seed after cold import also restores so every seed sees identical state.
+            restored = api("/slots/0?action=restore", {"filename": "prefix.bin"}, timeout=600)
+            if restored.get("n_restored", 0) < .9 * prefix_count:
+                raise ValueError(f"slot restore short: {restored}")
+        sampling = dict(temperature=1., seed=seed, top_k=40, top_p=1., min_p=.005)
+        params = dict(model=a.model, stream=True, stream_options={"include_usage": True},
+                      tools=[TOOL], max_tokens=CAP, **sampling)
+        entry = dict(seed=seed, sampling=sampling, restore_ms=restored.get("timings", {}).get("restore_ms"), turns=[])
+        record["seeds"].append(entry)
+        save()
+        _run_turns(a, proc, render, [dict(m) for m in messages], params, entry["turns"], save,
+                   prefix_count=prefix_count, file_prefix=f"s{seed}-", warm_first=True)
 
 
 REVISIONS = {  # pinned in engines/nemochonk/fetch
@@ -271,7 +400,10 @@ def main():
     ap.add_argument("out", type=Path)
     ap.add_argument("--tokens", type=int, choices=(8000, 50000, 100000, 180000, 248000, 312000, 376000, 442000, 500000, 562000, 625000, 688000, 752000, 816000, 880000), required=True)
     ap.add_argument("--context", type=int, choices=(65536, 131072, 204800, 262144, 327680, 393216, 458752, 524288, 589824, 655360, 720896, 786432, 851968, 917504), required=True)
-    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--seeds", type=int, nargs="+", help="warm multi-seed replay on one server via saved slot prefix")
+    ap.add_argument("--slot-cache", type=Path, help="directory for --slot-save-path in --seeds mode")
+    ap.add_argument("--reuse-prefix", action="store_true", help="restore matching prefix.bin from --slot-cache instead of cold importing")
     ap.add_argument("--port", type=int, default=18094)
     ap.add_argument("--budget", action="store_true", help="use experimental admission")
     ap.add_argument("--use-long", action="store_true", help="launch server with --long")
@@ -283,6 +415,12 @@ def main():
     ap.add_argument("--cpu-power", action="store_true", help="also log CPU package power")
     ap.add_argument("--edit", action="store_true", help="branch to a sandboxed repair and a stale-value rewind")
     a = ap.parse_args()
+    if a.seeds is not None and a.seed is not None:
+        ap.error("--seeds conflicts with --seed")
+    if a.reuse_prefix and not (a.seeds and a.slot_cache):
+        ap.error("--reuse-prefix requires --seeds and --slot-cache")
+    if a.seed is None:
+        a.seed = a.seeds[0] if a.seeds else 42
     if a.tokens + 3 * CAP + 1024 > a.context:
         ap.error("insufficient context")
     if a.width and a.budget:
@@ -309,7 +447,11 @@ def main():
         options.extend(["--host-pool", a.host_pool])
     if a.width:
         options.extend(["--width", str(a.width)])
-    cmd = [str(server), "--quant", a.quant, *options, "--port", str(a.port), "--verbosity", "4"]
+    slot_args = []
+    if a.seeds:
+        slot_dir = (a.slot_cache or (a.out / "slot_cache")).resolve()
+        slot_args = ["--slot-save-path", str(slot_dir) + "/"]
+    cmd = [str(server), "--quant", a.quant, *options, *slot_args, "--port", str(a.port), "--verbosity", "4"]
     limit = gpu_meter.check_limit(a.max_power_w)
     if a.cpu_power:
         gpu_meter.cpu_energy()
@@ -318,6 +460,11 @@ def main():
                   response_audit=True,
                   command=cmd, turns=[], kv="q8_0", speculation="none", ple=None, monitor=a.monitor,
                   cache="fresh server, OS cache retained", started=chat_bench.utc_now())
+    rapl_limits = read_rapl_limits()
+    if rapl_limits is not None:
+        record["cpu_rapl_limits_w"] = rapl_limits
+    if a.seeds:
+        record["mode"] = "warm_multi_seed"
     a.out.mkdir(parents=True, exist_ok=False, mode=0o700)
 
     def save():
@@ -338,10 +485,15 @@ def main():
     try:
         cpu = gpu_meter.cpu_meter(a.out / "cpu.csv") if a.cpu_power else nullcontext()
         with cpu, log_path.open("w") as log, gpu_meter.metered_server(cmd, log, a.out / "gpu.csv", limit) as proc:
-            session(a, proc, record, save)
+            if a.seeds:
+                warm_session(a, proc, record, save)
+            else:
+                session(a, proc, record, save)
         log = log_path.read_text(errors="replace")
         record["policy"] = [line for line in log.splitlines() if line.startswith("ram: ") or "pinned host pool of" in line]
-        if re.findall(r"stop processing: n_tokens = \d+, truncated = (\d+)", log) != ["0"] * len(record["turns"]):
+        expected_releases = (sum(len(s["turns"]) for s in record["seeds"]) + (1 if record["prefix"]["mode"] == "cold_import" else 0)
+                             if a.seeds else len(record["turns"]))
+        if re.findall(r"stop processing: n_tokens = \d+, truncated = (\d+)", log) != ["0"] * expected_releases:
             raise ValueError("missing or truncated server turns")
         record["ok"] = True
     except BaseException as exc:
