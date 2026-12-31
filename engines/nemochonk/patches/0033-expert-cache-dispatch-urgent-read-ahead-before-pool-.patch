@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Thu, 31 Dec 2026 03:04:27 -0500
+Subject: [PATCH] expert cache: dispatch urgent read-ahead before pool-hit H2D
+
+
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 06b4e0e..2812761 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1385,7 +1385,7 @@ struct llama_moe_cache::impl {
+     }
+ 
+     // uploads through the read-ahead, false if it cannot read them
+-    bool upload_ahead(ggml_backend_t backend) {
++    bool upload_ahead(ggml_backend_t backend, const std::function<void()> & on_dispatched = {}) {
+         release_ring_if_borrowed();
+         if (!read_ahead || !read_ahead->ok) {
+             return false;
+@@ -1397,7 +1397,7 @@ struct llama_moe_cache::impl {
+             }
+         }
+         keep_adopted(pieces);
+-        read_ahead->upload(backend, pieces, expected_reads());
++        read_ahead->upload(backend, pieces, expected_reads(), on_dispatched);
+         return true;
+     }
+ 
+@@ -4694,16 +4694,28 @@ bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, s
+ }
+ 
+ void llama_moe_cache::flush_uploads(ggml_backend_t backend, ggml_backend_t up, int64_t n_tokens) {
+-    for (const auto & r : pimpl->uploads_pool) {
+-        ggml_backend_tensor_set_async(up, r.dst, r.src, r.offs, r.size);
+-    }
+-    pimpl->uploads_pool.clear();
++    auto flush_pool = [&] {
++        for (const auto & r : pimpl->uploads_pool) {
++            ggml_backend_tensor_set_async(up, r.dst, r.src, r.offs, r.size);
++        }
++        pimpl->uploads_pool.clear();
++    };
+     if (!pimpl->uploads.empty()) {
+-        // narrow batches need other experts: their reads would teach and follow a wrong order
+-        if (n_tokens < pimpl->bulk_min_tokens || !pimpl->upload_ahead(up)) {
+-            pimpl->reader->upload(backend, pimpl->uploads, up);
++        // Dispatch urgent SSD reads before pool-hit H2D when fast read-ahead is active.
++        if (n_tokens >= pimpl->bulk_min_tokens && pimpl->read_ahead && pimpl->read_ahead->fast_ra) {
++            if (!pimpl->upload_ahead(up, flush_pool)) {
++                flush_pool();
++                pimpl->reader->upload(backend, pimpl->uploads, up);
++            }
++        } else {
++            flush_pool();
++            if (n_tokens < pimpl->bulk_min_tokens || !pimpl->upload_ahead(up)) {
++                pimpl->reader->upload(backend, pimpl->uploads, up);
++            }
+         }
+         pimpl->uploads.clear();
++    } else {
++        flush_pool();
+     }
+     if (pimpl->adopt_il >= 0 && pimpl->upload_il == pimpl->adopt_il && pimpl->upload_ip + 1 == pimpl->pool->tensors[pimpl->adopt_il].size()) {
+         pimpl->finish_adoptions();

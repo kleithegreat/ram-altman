@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -65,6 +66,7 @@ struct moe_read_ahead {
     std::unordered_map<uint64_t, int32_t> at;     // slots that are read or being read
     int64_t  n_call = 0;
     bool     ok = true;
+    bool     fast_ra = true;
 
     size_t  n_ahead = 0, n_late = 0, n_miss = 0, bytes = 0; // read before use, still being read, not guessed
     int64_t t_wait = 0;
@@ -119,7 +121,9 @@ struct moe_read_ahead {
         for (int32_t i = 0; i < n_threads; ++i) {
             workers.emplace_back([this] { worker(); });
         }
-        LLAMA_LOG_INFO("%s: %zu slots of %zu MiB, %d threads\n", __func__, n, slot_size/1024/1024, n_threads);
+        const char * env_fast_ra = getenv("LLAMA_MOE_CACHE_FAST_RA");
+        fast_ra = env_fast_ra == nullptr || strcmp(env_fast_ra, "0") != 0;
+        LLAMA_LOG_INFO("%s: %zu slots of %zu MiB, %d threads (fast_ra=%s)\n", __func__, n, slot_size/1024/1024, n_threads, fast_ra ? "on" : "off");
         return true;
 #else
         GGML_UNUSED(dev);
@@ -203,34 +207,40 @@ struct moe_read_ahead {
     // a slot without data that is still needed, -1 if there is none and the caller can go on without it
     int32_t acquire(bool force) {
         for (;;) {
-            if (!uploading.empty()) {
+            if (!fast_ra && !uploading.empty()) {
                 return retire();
             }
-            std::unique_lock<std::mutex> lock(mutex);
-            int32_t old = -1;
-            for (int32_t i = 0; i < (int32_t) slots.size(); ++i) {
-                if (slots[i].state == SLOT_FREE) {
-                    return i;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                int32_t old = -1;
+                for (int32_t i = 0; i < (int32_t) slots.size(); ++i) {
+                    if (slots[i].state == SLOT_FREE) {
+                        return i;
+                    }
+                    if ((slots[i].state == SLOT_READ || slots[i].state == SLOT_FAILED) && (old < 0 || slots[i].used < slots[old].used)) {
+                        old = i;
+                    }
                 }
-                if ((slots[i].state == SLOT_READ || slots[i].state == SLOT_FAILED) && (old < 0 || slots[i].used < slots[old].used)) {
-                    old = i;
+                if (fast_ra && !uploading.empty()) {
+                    lock.unlock();
+                    return retire();
                 }
+                if (!force) {
+                    return -1;
+                }
+                if (old >= 0) {
+                    forget(old);
+                    slots[old].state = SLOT_FREE;
+                    return old;
+                }
+                cv_done.wait(lock);
             }
-            if (!force) {
-                return -1;
-            }
-            if (old >= 0) {
-                forget(old);
-                slots[old].state = SLOT_FREE;
-                return old;
-            }
-            cv_done.wait(lock);
         }
     }
 
     // the uploads run on the stream of backend, after those that it already has
     // next: the reads to expect after these, as many as there are slots
-    void upload(ggml_backend_t backend, const std::vector<piece> & pieces, const std::vector<request> & next) {
+    void upload(ggml_backend_t backend, const std::vector<piece> & pieces, const std::vector<request> & next, const std::function<void()> & on_dispatched = {}) {
         n_call++;
         for (const piece & p : pieces) {
             const auto it = at.find(p.req.key());
@@ -241,8 +251,7 @@ struct moe_read_ahead {
 
         std::vector<int32_t> slot_of(pieces.size(), -1);
         size_t n_disp = 0;
-        for (size_t i = 0; i < pieces.size(); ++i) {
-            const piece & p = pieces[i];
+        auto dispatch_available = [&](bool need_one) {
             for (; n_disp < pieces.size(); ++n_disp) {
                 const request & r = pieces[n_disp].req;
                 const auto it = at.find(r.key());
@@ -255,24 +264,19 @@ struct moe_read_ahead {
                 if (it != at.end()) {
                     break_stale(it->second);
                 }
-                const int32_t s = acquire(n_disp == i);
+                const int32_t s = acquire(need_one && n_disp == 0);
                 if (s < 0) {
                     break;
                 }
                 start(s, r, true);
                 slot_of[n_disp] = s;
                 n_miss++;
+                need_one = false;
             }
-
+        };
+        auto emit_piece = [&](size_t i, bool res) {
+            const piece & p = pieces[i];
             slot & s = slots[slot_of[i]];
-            bool res;
-            {
-                const int64_t t0 = ggml_time_us();
-                std::unique_lock<std::mutex> lock(mutex);
-                cv_done.wait(lock, [&] { return s.state != SLOT_READING; });
-                res = s.state == SLOT_READ;
-                t_wait += ggml_time_us() - t0;
-            }
             at.erase(p.req.key());
             if (res) {
                 ggml_backend_tensor_set_async(backend, p.dst, s.data + p.skew, p.dst_offs, p.n);
@@ -292,6 +296,116 @@ struct moe_read_ahead {
                     ggml_backend_synchronize(backend);
                     memcpy(p.keep, p.src, p.n);
                 }
+            }
+        };
+
+        if (fast_ra) {
+            dispatch_available(true);
+            if (on_dispatched) {
+                on_dispatched();
+            }
+            std::vector<size_t> pending;
+            pending.reserve(pieces.size());
+            for (size_t i = 0; i < n_disp; ++i) {
+                pending.push_back(i);
+            }
+            while (!pending.empty() || n_disp < pieces.size()) {
+                if (n_disp < pieces.size()) {
+                    const size_t before = n_disp;
+                    for (; n_disp < pieces.size(); ++n_disp) {
+                        const request & r = pieces[n_disp].req;
+                        const auto it = at.find(r.key());
+                        if (it != at.end() && slots[it->second].req.size >= r.size) {
+                            slot_of[n_disp] = it->second;
+                            std::lock_guard<std::mutex> lock(mutex);
+                            (slots[it->second].state == SLOT_READING ? n_late : n_ahead)++;
+                            continue;
+                        }
+                        if (it != at.end()) {
+                            break_stale(it->second);
+                        }
+                        const int32_t s = acquire(pending.empty() && n_disp == before);
+                        if (s < 0) {
+                            break;
+                        }
+                        start(s, r, true);
+                        slot_of[n_disp] = s;
+                        n_miss++;
+                    }
+                    for (size_t i = before; i < n_disp; ++i) {
+                        pending.push_back(i);
+                    }
+                }
+                if (pending.empty()) {
+                    continue;
+                }
+                size_t ready_idx = pending.size();
+                bool ready_ok = false;
+                {
+                    const int64_t t0 = ggml_time_us();
+                    std::unique_lock<std::mutex> lock(mutex);
+                    for (size_t k = 0; k < pending.size(); ++k) {
+                        if (slots[slot_of[pending[k]]].state != SLOT_READING) {
+                            ready_idx = k;
+                            ready_ok  = slots[slot_of[pending[k]]].state == SLOT_READ;
+                            break;
+                        }
+                    }
+                    if (ready_idx == pending.size()) {
+                        cv_done.wait(lock, [&] {
+                            for (size_t k = 0; k < pending.size(); ++k) {
+                                if (slots[slot_of[pending[k]]].state != SLOT_READING) {
+                                    ready_idx = k;
+                                    ready_ok  = slots[slot_of[pending[k]]].state == SLOT_READ;
+                                    return true;
+                                }
+                            }
+                            return false;
+                        });
+                    }
+                    t_wait += ggml_time_us() - t0;
+                }
+                const size_t piece_i = pending[ready_idx];
+                pending[ready_idx] = pending.back();
+                pending.pop_back();
+                emit_piece(piece_i, ready_ok);
+            }
+        } else {
+            if (on_dispatched) {
+                on_dispatched();
+            }
+            for (size_t i = 0; i < pieces.size(); ++i) {
+                for (; n_disp < pieces.size(); ++n_disp) {
+                    const request & r = pieces[n_disp].req;
+                    const auto it = at.find(r.key());
+                    if (it != at.end() && slots[it->second].req.size >= r.size) {
+                        slot_of[n_disp] = it->second;
+                        std::lock_guard<std::mutex> lock(mutex);
+                        (slots[it->second].state == SLOT_READING ? n_late : n_ahead)++;
+                        continue;
+                    }
+                    if (it != at.end()) {
+                        break_stale(it->second);
+                    }
+                    const int32_t s = acquire(n_disp == i);
+                    if (s < 0) {
+                        break;
+                    }
+                    start(s, r, true);
+                    slot_of[n_disp] = s;
+                    n_miss++;
+                }
+
+                slot & s = slots[slot_of[i]];
+                bool res;
+                {
+                    const int64_t t0 = ggml_time_us();
+                    std::unique_lock<std::mutex> lock(mutex);
+                    cv_done.wait(lock, [&] { return s.state != SLOT_READING; });
+                    res = s.state == SLOT_READ;
+                    t_wait += ggml_time_us() - t0;
+                }
+                emit_piece(i, res);
             }
         }
 
