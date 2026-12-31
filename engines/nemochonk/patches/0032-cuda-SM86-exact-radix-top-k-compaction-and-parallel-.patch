@@ -1,0 +1,253 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Thu, 31 Dec 2026 02:36:29 -0500
+Subject: [PATCH] cuda: SM86 exact radix top-k compaction and parallel bin
+ select
+
+
+diff --git a/ggml/src/ggml-cuda/top-k.cu b/ggml/src/ggml-cuda/top-k.cu
+index 6b2f8e4..7950174 100644
+--- a/ggml/src/ggml-cuda/top-k.cu
++++ b/ggml/src/ggml-cuda/top-k.cu
+@@ -3,6 +3,9 @@
+ #include "argsort.cuh"
+ #include "top-k.cuh"
+ 
++#include <cstdlib>
++#include <cstring>
++
+ // Adjusted implementation thresholds from #28547, can be overridden at build time
+ #ifndef GGML_CUDA_TOP_K_NCOLS_THRESHOLD_BITONIC
+ #    if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
+@@ -250,9 +253,181 @@ static __global__ void top_k_radix_gather(
+     }
+ }
+ 
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++static bool top_k_fast_enabled(int device, int64_t ncols, int64_t nrows, int64_t k) {
++    if (k != 2048 || ncols < 4096 || ncols > 917504 || nrows < 1 || nrows > 128 ||
++            ggml_cuda_info().devices[device].cc != 860) {
++        return false;
++    }
++    const char * env = std::getenv("LLAMA_NEMOCHONK_FAST_TOPK");
++    return !env || std::strcmp(env, "0") != 0;
++}
++
++template<int SHIFT>
++static __device__ __forceinline__ void top_k_fast_count(
++        float value, uint32_t prefix, int * bins, int matches, int * compact) {
++    const uint32_t key = top_k_float_to_ordered(value);
++    // The unselected bits of prefix are zero, so a mismatch leaves bits above the digit.
++    const uint32_t digit = (key ^ prefix) >> SHIFT;
++    if (digit < 256) {
++        atomicAdd(&bins[digit], 1);
++        if (SHIFT == 8 && matches < 256) {
++            compact[atomicAdd(&compact[0], 1) + 1] = key & 0xffffu;
++        }
++    }
++}
++
++template<int SHIFT, int BLOCK_SIZE, int REPLICAS>
++static __global__ void top_k_fast_histogram(
++        const float * __restrict__ src, const top_k_radix_state * __restrict__ states,
++        int * __restrict__ histograms, int ncols, int block_cols) {
++    const int row = blockIdx.y;
++    const int tid = threadIdx.x;
++    const int begin = blockIdx.x * block_cols;
++    const int end = min(begin + block_cols, ncols);
++    const float * scores = src + row * ncols;
++    int * out = histograms + (row * gridDim.x + blockIdx.x) * 256;
++    const uint32_t prefix = SHIFT == 24 ? 0 : states[row].prefix;
++    // The previous pass gives this block's exact population under the selected 16-bit prefix.
++    const int matches = SHIFT == 8 ? out[(prefix >> 16) & 255] : SHIFT == 0 ? (uint32_t) out[0] >> 16 : 0;
++
++    // Pad replicas so neighboring lanes hitting the same digit use different banks.
++    __shared__ int histogram[REPLICAS][257];
++    __shared__ int compact[SHIFT == 8 ? 256 : 1];
++    if (SHIFT == 8 && tid == 0) {
++        compact[0] = 0;
++    }
++    #pragma unroll
++    for (int r = 0; r < REPLICAS; r += BLOCK_SIZE / 256) {
++        histogram[r + tid / 256][tid % 256] = 0;
++    }
++    __syncthreads();
++
++    int * bins = histogram[tid % REPLICAS];
++    if (SHIFT == 0 && matches < 256) {
++        if (tid < matches) {
++            const uint32_t suffix = (uint32_t) out[tid + 1] >> 16;
++            if ((suffix >> 8) == ((prefix >> 8) & 255)) {
++                atomicAdd(&bins[suffix & 255], 1);
++            }
++        }
++    } else if (SHIFT != 8 || matches != 0) {
++        // Peel at most three scalars on either side of the aligned float4 span.
++        const int first = begin + ((-((uintptr_t) scores / sizeof(float))) & 3);
++        const int last = first + (max(end - first, 0) & ~3);
++        if (begin + tid < min(first, end)) {
++            top_k_fast_count<SHIFT>(scores[begin + tid], prefix, bins, matches, compact);
++        }
++        #pragma unroll 2
++        for (int col = first + 4 * tid; col < last; col += 4 * BLOCK_SIZE) {
++            const float4 v = *reinterpret_cast<const float4 *>(scores + col);
++            top_k_fast_count<SHIFT>(v.x, prefix, bins, matches, compact);
++            top_k_fast_count<SHIFT>(v.y, prefix, bins, matches, compact);
++            top_k_fast_count<SHIFT>(v.z, prefix, bins, matches, compact);
++            top_k_fast_count<SHIFT>(v.w, prefix, bins, matches, compact);
++        }
++        if (last + tid < end) {
++            top_k_fast_count<SHIFT>(scores[last + tid], prefix, bins, matches, compact);
++        }
++    }
++    __syncthreads();
++
++    if (tid < 256) {
++        int count = 0;
++        #pragma unroll
++        for (int r = 0; r < REPLICAS; ++r) {
++            count += histogram[r][tid];
++        }
++        // At most 14336 columns per block: keep counts low and up to 255 suffixes high.
++        if (SHIFT == 8) {
++            const uint32_t data = tid == 0 ? matches : matches < 256 && tid <= matches ? compact[tid] : 0;
++            count |= data << 16;
++        }
++        out[tid] = count;
++    }
++}
++
++template<int SHIFT>
++static __global__ void __launch_bounds__(1024) top_k_fast_select(
++        const int * __restrict__ histograms, top_k_radix_state * __restrict__ states, int blocks_per_row, int k) {
++    const int row = blockIdx.x;
++    const int tid = threadIdx.x;
++    const int bin = tid % 256;
++    const int part = tid / 256;
++    const int rank = SHIFT == 24 ? k : states[row].rank;
++    const uint32_t prefix = SHIFT == 24 ? 0 : states[row].prefix;
++    const int * in = histograms + row * blocks_per_row * 256;
++    __shared__ int partial[4][256];
++    __shared__ int warp_counts[8];
++
++    int count = 0;
++    if (blocks_per_row == 64) {
++        #pragma unroll
++        for (int i = 0; i < 64; i += 4) {
++            const int word = in[(part + i) * 256 + bin];
++            count += SHIFT == 8 ? word & 0xffff : word;
++        }
++    } else {
++        #pragma unroll 4
++        for (int b = part; b < blocks_per_row; b += 4) {
++            const int word = in[b * 256 + bin];
++            count += SHIFT == 8 ? word & 0xffff : word;
++        }
++    }
++    partial[part][bin] = count;
++    __syncthreads();
++
++    const int lane = tid % 32;
++    const int warp = tid / 32;
++    int inclusive = 0;
++    if (part == 0) {
++        count += partial[1][bin] + partial[2][bin] + partial[3][bin];
++        inclusive = count;
++        #pragma unroll
++        for (int delta = 1; delta < 32; delta *= 2) {
++            const int other = __shfl_down_sync(0xffffffffu, inclusive, delta);
++            if (lane + delta < 32) {
++                inclusive += other;
++            }
++        }
++        if (lane == 0) {
++            warp_counts[warp] = inclusive;
++        }
++    }
++    __syncthreads();
++    if (part == 0) {
++        int greater = inclusive - count;
++        #pragma unroll
++        for (int w = 1; w < 8; ++w) {
++            if (w > warp) {
++                greater += warp_counts[w];
++            }
++        }
++        if (greater < rank && rank <= greater + count) {
++            states[row].prefix = prefix | ((uint32_t) bin << SHIFT);
++            states[row].rank = rank - greater;
++            if (SHIFT == 24) {
++                states[row].greater_count = 0;
++            }
++        }
++    }
++}
++
++template<int SHIFT>
++static void top_k_fast_pass(
++        const float * src, top_k_radix_state * states, int * histograms,
++        int ncols, int nrows, int k, int block_cols, int blocks_per_row, cudaStream_t stream) {
++    constexpr int threads = SHIFT == 0 ? 256 : 512;
++    constexpr int replicas = SHIFT == 24 ? 16 : SHIFT == 0 ? 4 : 8;
++    top_k_fast_histogram<SHIFT, threads, replicas><<<dim3(blocks_per_row, nrows), threads, 0, stream>>>(
++            src, states, histograms, ncols, block_cols);
++    top_k_fast_select<SHIFT><<<nrows, 1024, 0, stream>>>(histograms, states, blocks_per_row, k);
++}
++#endif
++
+ static void top_k_radix_cuda(
+         ggml_cuda_pool & pool,
+-        const float * src, int * dst, int ncols, int64_t nrows, int k, cudaStream_t stream) {
++        const float * src, int * dst, int ncols, int64_t nrows, int k, cudaStream_t stream, bool fast = false) {
+     constexpr int BLOCK_SIZE = 256;
+     constexpr int RADIX_BITS = 8;
+     constexpr int NBINS = 1 << RADIX_BITS;
+@@ -270,16 +445,24 @@ static void top_k_radix_cuda(
+ 
+     for (int64_t i = 0; i < nrows; i += chunk_nrows) {
+         const int iter_nrows = std::min(chunk_nrows, nrows - i);
+-
+-        top_k_radix_init<<<(iter_nrows + BLOCK_SIZE - 1) / BLOCK_SIZE, BLOCK_SIZE, 0, stream>>>(states, iter_nrows, k);
+-
+         const dim3 row_grid(blocks_per_row * iter_nrows);
+-        for (int shift = 32 - RADIX_BITS; shift >= 0; shift -= RADIX_BITS) {
+-            top_k_radix_histogram<BLOCK_SIZE, RADIX_BITS>
+-                <<<row_grid, BLOCK_SIZE, 0, stream>>>(
+-                    src, states, histograms, ncols, block_cols, blocks_per_row, shift);
+-            top_k_radix_select<BLOCK_SIZE, RADIX_BITS>
+-                <<<iter_nrows, BLOCK_SIZE, 0, stream>>>(histograms, states, blocks_per_row, shift);
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++        if (fast) {
++            top_k_fast_pass<24>(src, states, histograms, ncols, iter_nrows, k, block_cols, blocks_per_row, stream);
++            top_k_fast_pass<16>(src, states, histograms, ncols, iter_nrows, k, block_cols, blocks_per_row, stream);
++            top_k_fast_pass<8>(src, states, histograms, ncols, iter_nrows, k, block_cols, blocks_per_row, stream);
++            top_k_fast_pass<0>(src, states, histograms, ncols, iter_nrows, k, block_cols, blocks_per_row, stream);
++        } else
++#endif
++        {
++            top_k_radix_init<<<(iter_nrows + BLOCK_SIZE - 1) / BLOCK_SIZE, BLOCK_SIZE, 0, stream>>>(states, iter_nrows, k);
++            for (int shift = 32 - RADIX_BITS; shift >= 0; shift -= RADIX_BITS) {
++                top_k_radix_histogram<BLOCK_SIZE, RADIX_BITS>
++                    <<<row_grid, BLOCK_SIZE, 0, stream>>>(
++                        src, states, histograms, ncols, block_cols, blocks_per_row, shift);
++                top_k_radix_select<BLOCK_SIZE, RADIX_BITS>
++                    <<<iter_nrows, BLOCK_SIZE, 0, stream>>>(histograms, states, blocks_per_row, shift);
++            }
+         }
+ 
+         top_k_radix_gather<BLOCK_SIZE, RADIX_BITS>
+@@ -356,8 +539,12 @@ void ggml_cuda_op_top_k(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+         }
+     }
+ 
+-    if (nrows > GGML_CUDA_TOP_K_NROWS_THRESHOLD) {
+-        top_k_radix_cuda(pool, src0_d, dst_d, ncols, nrows, k, stream);
++    bool fast = false;
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++    fast = top_k_fast_enabled(device, ncols, nrows, k);
++#endif
++    if (fast || nrows > GGML_CUDA_TOP_K_NROWS_THRESHOLD) {
++        top_k_radix_cuda(pool, src0_d, dst_d, ncols, nrows, k, stream, fast);
+         return;
+     }
+ 

@@ -1,0 +1,363 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Thu, 31 Dec 2026 02:15:47 -0500
+Subject: [PATCH] cuda: fuse NemoChonk 3-stream HC read+RMS and write
+
+
+diff --git a/ggml/src/ggml-cuda/fusion.cu b/ggml/src/ggml-cuda/fusion.cu
+index 71b9396..2f5725c 100644
+--- a/ggml/src/ggml-cuda/fusion.cu
++++ b/ggml/src/ggml-cuda/fusion.cu
+@@ -10,6 +10,7 @@
+ #include "inkling2.cuh"
+ #include "internal-ops.cuh"
+ #include "mm.cuh"
++#include "mm-small-k.cuh"
+ #include "mmq-few.cuh"
+ #include "mmvf.cuh"
+ #include "mmvq.cuh"
+@@ -1122,6 +1123,78 @@ static bool ggml_cuda_nemochonk_fusion_enabled(const char * name) {
+     return !value || std::strcmp(value, "0") != 0;
+ }
+ 
++// The allocation pass has no buffers yet. Dispatch also checks device, alignment and overlap.
++static int ggml_cuda_match_hc3(const ggml_cgraph * cgraph, int i, const ggml_backend_cuda_context * ctx) {
++    ggml_tensor * const * nodes = cgraph->nodes + i;
++    const ggml_tensor * first = nodes[0];
++    if (first->op != GGML_OP_MUL_MAT || !first->src[0] || first->src[0]->ne[0] != 3) {
++        return 0;
++    }
++
++    const int64_t n = first->ne[1];
++    const bool read = first->ne[0] == 1;
++    const int count = read ? 4 : 3;
++    if ((!read && first->ne[0] != 3) || n <= 0 || n > INT32_MAX/3 || cgraph->n_nodes - i < count ||
++            !ggml_cuda_nemochonk_fusion_enabled("LLAMA_NEMOCHONK_FAST_HC3")) {
++        return 0;
++    }
++
++    const ggml_tensor * second = nodes[1];
++    const ggml_tensor * dst = nodes[count - 1];
++    if (dst->view_src || !ggml_node_has_n_uses(cgraph, i, 1)) {
++        return 0;
++    }
++    if (read) {
++        const ggml_tensor * rms = nodes[2];
++        if (n % 3072 != 0 || second->op != GGML_OP_RESHAPE || second->src[0] != first ||
++                second->view_src != first || second->view_offs != 0 || (second->flags & GGML_TENSOR_FLAG_OUTPUT) ||
++                ggml_node_get_use_count(cgraph, i + 1) != 1 ||
++                rms->op != GGML_OP_RMS_NORM || rms->src[0] != second || !(ggml_get_op_params_f32(rms, 0) >= 0.0f) ||
++                !ggml_node_has_n_uses(cgraph, i + 2, 1) || dst->op != GGML_OP_MUL || dst->src[0] != rms) {
++            return 0;
++        }
++    } else if (second->op != GGML_OP_MUL_MAT || dst->op != GGML_OP_ADD || dst->src[0] != first ||
++               dst->src[1] != second || !ggml_node_has_n_uses(cgraph, i + 1, 1)) {
++        return 0;
++    }
++    for (int j = 0; j < count; ++j) {
++        const ggml_tensor * t = nodes[j];
++        const int nsrc = read && (j == 1 || j == 2) ? 1 : 2;
++        // Reject extra edges, including both MUL_MAT scale operands.
++        if (!(t->flags & GGML_TENSOR_FLAG_COMPUTE) ||
++                std::any_of(t->src + nsrc, t->src + GGML_MAX_SRC, [](const ggml_tensor * src) { return src != nullptr; })) {
++            return 0;
++        }
++    }
++
++    const ggml_backend_buffer_type_t buft = ctx ? ggml_backend_cuda_buffer_type(ctx->device) : nullptr;
++    auto matrix = [&](const ggml_tensor * t, int64_t cols, int64_t rows) {
++        return t && t->type == GGML_TYPE_F32 && t->ne[0] == cols && t->ne[1] == rows && t->ne[2] == 1 && t->ne[3] == 1 &&
++               t->nb[0] == sizeof(float) && t->nb[1] % sizeof(float) == 0 && ggml_is_contiguous(t) &&
++               (!ctx || (buft && t->buffer && t->buffer->buft == buft && t->data && (uintptr_t) t->data % sizeof(float) == 0));
++    };
++    if (!matrix(first->src[0], 3, first->ne[0]) || !matrix(first->src[1], 3, n) || !matrix(first, first->ne[0], n)) {
++        return 0;
++    }
++    if (read) {
++        const int64_t rows = n/3072;
++        const ggml_tensor * norm = dst->src[1];
++        if (!matrix(second, 3072, rows) || !matrix(nodes[2], 3072, rows) || !matrix(norm, 3072, 1) || !matrix(dst, 3072, rows) ||
++                (ctx && (second->data != first->data || !ggml_cuda_is_aligned(second, 16) ||
++                         !ggml_cuda_is_aligned(norm, 16) || (uintptr_t) dst->data % 16 != 0))) {
++            return 0;
++        }
++    } else if (!matrix(second->src[0], 1, 3) || !matrix(second->src[1], 1, n) || !matrix(second, 3, n) || !matrix(dst, 3, n)) {
++        return 0;
++    }
++
++    const int out = i + count - 1;
++    if (ctx && !ggml_cuda_check_fusion_memory_ranges(cgraph, i, count, &out, 1, nullptr, /*check_inputs=*/ true)) {
++        return 0;
++    }
++    return count;
++}
++
+ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
+                                int                                       node_idx,
+                                std::initializer_list<enum ggml_op>       ops,
+@@ -2255,6 +2328,25 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+ 
+     ggml_tensor * node = cgraph->nodes[i];
+ 
++    if (node->op == GGML_OP_MUL_MAT && cuda_ctx->curr_stream_no == 0) {
++        if (const int count = ggml_cuda_match_hc3(cgraph, i, cuda_ctx)) {
++            ggml_tensor * dst = cgraph->nodes[i + count - 1];
++            if (ggml_cuda_internal_async_open(*cuda_ctx)) {
++                for (int j = 1; j < count; ++j) {
++                    ggml_cuda_internal_async_join(*cuda_ctx, cgraph->nodes[i + j]);
++                }
++            }
++            if (count == 4) {
++                const float eps = ggml_get_op_params_f32(cgraph->nodes[i + 2], 0);
++                ggml_cuda_hc3_read(*cuda_ctx, node->src[0], node->src[1], dst->src[1], eps, dst);
++            } else {
++                const ggml_tensor * second = cgraph->nodes[i + 1];
++                ggml_cuda_hc3_write(*cuda_ctx, node->src[0], node->src[1], second->src[0], second->src[1], dst);
++            }
++            return count - 1;
++        }
++    }
++
+     if (node->op == GGML_OP_GET_ROWS) {
+         if (int n = ggml_cuda_try_fuse_ssm_conv_hist(cuda_ctx, cgraph, i)) {
+             return n;
+@@ -2898,6 +2990,22 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
+         }
+     }
+     for (int i = 0; i < cgraph->n_nodes; ++i) {
++        if (const int count = ggml_cuda_match_hc3(cgraph, i, nullptr)) {
++            ggml_tensor * first = cgraph->nodes[i];
++            ggml_tensor * dst = cgraph->nodes[i + count - 1];
++            params->add_alloc_dep(params->user_data, first->src[0], dst);
++            params->add_alloc_dep(params->user_data, first->src[1], dst);
++            if (count == 4) {
++                params->add_alloc_dep(params->user_data, dst->src[1], dst);
++            } else {
++                ggml_tensor * second = cgraph->nodes[i + 1];
++                params->add_alloc_dep(params->user_data, second->src[0], dst);
++                params->add_alloc_dep(params->user_data, second->src[1], dst);
++            }
++            i += count - 1;
++            continue;
++        }
++
+         if (cgraph->nodes[i]->op == GGML_OP_CONCAT && ggml_cuda_match_concat3(cgraph, i, /*check_memory=*/ false)) {
+             // The second concat already keeps c live, but its output could otherwise reuse a or b.
+             ggml_tensor * ab = cgraph->nodes[i];
+diff --git a/ggml/src/ggml-cuda/mm-small-k.cu b/ggml/src/ggml-cuda/mm-small-k.cu
+index c19b415..bdf973e 100644
+--- a/ggml/src/ggml-cuda/mm-small-k.cu
++++ b/ggml/src/ggml-cuda/mm-small-k.cu
+@@ -1,4 +1,5 @@
+ #include "mm-small-k.cuh"
++#include "common-reduce.cuh"
+ #include "convert.cuh"
+ 
+ // one thread per column n of dst: dst[n, m] = sum_k x[m, k] * y[n, k]
+@@ -94,3 +95,167 @@ void ggml_cuda_mul_mat_small_k(ggml_backend_cuda_context & ctx, const ggml_tenso
+             GGML_ABORT("fatal error");
+     }
+ }
++
++static constexpr int hc3_width = 3072;
++static constexpr int hc3_threads = hc3_width / 4;
++static_assert(hc3_width % MATRIX_ROW_PADDING == 0 && QK8_1 == 32);
++
++static __device__ __forceinline__ float hc3_dot(const float * w, float x, float y, float z) {
++    float acc = __fmaf_rn(w[0], x, 0.0f);
++    acc = __fmaf_rn(w[1], y, acc);
++    return __fmaf_rn(w[2], z, acc);
++}
++
++template <bool vec>
++static __device__ __forceinline__ float4 hc3_load4(const float * x) {
++    if constexpr (vec) {
++        return *(const float4 *) x;
++    } else {
++        return make_float4(x[0], x[1], x[2], x[3]);
++    }
++}
++
++// Four consecutive stream triples span three float4s.
++static __device__ __forceinline__ float4 hc3_dot4(const float * w, float4 a, float4 b, float4 c) {
++    return make_float4(hc3_dot(w, a.x, a.y, a.z), hc3_dot(w, a.w, b.x, b.y),
++                       hc3_dot(w, b.z, b.w, c.x), hc3_dot(w, c.y, c.z, c.w));
++}
++
++// [TAG_CONVERT_SCRATCH] Same eight lanes per Q8_1 block as rms_norm_f32.
++static __device__ __forceinline__ void hc3_convert(float4 v, block_q8_1 * row, int i) {
++    float amax = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
++    amax = warp_reduce_max<8>(amax);
++    const float d = amax / 127.0f;
++    const int8_t q0 = amax == 0.0f ? 0 : roundf(v.x / d);
++    const int8_t q1 = amax == 0.0f ? 0 : roundf(v.y / d);
++    const int8_t q2 = amax == 0.0f ? 0 : roundf(v.z / d);
++    const int8_t q3 = amax == 0.0f ? 0 : roundf(v.w / d);
++    const int sum = warp_reduce_sum<8>((int) q0 + q1 + q2 + q3);
++    block_q8_1 * b = row + i/8;
++    ((char4 *) b->qs)[i % 8] = make_char4(q0, q1, q2, q3);
++    if (i % 8 == 0) {
++        b->ds = make_half2(d, d * sum);
++    }
++}
++
++template <bool vec, bool convert>
++static __global__ void __launch_bounds__(hc3_threads, 1) hc3_read(
++        const float * __restrict__ weights, const float * __restrict__ streams, const float4 * __restrict__ norm,
++        int ncols, float eps, float4 * __restrict__ dst, block_q8_1 * __restrict__ scratch) {
++    const int i = threadIdx.x;
++    const int j = blockIdx.x*hc3_threads + i;
++    const float * s = streams + 12*j;
++    const float4 x = hc3_dot4(weights, hc3_load4<vec>(s), hc3_load4<vec>(s + 4), hc3_load4<vec>(s + 8));
++    const float4 m = norm[i];
++
++    // block_reduce pads the 24 warp sums with the same eight zeros as rms_norm_f32<1024, 1>.
++    __shared__ float sums[32];
++    float tmp = 0.0f;
++    tmp += x.x*x.x + x.y*x.y + x.z*x.z + x.w*x.w;
++    tmp = block_reduce<block_reduce_method::SUM, hc3_threads>(tmp, sums);
++    const float scale = rsqrtf(tmp / ncols + eps);
++    const float4 r = make_float4(scale*x.x*m.x, scale*x.y*m.y, scale*x.z*m.z, scale*x.w*m.w);
++    dst[j] = r;
++    if constexpr (convert) {
++        hc3_convert(r, scratch + blockIdx.x*(hc3_width/QK8_1), i);
++    }
++}
++
++void ggml_cuda_hc3_read(ggml_backend_cuda_context & ctx, const ggml_tensor * weights, const ggml_tensor * streams,
++                       const ggml_tensor * norm, float eps, ggml_tensor * dst) {
++    GGML_ASSERT(dst->ne[0] == hc3_width && eps >= 0.0f);
++    const int nrows = dst->ne[1];
++    const float  * w = (const float *) weights->data;
++    const float  * s = (const float *) streams->data;
++    const float4 * m = (const float4 *) norm->data;
++    float4       * d = (float4 *) dst->data;
++
++    ggml_tensor * scratch = ggml_cuda_convert_scratch(dst);
++    const size_t bytes = (size_t) nrows * (hc3_width/QK8_1) * sizeof(block_q8_1);
++    // Scratch starts at RMS_NORM and can reuse a matmul input that died before it.
++    auto overlaps = [&](const ggml_tensor * t) {
++        const uintptr_t a = (uintptr_t) scratch->data;
++        const uintptr_t b = (uintptr_t) t->data;
++        return a < b + ggml_nbytes(t) && b < a + bytes;
++    };
++    const bool convert = scratch && scratch->data && ctx.curr_stream_no == 0 && bytes <= ggml_nbytes(scratch) &&
++                         !overlaps(streams) && !overlaps(weights);
++    auto launch = [&](auto vec) {
++        // Pass ncols at runtime to match the fast-math division in rms_norm_f32.
++        if (convert) {
++            hc3_read<decltype(vec)::value, true><<<nrows, hc3_threads, 0, ctx.stream()>>>(
++                w, s, m, dst->ne[0], eps, d, (block_q8_1 *) scratch->data);
++        } else {
++            hc3_read<decltype(vec)::value, false><<<nrows, hc3_threads, 0, ctx.stream()>>>(
++                w, s, m, dst->ne[0], eps, d, nullptr);
++        }
++    };
++    if ((uintptr_t) s % 16 == 0) {
++        launch(std::true_type{});
++    } else {
++        launch(std::false_type{});
++    }
++    CUDA_CHECK(cudaGetLastError());
++    if (convert) {
++        ctx.convert_scratch_set(scratch, nrows, GGML_TYPE_Q8_1);
++    }
++}
++
++static __device__ __forceinline__ float hc3_add(float mixed, float w, float u) {
++    // Round the K=1 matmul before the separate ADD.
++    return __fadd_rn(mixed, __fmaf_rn(w, u, 0.0f));
++}
++
++static __device__ __forceinline__ float4 hc3_add4(float4 mixed, float w, float4 u) {
++    return make_float4(hc3_add(mixed.x, w, u.x), hc3_add(mixed.y, w, u.y),
++                       hc3_add(mixed.z, w, u.z), hc3_add(mixed.w, w, u.w));
++}
++
++template <bool vec>
++static __global__ void hc3_write(
++        const float * __restrict__ mix, const float * __restrict__ streams, const float * __restrict__ weights,
++        const float * __restrict__ update, float * __restrict__ dst, int n) {
++    int i = blockIdx.x*blockDim.x + threadIdx.x;
++    if constexpr (vec) {
++        if (i < n/4) {
++            const float4 * s = (const float4 *) streams + 3*i;
++            float4       * d = (float4 *) dst + 3*i;
++            const float4 u = ((const float4 *) update)[i];
++            const float4 a = s[0], b = s[1], c = s[2];
++            const float4 x = hc3_add4(hc3_dot4(mix,     a, b, c), weights[0], u);
++            const float4 y = hc3_add4(hc3_dot4(mix + 3, a, b, c), weights[1], u);
++            const float4 z = hc3_add4(hc3_dot4(mix + 6, a, b, c), weights[2], u);
++            d[0] = make_float4(x.x, y.x, z.x, x.y);
++            d[1] = make_float4(y.y, z.y, x.z, y.z);
++            d[2] = make_float4(z.z, x.w, y.w, z.w);
++            return;
++        }
++        i += 3*(n/4); // one thread per remaining triple
++    }
++    if (i < n) {
++        const float * s = streams + 3*i;
++#pragma unroll
++        for (int m = 0; m < 3; ++m) {
++            dst[3*i + m] = hc3_add(hc3_dot(mix + 3*m, s[0], s[1], s[2]), weights[m], update[i]);
++        }
++    }
++}
++
++void ggml_cuda_hc3_write(ggml_backend_cuda_context & ctx, const ggml_tensor * mix, const ggml_tensor * streams,
++                        const ggml_tensor * weights, const ggml_tensor * update, ggml_tensor * dst) {
++    const int n = dst->ne[1];
++    const float * m = (const float *) mix->data;
++    const float * s = (const float *) streams->data;
++    const float * w = (const float *) weights->data;
++    const float * u = (const float *) update->data;
++    float       * d = (float *) dst->data;
++    if (((uintptr_t) s | (uintptr_t) u | (uintptr_t) d) % 16 == 0) {
++        const int threads = n/4 + n%4;
++        const int block = threads <= 4096 ? 32 : 128;
++        hc3_write<true><<<(threads + block - 1)/block, block, 0, ctx.stream()>>>(m, s, w, u, d, n);
++    } else {
++        constexpr int block = 128;
++        hc3_write<false><<<(n + block - 1)/block, block, 0, ctx.stream()>>>(m, s, w, u, d, n);
++    }
++    CUDA_CHECK(cudaGetLastError());
++}
+diff --git a/ggml/src/ggml-cuda/mm-small-k.cuh b/ggml/src/ggml-cuda/mm-small-k.cuh
+index d878861..7a4e86b 100644
+--- a/ggml/src/ggml-cuda/mm-small-k.cuh
++++ b/ggml/src/ggml-cuda/mm-small-k.cuh
+@@ -9,3 +9,10 @@
+ bool ggml_cuda_should_use_mm_small_k(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst);
+ 
+ void ggml_cuda_mul_mat_small_k(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
++
++// Contiguous F32, disjoint output; the reshaped sum, norm and read dst must satisfy the vector RMS alignment checks.
++void ggml_cuda_hc3_read(ggml_backend_cuda_context & ctx, const ggml_tensor * weights, const ggml_tensor * streams,
++                       const ggml_tensor * norm, float eps, ggml_tensor * dst);
++
++void ggml_cuda_hc3_write(ggml_backend_cuda_context & ctx, const ggml_tensor * mix, const ggml_tensor * streams,
++                        const ggml_tensor * weights, const ggml_tensor * update, ggml_tensor * dst);
+diff --git a/src/models/nemochonk.cpp b/src/models/nemochonk.cpp
+index a459cc6..bc7c247 100644
+--- a/src/models/nemochonk.cpp
++++ b/src/models/nemochonk.cpp
+@@ -354,6 +354,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
+     auto * x = build_inp_embd(model.tok_embd);
+ 
+     const int64_t n_stream = hparams.dsv4_hc_mult;
++    const char * fast_hc3 = std::getenv("LLAMA_NEMOCHONK_FAST_HC3");
+     auto * streams = ggml_repeat_4d(ctx0, ggml_reshape_2d(ctx0, x, 1, n_embd*n_tokens), n_stream, n_embd*n_tokens, 1, 1);
+     auto read = [&](ggml_tensor * weights, ggml_tensor * norm, int il) {
+         auto * sum = build_lora_mm(weights, streams);
+@@ -362,6 +363,11 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
+     auto write = [&](ggml_tensor * mix, ggml_tensor * weights, ggml_tensor * update) {
+         auto * w = ggml_reshape_2d(ctx0, weights, 1, n_stream);
+         auto * u = ggml_reshape_2d(ctx0, update, 1, n_embd*n_tokens);
++        if (!fast_hc3 || std::strcmp(fast_hc3, "0") != 0) {
++            // Visit the update branch before the mix so both matmuls and the add stay together.
++            ggml_build_forward_expand(gf, w);
++            ggml_build_forward_expand(gf, u);
++        }
+         streams = ggml_add(ctx0, build_lora_mm(mix, streams), build_lora_mm(w, u));
+     };
+ 
