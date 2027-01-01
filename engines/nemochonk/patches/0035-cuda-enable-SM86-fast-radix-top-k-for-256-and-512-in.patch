@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Thu, 31 Dec 2026 15:33:15 -0500
+Subject: [PATCH] cuda: enable SM86 fast radix top-k for 256 and 512 indexer
+ rows
+
+Limit the added shapes to 131072 columns. Reuse the radix scratch allocation (at most 32 MiB of histograms plus 64 KiB of state) and the existing gather for column-ordered cutoff ties.
+
+Assisted-by: GPT-6.3 Astra
+
+diff --git a/ggml/src/ggml-cuda/top-k.cu b/ggml/src/ggml-cuda/top-k.cu
+index 7950174..5623c5f 100644
+--- a/ggml/src/ggml-cuda/top-k.cu
++++ b/ggml/src/ggml-cuda/top-k.cu
+@@ -255,8 +255,9 @@ static __global__ void top_k_radix_gather(
+ 
+ #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+ static bool top_k_fast_enabled(int device, int64_t ncols, int64_t nrows, int64_t k) {
+-    if (k != 2048 || ncols < 4096 || ncols > 917504 || nrows < 1 || nrows > 128 ||
+-            ggml_cuda_info().devices[device].cc != 860) {
++    const bool supported_shape = (nrows >= 1 && nrows <= 128 && ncols <= 917504) ||
++                                 ((nrows == 256 || nrows == 512) && ncols <= 131072);
++    if (k != 2048 || ncols < 4096 || !supported_shape || ggml_cuda_info().devices[device].cc != 860) {
+         return false;
+     }
+     const char * env = std::getenv("LLAMA_NEMOCHONK_FAST_TOPK");

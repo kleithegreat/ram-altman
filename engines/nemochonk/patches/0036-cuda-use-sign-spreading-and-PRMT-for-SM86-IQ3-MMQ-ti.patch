@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Thu, 31 Dec 2026 15:35:52 -0500
+Subject: [PATCH] cuda: use sign spreading and PRMT for SM86 IQ3 MMQ tile loads
+
+Expand each sign byte once and sign-extend each nibble with PRMT. Restore IQ3_XXS bit seven from parity. Nonzero grid bytes keep the packed negations independent. Keep the original loader selectable at compile time for byte comparisons.
+
+Assisted-by: GPT-6.3 Astra
+
+diff --git a/ggml/src/ggml-cuda/mmq-load-tiles.cuh b/ggml/src/ggml-cuda/mmq-load-tiles.cuh
+index 09c4c56..63b0886 100644
+--- a/ggml/src/ggml-cuda/mmq-load-tiles.cuh
++++ b/ggml/src/ggml-cuda/mmq-load-tiles.cuh
+@@ -1336,7 +1336,28 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
+     }
+ }
+ 
+-template <ggml_type type, int J, bool fallback> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_iq3_xxs(
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ == GGML_CUDA_CC_AMPERE_GA10X
++#define GGML_CUDA_MMQ_IQ3_SM86 1
++
++static __device__ __forceinline__ int ggml_cuda_mmq_iq3_signed_grid(uint32_t grid, uint32_t spread) {
++    uint32_t mask;
++    asm("prmt.b32 %0, %1, 0, 0x89ab;" : "=r"(mask) : "r"(spread));
++    // Both IQ3 grids have nonzero bytes, so the increment cannot carry into another byte.
++    return (grid ^ mask) + (mask & 0x01010101u);
++}
++
++static __device__ __forceinline__ void ggml_cuda_mmq_store_iq3_sm86(int * dst, int2 grid, uint32_t signs) {
++    // Space the sign bits so PRMT can read each nibble from the byte sign bits in reverse order.
++    const uint32_t spread = signs * 0x08040201u;
++    dst[0] = ggml_cuda_mmq_iq3_signed_grid(grid.x, spread << 4);
++    dst[1] = ggml_cuda_mmq_iq3_signed_grid(grid.y, spread);
++}
++#else
++#define GGML_CUDA_MMQ_IQ3_SM86 0
++#endif
++
++template <ggml_type type, int J, bool fallback, bool fast = GGML_CUDA_MMQ_IQ3_SM86>
++static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_iq3_xxs(
+         const char * __restrict__ x, const char * __restrict__ x_gate, int * __restrict__ x_tile, const int kbx0, const int i_max, const int stride) {
+     GGML_UNUSED(x_gate);
+ 
+@@ -1369,6 +1390,14 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
+ #pragma unroll
+         for (int l = 0; l < QR3_XXS; ++l) {
+             const int2 grid_pos = make_int2(iq3xxs_grid[q3[2*l+0]], iq3xxs_grid[q3[2*l+1]]);
++#if GGML_CUDA_MMQ_IQ3_SM86
++            if constexpr (fast) {
++                uint32_t signs = (aux32 >> (7*l)) & 127;
++                signs |= (__popc(signs) & 1) << 7;
++                ggml_cuda_mmq_store_iq3_sm86(x_qs + i*sram_stride + 8*kqsx + 2*l, grid_pos, signs);
++                continue;
++            }
++#endif
+             const uint32_t signs = unpack_ksigns(aux32 >> (7*l));
+ 
+             const int signs0 = __vcmpne4(signs & 0x08040201, 0);
+@@ -1388,7 +1417,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
+     }
+ }
+ 
+-template <ggml_type type, int J, bool fallback> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_iq3_s(
++template <ggml_type type, int J, bool fallback, bool fast = GGML_CUDA_MMQ_IQ3_SM86>
++static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_iq3_s(
+         const char * __restrict__ x, const char * __restrict__ x_gate, int * __restrict__ x_tile, const int kbx0, const int i_max, const int stride) {
+     GGML_UNUSED(x_gate);
+ 
+@@ -1428,6 +1458,12 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
+                 iq3s_grid[qs[2*l+0] | ((qh << (8 - 2*l)) & 0x100)],
+                 iq3s_grid[qs[2*l+1] | ((qh << (7 - 2*l)) & 0x100)]);
+ 
++#if GGML_CUDA_MMQ_IQ3_SM86
++            if constexpr (fast) {
++                ggml_cuda_mmq_store_iq3_sm86(x_qs + i*sram_stride + 8*kqsx + 2*l, grid_pos, signs_packed_8[l]);
++                continue;
++            }
++#endif
+             const int signs0 = __vcmpne4(((signs_packed_8[l] & 0x03) << 7) | ((signs_packed_8[l] & 0x0C) << 21), 0x00000000);
+             const int signs1 = __vcmpne4(((signs_packed_8[l] & 0x30) << 3) | ((signs_packed_8[l] & 0xC0) << 17), 0x00000000);
+ 
+@@ -1445,6 +1481,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
+     }
+ }
+ 
++#undef GGML_CUDA_MMQ_IQ3_SM86
++
+ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_iq4_xs(
+         const char * __restrict__ x, const char * __restrict__ x_gate, int * __restrict__ x_tile, const int kbx0, const int i_max, const int stride) {
+     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
