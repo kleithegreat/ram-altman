@@ -126,6 +126,9 @@ class AgentGate(unittest.TestCase):
                              (120, 30, 5, 12, 1))
             self.assertEqual(mc["pool_wait_per_read_us"], 310.5)
             self.assertEqual(mc["ring_slots"], 243)
+            self.assertNotIn("staged_down_mib", mc)
+            (p / "server.log").write_text(base_log + turn_line.rstrip("\n") + " staged_down=9931.57MiB\n")
+            self.assertEqual(report_mod.report(p)["turns"][0]["moe_cache"]["staged_down_mib"], 9931.57)
 
     def test_warm_first_check_counts(self):
         warm = dict(server_timings=dict(cache_n=7900, prompt_n=200, predicted_n=10),

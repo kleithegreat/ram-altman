@@ -67,6 +67,8 @@ def _check_turns(path, record, turns, text, prompt, decode, turn_cache, first_id
                 prefetch_mib=float(m[12]), ra_ahead=int(m[13]), ra_late=int(m[14]), ra_miss=int(m[15]),
                 ra_wait_ms=float(m[16]), borrow_fills=int(m[17]),
             )
+            if m[18]:
+                part["moe_cache"]["staged_down_mib"] = float(m[18])
         out_turns.append(part)
     return out_turns
 
@@ -88,7 +90,7 @@ def _base_row(path, record, text, raw, log, check):
         r" \| pool hit=(\d+) read=(\d+) \(([\d.]+)MiB, ([\d.]+)us/r\) ring=(\d+)"
         r" \| prefetch=(\d+) used=(\d+) wasted=(\d+) \(([\d.]+)MiB\)"
         r" \| ra ahead=(\d+) late=(\d+) miss=(\d+) wait=([\d.]+)ms"
-        r" \| borrow_fills=(-?\d+)",
+        r" \| borrow_fills=(-?\d+)(?: staged_down=([\d.]+)MiB)?",
         text)
     row = {k: record[k] for k in ("model", "ok", "target", "context", "started", "command", "monitor", "gguf_template_sha256",
                                  "fixture", "revision", "model_file", "template_sha256", "sampling", "cpu_rapl_limits_w",
