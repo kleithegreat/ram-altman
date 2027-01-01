@@ -212,7 +212,7 @@ if [[ -z "$WIDTH" ]]; then
             widths=(4096 2048)
             if (( ${BUDGET:-0} > 32768 )); then widths=(6144 4096 2048); fi # 6144 is slower for short prompts
             ;;
-        131072) widths=(4096 3072) ;;
+        131072) widths=(6144 4096 3072) ;;
         204800) widths=(6144 5120 4096 3072 2048) ;;
         262144) widths=(4096 2048) ;;
         327680|393216|458752) widths=(2048) ;;

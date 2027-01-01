@@ -77,7 +77,7 @@ class Sizing(unittest.TestCase):
                 self.assertGreaterEqual(cache, 512)
 
     def test_smaller_dense_layers_leave_more_cache(self):
-        for args, width in ((("--budget", "65536"), 6144), (("--context", "131072"), 4096), (("--context", "204800"), 6144)):
+        for args, width in ((("--budget", "65536"), 6144), (("--context", "131072"), 6144), (("--context", "204800"), 6144)):
             _, base, cache = self.sizes(*args, "--quant", "UD-Q2_K_XL")
             _, got, more = self.sizes(*args)
             self.assertEqual((base, got), (width, width))
