@@ -23,7 +23,7 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 
 ## Abrupt resets
 
-**GPU queue paused (31 December 2026) pending owner power/clock/CPU caps and hardware triage.** The PC has reset eleven times without any logged error; resets 1–8 were each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt ([Full log](archive/resets.md)). Resets 10 and 11 occurred mid-prefill during `851K/1536` runs at stock `320 W`, Boot `-2` later powered off while idle at the SDDM greeter, and Boot `-4` (Dec 28) also ended uncleanly. The wall outlet alone does not prevent it.
+**GPU queue reopened (1 January 2027, 03:27 EST) at the owner's request,** as-is (`gpu_unlock: on`, stock 320 W, no clock cap, 3200 MT/s), accepting crash risk through 12:00 PM EST. The PC has reset thirteen times without any logged error; resets 1–8 were each within about 40 s of a server launch and, where the phase is known, during loading or early in a large prompt ([Full log](archive/resets.md)). Resets 10 and 11 occurred mid-prefill during `851K/1536` runs at stock `320 W`, Boot `-2` powered off while idle at the SDDM greeter, and a lamp plugged into the **same wall outlet flickered simultaneously** during the Dec 31 `23:19` idle/YouTube reboot — strongly implicating AC mains/receptacle/branch-circuit voltage sags. The wall outlet alone does not prevent it.
 
 | | `gpu_unlock` | GPU limit | Memory | Other load | Result |
 |---|---|---|---|---|---|
@@ -50,6 +50,8 @@ Same NixOS desktop, Core i5-11400 and RTX 3080 10 GB. Owner-reported DIMM settin
 | Reset 10 (31 December, 04:26:52–04:27:15 EST), wall outlet | on | 320 W, no clock cap | 3200 | Wave 10 `851K/1536` `s44` | abrupt reboot 4m27s in at `215,040/816,000` tok (peaks `319.23 W`, `58.28 °C`, `min_free=607 MiB`); 0 kernel/MCE/NVRM/OOM errors |
 | Idle shutoff (31 December, 10:43:02–12:24:23 EST), wall outlet | on | 320 W, no clock cap | 3200 | none (SDDM greeter) | Boot `-2` had local ext4 activity through `10:46:36.355 EST`; `Hypridle` was not running; stayed off 1h41m |
 | Reset 11 (31 December, 13:00:13–13:00:34 EST), wall outlet | on | 320 W, no clock cap | 3200 | Wave 10 `851K/1536` `s44` | abrupt reboot 15m08s in at `775,680/816,000` tok (`95%`, peaks `344.61 W`, `60.88 °C`, `min_free=551 MiB`); 0 kernel/MCE/NVRM/OOM errors; evidence kept in `build/nemo-w10-851k-s44/` |
+| Reset 12 (31 December, 23:19:06–23:19:34 EST), wall outlet | on | 320 W, no clock cap | 3200 | YouTube / light CPU (no GPU bench) | abrupt reboot; **lamp on same wall outlet flickered simultaneously**; 0 kernel/GPU errors (smoking-gun AC voltage-sag / outlet-circuit clue) |
+| Reset 13 (1 January 2027, 03:21:19–03:21:39 EST), wall outlet | on | 320 W, no clock cap | 3200 | idle/unknown | silent reboot; owner reopened GPU queue as-is accepting crash risk through 12:00 PM EST |
 
 **Forensic audit (31 December 2026, GPT-6.3 Astra, read-only).** Five findings update our triage:
 1. **Boot `-2` idle event** stayed alive past `10:43:02` (local ext4 activity at `10:46:36.355 EST`) at the SDDM login greeter with `Hypridle` not running — automatic suspend is ruled out.
