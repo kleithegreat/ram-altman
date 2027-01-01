@@ -206,7 +206,7 @@ profile() { # estimated non-cache use and scratch loan of a prompt width, MiB
         851968/512)  BASE_MIB=9072 BORROW_MIB=834 ;;
         851968/1024) BASE_MIB=9235 BORROW_MIB=976 ;;
         851968/1536) BASE_MIB=9340 BORROW_MIB=1086 ;;
-        851968/1792) BASE_MIB=9443 BORROW_MIB=1157 ;;
+        851968/1792) BASE_MIB=9400 BORROW_MIB=1157 ;;
         851968/2048) BASE_MIB=9525 BORROW_MIB=1227 ;;
         917504/512)  BASE_MIB=9377 BORROW_MIB=810 ;;
         917504/768)  BASE_MIB=9455 BORROW_MIB=877 ;;
@@ -233,7 +233,7 @@ if [[ -z "$WIDTH" ]]; then
         655360) widths=(4096 2048 1024) ;;
         720896) widths=(3072 2560 2048 1024 256) ;;
         786432) widths=(2560 2048 1024 512 256) ;;
-        851968) widths=(1536 1024 512) ;;
+        851968) widths=(1792 1536 1024 512) ;;
         917504) widths=(512) ;;
         *) widths=(4096 3072) ;;
     esac
