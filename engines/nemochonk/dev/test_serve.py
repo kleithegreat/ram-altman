@@ -67,7 +67,7 @@ class Sizing(unittest.TestCase):
                                   (("--long",), 9601, 1536),
                                   (("--long",), 9450, 1024),
                                   (("--long",), 9300, 512),
-                                  (("--context", "720896"), 9601, 2048),
+                                  (("--context", "720896"), 9601, 3072),
                                   (("--context", "720896"), 9000, 1024),
                                   (("--context", "204800"), 9601, 6144),
                                   (("--context", "204800"), 7000, 3072)):
@@ -113,7 +113,7 @@ class Sizing(unittest.TestCase):
         row = self.serve("--uncensored", "--long", snapshot=abiray)
         self.assertEqual(row.returncode, 0, row.stderr)
         self.assertIn("-c 720896 ", row.stdout)
-        self.assertEqual(self.sizes("--uncensored", "--long", snapshot=abiray)[1], 2048)
+        self.assertEqual(self.sizes("--uncensored", "--long", snapshot=abiray)[1], 3072)
         self.assertEqual(self.sizes("--uncensored", "--long", snapshot=abiray, vram=9000)[1], 1024)
 
     def test_refuses_without_room(self):
