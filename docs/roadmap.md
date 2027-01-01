@@ -22,15 +22,20 @@ Current state and planned work only. Finished work belongs in the guides and [`r
 
 **Default:** `GSQ-RCO-IQ2_S` with **Vibe 3.2.2**. Combined across 12 matched graded runs per quant (pre-Wave-1), both are 11/12 (IQ2_S 8/8 coding + 3/4 180K; UD-Q2_K_XL 7/8 coding with 2 timeouts + 4/4 180K). IQ2_S is +20% faster per token at 65K (73.4 vs 61.2 tok/s pre-Wave-1), +16% faster on 180K import, +8% faster on 180K decode, and leaves ~0.9 GiB more VRAM headroom. Autolith 0.78.0 passed 1/8 with 8/8 timeouts ([harness results](long-agent.md#coding-tasks-in-two-harnesses)).
 
-**Next:** Hardware/PSU triage ([host32.md](host32.md#abrupt-resets)) and further prefill/decode CUDA kernels once GPT-6.3 Astra quota resets; see [Planned work](#planned-work).
+**Next:** Execute Wave 13+ optimizations based on GPT-6.3 Astra's review (`Launcher A` width calibration, `0040` sparse-prefill 512-row slicing + `Launcher B`, `0041`–`0042` RA instrumentation/scheduling, `0043` `32×64` indexer MMA, `0044` decode router/DMA decoupling, `0045` GDN pipeline, `0046`–`0048` decode indexer loads / MMQ / epilogue fusion); see [Planned work](#planned-work).
 
 ## Planned work
 
-Updated 1 January 2027 after Waves 10–12 (`0001`–`0039`), `--long = 851,968` promotion, and `917,504/512` stretch validation. Remove an item when its result is in `results/` and the relevant guide.
+Updated 1 January 2027 after Waves 10–12 (`0001`–`0039`), `--long = 851,968` promotion, `917,504/512` stretch validation, and GPT-6.3 Astra's Wave 13+ review. Hardware/power triage is removed at the owner's direction (resets attributed to the wall outlet). Remove an item when its result is in `results/` and the relevant guide.
 
-1. **Hardware/PSU triage (see [host32.md](host32.md#abrupt-resets)):** Resets #10, #11 and #14 occurred mid-prefill during `851K/1536` runs, Boot `-2` powered off while idle, and a lamp on the same outlet flickered during Reset #12. Work through Phases 0–6 (cable/outlet inspection, NFS client logs, remote `netconsole`/`rasdaemon`/`pstore`, 850 W PSU swap, Corsair-only memory control, truly stock NVIDIA boot without `gpu_unlock` softdep, BIOS `F9b` review).
-2. **Post-`0039` CUDA candidates (blocked until GPT-6.3 Astra usage limit resets; zero self-authored CUDA):** Top remaining kernels from `w12-0039-180k` CUPTI: `mul_mat_q` (`IQ2_S`/`IQ2_XS`/`IQ3_S`/`Q8_0`/`IQ3_XXS`/`IQ2_XXS`, `21.4 s` combined prefill), `nemochonk_gdn_cuda` (`9.45 s` prefill), `softcap_relu_sqr_f32` (`2.77 s`), `quantize_mmq_q8_1` (`2.66 s`), and decode `mul_mat_vec_f` (`0.88 ms/tok`).
-3. **Optional coverage:** live checks for `--uncensored` (`720,896`) and `UD-Q2_K_XL` (`524,288`), Vibe matrix refresh on `0039`, 2nd cold/warm seed at `917,504`, and `vm.watermark_boost_factor=0`.
+1. **Launcher A — Width calibration on unchanged `0039`:** Probe and validate wider `ov=1` profiles (`720,896/2560|3072|3584`, `655,360/4608|5120`, `786,432/2816|3072`, `851,968/1792|2048`) with live forward-pass peak VRAM and `long_agent.py` gates.
+2. **`0040` + Launcher B — Sparse-prefill 512-query attention slicing:** Slice `n_tokens <= 2048` to 512-row chunks strictly for SM86 packed `Q8_0` sparse prefill (`0`-byte diff at equal width) to shrink packed-mask peak VRAM and unlock wider `851,968` / `786,432` / `917,504` profiles.
+3. **`0041`–`0042` — Read-ahead attribution & nonblocking retirement/advance scheduling:** Host-only zero-sync counters for RA retirement wait, free-slot starvation, stale reads, demand latency, and shadow extra partial-down capacity; then nonblocking completed-upload retirement + bounded advance predicted reads prioritizing `partial.exact`.
+4. **`0043` — SM86 `32×64` prefill indexer MMA:** Keep `16×64` for smaller/ragged slices; gate on `0`-byte diff, `0` spills, `0 MiB` extra VRAM, `>= 8%` kernel win across `524K–917K`.
+5. **`0044` — Decode selected-ID readiness decoupling:** Deliver actual selected router IDs independently of next-layer guessed IDs so demand DMA starts earlier (`0 MiB` extra VRAM, `0.0000` parity, ABBA win).
+6. **`0045` — Prefill GDN software pipeline:** Token `t+1` load pipelining, hoisted `expf`, incremental addressing (`0`-byte output + full persistent state, `0` spills, `>= 10%` kernel win, zero decode regression).
+7. **`0046`–`0048` — Further kernel wins (gated):** Cooperative aligned 136-byte `Q8_0` decode indexer loads (`0046`), MMQ Y-load scheduling + `IQ2_S`/`IQ2_XS` unpack specialization at routed `J=30/40/50/120` (`0047`), and routed MMQ `softcap+relu_sqr` epilogue fusion (`0048`). Only pursue extra partial-down staging in unused up-copy ranges if `0041` proves `>= 256 MiB/batch` safe capacity.
+8. **Final coverage:** Wave 13 multi-depth benchmarks (`50K`–`816K`, plus `880K` if widened), `180K` (and occupied `500K` if feasible) CUPTI profile, `--uncensored` (`720,896`) live check, and Vibe coding-harness matrix refresh.
 
 ## Optimization order
 
