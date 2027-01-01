@@ -1,0 +1,321 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Fri, 1 Jan 2027 18:23:31 -0500
+Subject: [PATCH] expert cache: attribute read-ahead waits and partial down
+ capacity
+
+LLAMA_MOE_CACHE_RA_STATS=1 logs one separate delta line at turn release. Pair with the linked llama-moe-read-ahead.h. Demand latency sums urgent enqueue-to-read times; free starvation counts ring CV waits separately from retirement. Adoption includes the subset of event waits forced by settle and the existing failed-read fallback wait. Stale predictions include queued requests dropped on quiesce.
+
+Count early up copies once per layer and prefill batches once per graph. Include MMQ guards in occupancy. Count gaps only for contiguous quantized CUDA copies with a single routed reader; shadow_whole_bytes rounds each gap down to whole down experts. Neither shadow measure issues copies. Suffix slack uses the existing allocator tail. Count actual relocation bytes and remaining host down uploads at overlap 1, excluding padding.
+
+Assisted-by: GPT-6.3 Astra
+
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 2b0ad80..ac6b587 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -3705,7 +3705,7 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+ 
+     if (lctx->moe_cache) {
+         if (early) {
+-            lctx->moe_cache->plan_partial(lctx->sched.get(), graph, dst, st.used);
++            lctx->moe_cache->plan_partial(lctx->sched.get(), graph, src, dst, st.used);
+         }
+         lctx->moe_cache->flush_uploads(backend, up, ids->ne[1]);
+     }
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 43793fc..b3281ff 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1352,7 +1352,11 @@ struct llama_moe_cache::impl {
+     std::vector<uint8_t> staging; // see read_upload
+ 
+     bool partial_down = false;
+-    size_t staged_bytes = 0;
++    const bool use_ra_stats = moe_read_ahead::stats_requested();
++    moe_read_ahead::counters last_ra;
++    moe_partial_stats partial_stats, last_partial;
++    const ggml_tensor * stats_down = nullptr; // down weight following the early up copy in this graph
++
+     struct partial_plan : moe_partial_down {
+         device * dev = nullptr;
+         std::vector<const uint8_t *> pinned;
+@@ -3420,7 +3424,15 @@ struct llama_moe_cache::impl {
+         return early_il == b->il && layers[b->il].early == selected && b->ip < n_early ? d->copy_backend.get() : nullptr;
+     }
+ 
+-    void plan_partial(ggml_backend_sched_t sched, ggml_cgraph * split, ggml_tensor * dst, const std::vector<bool> & used) {
++    void plan_partial(ggml_backend_sched_t sched, ggml_cgraph * split, const ggml_tensor * src, ggml_tensor * dst, const std::vector<bool> & used) {
++        if (use_ra_stats && early_il >= 0) {
++            const layer & l = layers[early_il];
++            if (l.experts.size() == 2 && l.down_ip == 1 && l.experts[0] == src && src->nb[2] == dst->nb[2]) {
++                partial_stats.batches += stats_down == nullptr;
++                stats_down = l.experts[1];
++                partial_stats.count_up(split, dst, used, stats_down->nb[2]);
++            }
++        }
+         if (!partial_down || early_il < 0 || !pool || !reader || !read_ahead || !read_ahead->ok ||
+                 pool->class_of[early_il] < 0 || partial.dev) {
+             return;
+@@ -3439,6 +3451,9 @@ struct llama_moe_cache::impl {
+                 ggml_backend_buffer_get_alloc_size(plan.dst->buffer, plan.dst) != ggml_nbytes(plan.dst)) {
+             return;
+         }
++        if (use_ra_stats) {
++            partial_stats.suffix_slack_bytes += ggml_nbytes(&plan.tail);
++        }
+         const size_t cap = plan.capacity();
+         if (!cap) {
+             return;
+@@ -3503,7 +3518,7 @@ struct llama_moe_cache::impl {
+             read_ahead->upload(stream, p.misses, expected_reads());
+         }
+         ggml_backend_event_record(p.dev->ev_upload_down.get(), stream);
+-        staged_bytes += p.ids.size()*es;
++        partial_stats.staged_bytes += p.ids.size()*es;
+     }
+ 
+     int64_t copy_experts(ggml_backend_t backend, ggml_backend_t up, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last) {
+@@ -4416,15 +4431,40 @@ struct llama_moe_cache::impl {
+         }
+     }
+ 
++    void log_ra_stats() {
++        const auto ra = read_ahead ? read_ahead->stats : moe_read_ahead::counters{};
++        const auto & p = partial_stats;
++        LLAMA_LOG_INFO(
++            "llama_moe_cache: ra_stats: retire_wait_ms=%.3f retire_calls=%zu free_starve_ms=%.3f free_starve_count=%zu "
++            "demand_cv_wait_ms=%.3f demand_reads=%zu stale_reads=%zu predicted_reads=%zu demand_latency_us=%lld adopt_wait_ms=%.3f "
++            "prefill_batches=%zu up_copies=%zu selected_experts=%zu up_occupied_bytes=%zu up_tensor_bytes=%zu suffix_slack_bytes=%zu "
++            "shadow_interior_bytes=%zu shadow_whole_bytes=%zu staged_down_mib=%.2f relocated_mib=%.2f uncovered_down_mib=%.2f\n",
++            (ra.retire_wait_us - last_ra.retire_wait_us)/1e3, ra.retire_calls - last_ra.retire_calls,
++            (ra.free_starve_us - last_ra.free_starve_us)/1e3, ra.free_starve_count - last_ra.free_starve_count,
++            (ra.demand_cv_wait_us - last_ra.demand_cv_wait_us)/1e3, ra.demand_reads - last_ra.demand_reads,
++            ra.stale_reads - last_ra.stale_reads, ra.predicted_reads - last_ra.predicted_reads,
++            (long long) (ra.demand_latency_us - last_ra.demand_latency_us), (ra.adopt_wait_us - last_ra.adopt_wait_us)/1e3,
++            p.batches - last_partial.batches, p.up_copies - last_partial.up_copies, p.selected_experts - last_partial.selected_experts,
++            p.up_occupied_bytes - last_partial.up_occupied_bytes, p.up_tensor_bytes - last_partial.up_tensor_bytes,
++            p.suffix_slack_bytes - last_partial.suffix_slack_bytes, p.shadow_interior_bytes - last_partial.shadow_interior_bytes,
++            p.shadow_whole_bytes - last_partial.shadow_whole_bytes, (p.staged_bytes - last_partial.staged_bytes)/1048576.0,
++            (p.relocated_bytes - last_partial.relocated_bytes)/1048576.0, (p.uncovered_down_bytes - last_partial.uncovered_down_bytes)/1048576.0);
++        last_ra = ra;
++        last_partial = p;
++    }
++
+     void log_turn_stats() {
+         drain_all_pinned_ids();
+         discard_down_wait();
+         adapt_win_tok = 0;
++        if (use_ra_stats) {
++            log_ra_stats();
++        }
+         if (!use_turn_stats) {
+             return;
+         }
+         turn_snapshot cur;
+-        cur.staged_bytes = staged_bytes;
++        cur.staged_bytes = partial_stats.staged_bytes;
+         cur.small_hits     = stats_small.hits;
+         cur.small_misses   = stats_small.misses;
+         cur.small_bytes    = stats_small.bytes;
+@@ -4841,8 +4881,8 @@ void llama_moe_cache::early_end(ggml_backend_t backend) {
+     }
+ }
+ 
+-void llama_moe_cache::plan_partial(ggml_backend_sched_t sched, ggml_cgraph * split, ggml_tensor * dst, const std::vector<bool> & used) {
+-    pimpl->plan_partial(sched, split, dst, used);
++void llama_moe_cache::plan_partial(ggml_backend_sched_t sched, ggml_cgraph * split, const ggml_tensor * src, ggml_tensor * dst, const std::vector<bool> & used) {
++    pimpl->plan_partial(sched, split, src, dst, used);
+ }
+ 
+ bool llama_moe_cache::consume_partial(ggml_backend_t backend, ggml_tensor * dst) {
+@@ -4853,7 +4893,7 @@ bool llama_moe_cache::consume_partial(ggml_backend_t backend, ggml_tensor * dst)
+     }
+     // The up product is already queued here. Join the suffix DMA before any down writes.
+     ggml_backend_event_wait(backend, p.dev->ev_upload_down.get());
+-    p.relocate(backend);
++    p.relocate(backend, pimpl->use_ra_stats ? &pimpl->partial_stats.relocated_bytes : nullptr);
+     p.moved = true;
+     pimpl->upload_il = pimpl->early_il;
+     pimpl->upload_ip = 1;
+@@ -4862,9 +4902,15 @@ bool llama_moe_cache::consume_partial(ggml_backend_t backend, ggml_tensor * dst)
+ 
+ void llama_moe_cache::discard_partial() {
+     pimpl->discard_partial();
++    if (pimpl->use_ra_stats) {
++        pimpl->stats_down = nullptr;
++    }
+ }
+ 
+ bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, size_t offset, size_t size) {
++    if (pimpl->use_ra_stats && w == pimpl->stats_down && pimpl->n_early == 1) {
++        pimpl->partial_stats.uncovered_down_bytes += size - size % w->nb[2];
++    }
+     if (!pimpl->reader || pimpl->pins.has(w)) {
+         return false;
+     }
+diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
+index d8e2d77..f7a0c60 100644
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -107,7 +107,7 @@ public:
+     ggml_backend_t early_ids(ggml_backend_t backend);
+     // the work queued on backend from here on waits for the uploads
+     void early_end(ggml_backend_t backend);
+-    void plan_partial(ggml_backend_sched_t sched, ggml_cgraph * split, ggml_tensor * dst, const std::vector<bool> & used);
++    void plan_partial(ggml_backend_sched_t sched, ggml_cgraph * split, const ggml_tensor * src, ggml_tensor * dst, const std::vector<bool> & used);
+     bool consume_partial(ggml_backend_t backend, ggml_tensor * dst);
+     void discard_partial();
+ 
+diff --git a/src/llama-moe-partial.h b/src/llama-moe-partial.h
+index da98502..c0a141f 100644
+--- a/src/llama-moe-partial.h
++++ b/src/llama-moe-partial.h
+@@ -3,8 +3,66 @@
+ #include "ggml-backend.h"
+ 
+ #include <algorithm>
++#include <cstring>
+ #include <vector>
+ 
++struct moe_partial_stats {
++    size_t batches = 0, up_copies = 0, selected_experts = 0;
++    size_t up_occupied_bytes = 0, up_tensor_bytes = 0, suffix_slack_bytes = 0;
++    size_t shadow_interior_bytes = 0, shadow_whole_bytes = 0;
++    size_t staged_bytes = 0, relocated_bytes = 0, uncovered_down_bytes = 0;
++
++    // The split-local copy must feed only the MUL_MAT_ID whose IDs produced the mask.
++    static bool single_reader(ggml_cgraph * split, const ggml_tensor * up) {
++        const auto * first = ggml_graph_node(split, 0);
++        const auto dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(up->buffer));
++        if (!dev || strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev)), "CUDA") != 0 ||
++                first->op != GGML_OP_MUL_MAT_ID || first->src[0] != up || ggml_n_dims(first->src[2]) > 2 ||
++                up->view_src || up->ne[3] != 1 || !ggml_is_contiguous(up) || !ggml_is_quantized(up->type) ||
++                ggml_backend_buffer_get_alloc_size(up->buffer, up) > ggml_nbytes(up) + 512) {
++            return false;
++        }
++        for (int i = 0; i < ggml_graph_n_nodes(split); ++i) {
++            const auto * node = ggml_graph_node(split, i);
++            for (int j = i == 0 ? 1 : 0; j < GGML_MAX_SRC; ++j) {
++                const auto * src = node->src[j];
++                if (src && (src == up || src->view_src == up)) {
++                    return false;
++                }
++            }
++        }
++        return true;
++    }
++
++    void count_up(ggml_cgraph * split, const ggml_tensor * up, const std::vector<bool> & used, size_t down_es) {
++        const size_t es = up->nb[2];
++        const size_t bytes = ggml_nbytes(up);
++        const bool safe = down_es && up->ne[2] == (int64_t) used.size() && bytes == used.size()*es && single_reader(split, up);
++        ++up_copies;
++        up_tensor_bytes += bytes;
++        for (size_t e = 0; e < used.size();) {
++            if (used[e]) {
++                ++selected_experts;
++                up_occupied_bytes += es;
++                ++e;
++                continue;
++            }
++            const size_t first = e;
++            while (e < used.size() && !used[e]) {
++                ++e;
++            }
++            // Match the MMQ guard written after each selected run in sched_copy_experts.
++            const size_t pad = first ? std::min<size_t>(512, es) : 0;
++            up_occupied_bytes += pad;
++            if (safe) {
++                const size_t gap = (e - first)*es - pad;
++                shadow_interior_bytes += gap;
++                shadow_whole_bytes += gap/down_es*down_es;
++            }
++        }
++    }
++};
++
+ struct moe_partial_down {
+     ggml_tensor tail = {};
+     ggml_tensor * dst = nullptr;
+@@ -57,7 +115,7 @@ struct moe_partial_down {
+         return t;
+     }
+ 
+-    void relocate(ggml_backend_t backend) {
++    void relocate(ggml_backend_t backend, size_t * relocated_bytes = nullptr) {
+         const size_t es = dst->nb[2];
+         for (size_t i = 0; i < ids.size();) {
+             const size_t from = offset + i*es;
+@@ -75,6 +133,9 @@ struct moe_partial_down {
+             auto src_view = bytes(&tail, from, n*es);
+             auto dst_view = bytes(dst, to, n*es);
+             ggml_backend_tensor_copy_async(backend, backend, &src_view, &dst_view);
++            if (relocated_bytes) {
++                *relocated_bytes += n*es;
++            }
+             i += n;
+         }
+     }
+diff --git a/tests/test-moe-partial.cpp b/tests/test-moe-partial.cpp
+index bb75b05..df661dc 100644
+--- a/tests/test-moe-partial.cpp
++++ b/tests/test-moe-partial.cpp
+@@ -6,6 +6,30 @@
+ #include <cstdio>
+ #include <random>
+ 
++static void check_shadow(ggml_tensor * up) {
++    auto ctx = ggml_init({ ggml_graph_overhead_custom(2, false) + 4*ggml_tensor_overhead(), nullptr, true });
++    auto split = ggml_new_graph_custom(ctx, 2, false);
++    auto product = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);
++    product->op = GGML_OP_MUL_MAT_ID;
++    product->src[0] = up;
++    product->src[2] = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 2, 512);
++    ggml_graph_add_node(split, product);
++    const size_t es = up->nb[2];
++    std::vector<bool> used(128, true);
++    used[0] = used[4] = used[5] = used[127] = false;
++    moe_partial_stats stats;
++    stats.count_up(split, up, used, es);
++    GGML_ASSERT(stats.up_copies == 1 && stats.selected_experts == 124);
++    GGML_ASSERT(stats.up_tensor_bytes == 128*es && stats.up_occupied_bytes == 124*es + 1024);
++    GGML_ASSERT(stats.shadow_interior_bytes == 4*es - 1024 && stats.shadow_whole_bytes == 2*es);
++    auto other = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);
++    other->src[0] = up;
++    ggml_graph_add_node(split, other);
++    stats.count_up(split, up, used, es);
++    GGML_ASSERT(stats.up_copies == 2 && stats.shadow_interior_bytes == 4*es - 1024 && stats.shadow_whole_bytes == 2*es);
++    ggml_free(ctx);
++}
++
+ int main() {
+     auto compute = ggml_backend_cuda_init(0);
+     auto copy = ggml_backend_cuda_init(0);
+@@ -40,6 +64,7 @@ int main() {
+         GGML_ASSERT(ggml_gallocr_alloc_graph(alloc, graph));
+         const size_t size = ggml_gallocr_get_buffer_size(alloc, 0);
+         GGML_ASSERT(up->data == down->data && down->data == region->data);
++        check_shadow(up);
+         moe_partial_down p;
+         p.dst = down;
+         GGML_ASSERT(!ggml_gallocr_copy_tail(alloc, graph, up, region, &p.tail));
+@@ -60,6 +85,7 @@ int main() {
+             std::copy_n(host, got.size(), expected.begin());
+             const size_t start = (uint8_t *) p.tail.data - (uint8_t *) up->data;
+             GGML_ASSERT(start >= ggml_nbytes(up) + 512 && start >= ggml_backend_buffer_get_alloc_size(up->buffer, up));
++            const size_t before = in_place;
+             for (size_t i = 0; i < p.ids.size(); ++i) {
+                 const size_t off = p.offset + i*es;
+                 auto src = host + (8 << 20) + p.ids[i]*es;
+@@ -79,7 +105,9 @@ int main() {
+                 ggml_backend_tensor_get(region, got.data(), 0, got.size());
+                 GGML_ASSERT(got == expected);
+             }
+-            p.relocate(compute);
++            size_t relocated = 0;
++            p.relocate(compute, &relocated);
++            GGML_ASSERT(relocated == (p.ids.size() - (in_place - before))*es);
+             for (int e = 0; e < 128; ++e) {
+                 if (!p.staged[e]) {
+                     ggml_backend_tensor_set_async(compute, down, host + (8 << 20) + e*es, e*es, es);

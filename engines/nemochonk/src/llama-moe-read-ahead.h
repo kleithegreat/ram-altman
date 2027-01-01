@@ -58,6 +58,8 @@ struct moe_read_ahead {
         request              req;
         int64_t              used; // last call that needs or expects the data
         piece                kept; // while uploading, if it has a copy to make
+        bool                 predicted = false;
+        int64_t              demand_us = 0; // enqueue time, then latency when the worker finishes
     };
 
     ggml_backend_buffer_ptr buf;
@@ -70,6 +72,19 @@ struct moe_read_ahead {
 
     size_t  n_ahead = 0, n_late = 0, n_miss = 0, bytes = 0; // read before use, still being read, not guessed
     int64_t t_wait = 0;
+
+    static bool stats_requested() {
+        const char * env = getenv("LLAMA_MOE_CACHE_RA_STATS");
+        return env && strcmp(env, "1") == 0;
+    }
+
+    const bool stats_enabled = stats_requested();
+    struct counters {
+        size_t retire_calls = 0, free_starve_count = 0;
+        size_t demand_reads = 0, predicted_reads = 0, stale_reads = 0;
+        int64_t retire_wait_us = 0, free_starve_us = 0, demand_cv_wait_us = 0;
+        int64_t demand_latency_us = 0, adopt_wait_us = 0;
+    } stats;
 
     std::vector<std::thread> workers;
     std::mutex mutex; // the states and the queues
@@ -166,6 +181,9 @@ struct moe_read_ahead {
             const request r = s.req;
             lock.unlock();
             const bool res = read(r, s.data);
+            if (stats_enabled && !s.predicted) {
+                s.demand_us = ggml_time_us() - s.demand_us;
+            }
             lock.lock();
             s.state = res ? SLOT_READ : SLOT_FAILED;
             cv_done.notify_all();
@@ -176,6 +194,15 @@ struct moe_read_ahead {
         slots[i].req  = r;
         slots[i].used = n_call;
         at[r.key()]   = i;
+        if (stats_enabled) {
+            slots[i].predicted = !now;
+            if (now) {
+                slots[i].demand_us = ggml_time_us();
+                ++stats.demand_reads;
+            } else {
+                ++stats.predicted_reads;
+            }
+        }
         {
             std::lock_guard<std::mutex> lock(mutex);
             slots[i].state = SLOT_READING;
@@ -185,10 +212,19 @@ struct moe_read_ahead {
     }
 
     // wait for the oldest upload and free its slot
-    int32_t retire() {
+    int32_t retire(bool adopting = false) {
         const int32_t i = uploading.front();
         uploading.pop_front();
+        const int64_t start = stats_enabled ? ggml_time_us() : 0;
         ggml_backend_event_synchronize(slots[i].event);
+        if (stats_enabled) {
+            const int64_t wait = ggml_time_us() - start;
+            ++stats.retire_calls;
+            stats.retire_wait_us += wait;
+            if (adopting) {
+                stats.adopt_wait_us += wait;
+            }
+        }
         if (piece & p = slots[i].kept; p.keep != nullptr) {
             memcpy(p.keep, slots[i].data + p.skew, p.n);
             p.keep = nullptr;
@@ -200,7 +236,7 @@ struct moe_read_ahead {
     // make the copies with this tag, or all of them
     void settle(int32_t tag = -1) {
         while (std::any_of(uploading.begin(), uploading.end(), [&](int32_t i) { return slots[i].kept.keep != nullptr && (tag < 0 || slots[i].kept.tag == tag); })) {
-            retire();
+            retire(true);
         }
     }
 
@@ -233,7 +269,12 @@ struct moe_read_ahead {
                     slots[old].state = SLOT_FREE;
                     return old;
                 }
+                const int64_t start = stats_enabled ? ggml_time_us() : 0;
                 cv_done.wait(lock);
+                if (stats_enabled) {
+                    stats.free_starve_us += ggml_time_us() - start;
+                    ++stats.free_starve_count;
+                }
             }
         }
     }
@@ -278,6 +319,12 @@ struct moe_read_ahead {
             const piece & p = pieces[i];
             slot & s = slots[slot_of[i]];
             at.erase(p.req.key());
+            if (stats_enabled) {
+                if (!s.predicted) {
+                    stats.demand_latency_us += s.demand_us;
+                }
+                s.predicted = false;
+            }
             if (res) {
                 ggml_backend_tensor_set_async(backend, p.dst, s.data + p.skew, p.dst_offs, p.n);
                 ggml_backend_event_record(s.event, backend);
@@ -293,7 +340,11 @@ struct moe_read_ahead {
                 ggml_backend_tensor_set_async(backend, p.dst, p.src, p.dst_offs, p.n);
                 s.state = SLOT_FREE;
                 if (p.keep != nullptr) {
+                    const int64_t start = stats_enabled ? ggml_time_us() : 0;
                     ggml_backend_synchronize(backend);
+                    if (stats_enabled) {
+                        stats.adopt_wait_us += ggml_time_us() - start;
+                    }
                     memcpy(p.keep, p.src, p.n);
                 }
             }
@@ -352,6 +403,7 @@ struct moe_read_ahead {
                         }
                     }
                     if (ready_idx == pending.size()) {
+                        const int64_t start = stats_enabled ? ggml_time_us() : 0;
                         cv_done.wait(lock, [&] {
                             for (size_t k = 0; k < pending.size(); ++k) {
                                 if (slots[slot_of[pending[k]]].state != SLOT_READING) {
@@ -362,6 +414,9 @@ struct moe_read_ahead {
                             }
                             return false;
                         });
+                        if (stats_enabled) {
+                            stats.demand_cv_wait_us += ggml_time_us() - start;
+                        }
                     }
                     t_wait += ggml_time_us() - t0;
                 }
@@ -401,7 +456,11 @@ struct moe_read_ahead {
                 {
                     const int64_t t0 = ggml_time_us();
                     std::unique_lock<std::mutex> lock(mutex);
+                    const int64_t start = stats_enabled && s.state == SLOT_READING ? ggml_time_us() : 0;
                     cv_done.wait(lock, [&] { return s.state != SLOT_READING; });
+                    if (start) {
+                        stats.demand_cv_wait_us += ggml_time_us() - start;
+                    }
                     res = s.state == SLOT_READ;
                     t_wait += ggml_time_us() - t0;
                 }
@@ -435,6 +494,10 @@ struct moe_read_ahead {
     }
 
     void forget(int32_t i) {
+        if (stats_enabled && slots[i].predicted) {
+            ++stats.stale_reads;
+            slots[i].predicted = false;
+        }
         const auto it = at.find(slots[i].req.key());
         if (it != at.end() && it->second == i) {
             at.erase(it);
@@ -460,6 +523,10 @@ struct moe_read_ahead {
                 return std::none_of(slots.begin(), slots.end(), [](const slot & s) { return s.state == SLOT_READING; });
             });
             for (slot & s : slots) {
+                if (stats_enabled && s.predicted) {
+                    ++stats.stale_reads;
+                    s.predicted = false;
+                }
                 s.state = SLOT_FREE;
                 s.used  = 0;
             }
