@@ -137,6 +137,8 @@ def report_warm(path, record, text, raw, log):
     decode_offset = len(decode) - total_turns
     rows = []
     offset = prefix_evals
+    d_pad = max(0, prefix_evals - decode_offset)
+    d_slice = [("0", "0")] * d_pad + decode
     for entry in record["seeds"]:
         seed = entry["seed"]
         turns = [dict(t, seed=seed) for t in entry["turns"]]
@@ -145,9 +147,7 @@ def report_warm(path, record, text, raw, log):
         row["sampling"] = dict(entry["sampling"])
         row["mode"] = "warm_multi_seed"
         # Align decode array when n_predict=0 prefix import emits no eval time line.
-        p_slice = prompt
-        d_slice = ([("0", "0")] * (offset - decode_offset) + decode) if decode_offset < offset else decode
-        row["turns"] = _check_turns(path, record, turns, text, p_slice, d_slice, turn_cache, offset, check, warm_first=True)
+        row["turns"] = _check_turns(path, record, turns, text, prompt, d_slice, turn_cache, offset, check, warm_first=True)
         rows.append(row)
         offset += len(turns)
     return rows

@@ -447,6 +447,7 @@ def main():
         options.extend(["--host-pool", a.host_pool])
     if a.width:
         options.extend(["--width", str(a.width)])
+    slot_dir = None
     slot_args = []
     if a.seeds:
         slot_dir = (a.slot_cache or (a.out / "slot_cache")).resolve()
@@ -466,6 +467,8 @@ def main():
     if a.seeds:
         record["mode"] = "warm_multi_seed"
     a.out.mkdir(parents=True, exist_ok=False, mode=0o700)
+    if slot_dir is not None:
+        slot_dir.mkdir(parents=True, exist_ok=True)
 
     def save():
         tmp = a.out / "record.tmp"
