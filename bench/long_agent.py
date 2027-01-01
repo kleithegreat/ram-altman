@@ -409,7 +409,7 @@ def main():
     ap.add_argument("--use-long", action="store_true", help="launch server with --long")
     ap.add_argument("--quant", choices=REVISIONS, default="UD-Q2_K_XL")
     ap.add_argument("--host-pool", help="control: auto, off or fixed MiB")
-    ap.add_argument("--width", type=int, choices=(256, 512, 1024, 1536, 2048, 2560, 3072, 4096, 5120, 6144, 8192), help="control: prompt batch width without --budget")
+    ap.add_argument("--width", type=int, choices=(256, 512, 768, 1024, 1536, 1792, 2048, 2560, 2816, 3072, 3584, 4096, 4608, 5120, 6144, 8192), help="control: prompt batch width without --budget")
     ap.add_argument("--monitor", action="store_true", help="sample outside CPU and memory every five seconds")
     ap.add_argument("--max-power-w", type=int, default=180, help="require this GPU power ceiling or lower")
     ap.add_argument("--cpu-power", action="store_true", help="also log CPU package power")
