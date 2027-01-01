@@ -1,0 +1,703 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Fri, 1 Jan 2027 05:03:16 -0500
+Subject: [PATCH] expert cache: stage selected down experts in unused copy
+ space
+
+On overlap=1, expose a byte tensor only between consecutive owners of the same fixed region, past backend padding and the MMQ guard. Prefer pinned hits and use selected IDs for down read-ahead. Join the copy stream after the up product, then relocate in ascending order. Drain unconsumed uploads on graph exit. LLAMA_MOE_CACHE_PARTIAL_DOWN=0 disables this path.
+
+RTX 3080, GSQ-RCO-IQ2_S e9144389, Q8_0 KV, 524288/6144, 768 MiB cache, 22528 MiB pool, 375801 prompt tokens: off/on/on/off 187.699/178.342/178.366/187.965 s, 591 MiB minimum free in each. Both parity turns matched exactly at overlap 1 and 2, including a separate cancellation and checkpoint replay check.
+
+Build tests/test-moe-partial.cpp with C++17, include src, ggml/include and ggml/src, link ggml-base, ggml and ggml-cuda. The failed allocation messages in this test are injected.
+
+Assisted-by: GPT-6.3 Astra
+
+diff --git a/ggml/include/ggml-copy-tail.h b/ggml/include/ggml-copy-tail.h
+new file mode 100644
+index 0000000..4459e2f
+--- /dev/null
++++ b/ggml/include/ggml-copy-tail.h
+@@ -0,0 +1,19 @@
++#pragma once
++
++#include "ggml-backend.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// A byte tensor in a fixed copy region, valid until the next owner starts writing.
++GGML_API bool ggml_gallocr_copy_tail(ggml_gallocr_t alloc, const struct ggml_cgraph * graph,
++        const struct ggml_tensor * current, const struct ggml_tensor * next, struct ggml_tensor * tail);
++
++// Only for consecutive splits on one backend with a single copy.
++GGML_API struct ggml_tensor * ggml_backend_sched_copy_tail(ggml_backend_sched_t sched, const struct ggml_cgraph * split,
++        const struct ggml_tensor * current, const struct ggml_tensor * next_weight, struct ggml_tensor * tail);
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/ggml/src/ggml-alloc.c b/ggml/src/ggml-alloc.c
+index dec71b8..4682c0e 100644
+--- a/ggml/src/ggml-alloc.c
++++ b/ggml/src/ggml-alloc.c
+@@ -1,4 +1,5 @@
+ #include "ggml-alloc.h"
++#include "ggml-copy-tail.h"
+ #include "ggml-backend-impl.h"
+ #include "ggml.h"
+ #include "ggml-impl.h"
+@@ -478,6 +479,7 @@ struct hash_node {
+     struct buffer_address addr;
+     bool allocated;
+     bool copy; // weight copy that the scheduler added
++    bool region_copy;
+ };
+ 
+ struct tensor_alloc {
+@@ -491,6 +493,7 @@ struct leaf_alloc {
+ };
+ 
+ struct node_alloc {
++    bool region_copy;
+     struct tensor_alloc dst;
+     struct tensor_alloc src[GGML_MAX_SRC];
+ };
+@@ -796,7 +799,8 @@ static void ggml_gallocr_allocate_node(ggml_gallocr_t galloc, struct ggml_tensor
+         struct ggml_dyn_tallocr * alloc = galloc->buf_tallocs[buffer_id];
+         size_t size = ggml_backend_buft_get_alloc_size(galloc->bufts[buffer_id], node);
+         hn->buffer_id = buffer_id;
+-        hn->addr = ggml_gallocr_is_region_copy(galloc, node, buffer_id) ?
++        hn->region_copy = ggml_gallocr_is_region_copy(galloc, node, buffer_id);
++        hn->addr = hn->region_copy ?
+             ggml_gallocr_region_alloc(galloc, node, buffer_id) : ggml_dyn_tallocr_alloc(alloc, size, node);
+     }
+ }
+@@ -999,6 +1003,7 @@ static bool ggml_gallocr_reserve_n_impl(
+     for (int i = 0; i < graph->n_nodes; i++) {
+         struct ggml_tensor * node = graph->nodes[i];
+         struct node_alloc * node_alloc = &galloc->node_allocs[i];
++        node_alloc->region_copy = false;
+         if (node->view_src || node->data) {
+             node_alloc->dst.buffer_id = -1;
+             node_alloc->dst.addr = GGML_BUFFER_ADDRESS_INVALID;
+@@ -1008,6 +1013,7 @@ static bool ggml_gallocr_reserve_n_impl(
+             node_alloc->dst.buffer_id = hn->buffer_id;
+             node_alloc->dst.addr = hn->addr;
+             node_alloc->dst.size_max  = ggml_backend_buft_get_alloc_size(galloc->bufts[hn->buffer_id], node);
++            node_alloc->region_copy = hn->region_copy;
+         }
+         for (int j = 0; j < GGML_MAX_SRC; j++) {
+             struct ggml_tensor * src = node->src[j];
+@@ -1265,6 +1271,57 @@ bool ggml_gallocr_alloc_graph(ggml_gallocr_t galloc, struct ggml_cgraph * graph)
+     return true;
+ }
+ 
++bool ggml_gallocr_copy_tail(ggml_gallocr_t galloc, const struct ggml_cgraph * graph,
++        const struct ggml_tensor * current, const struct ggml_tensor * next, struct ggml_tensor * tail) {
++    if (!ggml_gallocr_can_reuse(galloc) || graph->n_nodes != galloc->n_nodes || !current->buffer ||
++            current->buffer != next->buffer || current->data != next->data || current->view_src || next->view_src) {
++        return false;
++    }
++    const struct tensor_alloc * owner = NULL;
++    for (int i = 0; i < graph->n_nodes; ++i) {
++        const struct node_alloc * node = &galloc->node_allocs[i];
++        if (!node->region_copy) {
++            continue;
++        }
++        const struct tensor_alloc * a = &node->dst;
++        if (!owner) {
++            if (graph->nodes[i] == current) {
++                owner = a;
++            }
++            continue;
++        }
++        if (a->buffer_id != owner->buffer_id || a->addr.chunk != owner->addr.chunk || a->addr.offset != owner->addr.offset) {
++            continue;
++        }
++        struct vbuffer * buf = galloc->buffers[a->buffer_id];
++        if (graph->nodes[i] != next || !buf || buf->chunks[a->addr.chunk] != current->buffer ||
++                (char *) ggml_backend_buffer_get_base(current->buffer) + a->addr.offset != current->data) {
++            return false;
++        }
++        // Protect both backend row padding and the MMQ guard at the end of the last expert.
++        const size_t start = GGML_PAD(MAX(ggml_backend_buffer_get_alloc_size(current->buffer, current),
++                                         ggml_nbytes(current) + 512), ggml_backend_buffer_get_alignment(current->buffer));
++        if (start >= galloc->copy_max || ggml_backend_buffer_get_alloc_size(next->buffer, next) > galloc->copy_max ||
++                a->addr.offset > ggml_backend_buffer_get_size(current->buffer) ||
++                galloc->copy_max > ggml_backend_buffer_get_size(current->buffer) - a->addr.offset) {
++            return false;
++        }
++        memset(tail, 0, sizeof(*tail));
++        tail->type = GGML_TYPE_I8;
++        tail->ne[0] = galloc->copy_max - start;
++        tail->nb[0] = 1;
++        for (int j = 1; j < GGML_MAX_DIMS; ++j) {
++            tail->ne[j] = 1;
++            tail->nb[j] = tail->ne[0];
++        }
++        if (ggml_backend_buffer_get_alloc_size(current->buffer, tail) > galloc->copy_max - start) {
++            return false;
++        }
++        return ggml_backend_tensor_alloc(current->buffer, tail, (char *) current->data + start) == GGML_STATUS_SUCCESS;
++    }
++    return false;
++}
++
+ size_t ggml_gallocr_get_buffer_size(ggml_gallocr_t galloc, int buffer_id) {
+     GGML_ASSERT(buffer_id >= 0 && buffer_id < galloc->n_buffers);
+ 
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 54fae2c..5579eb2 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -11,6 +11,7 @@
+ #include "ggml-backend.h"
+ #include "ggml-backend-impl.h"
+ #include "ggml-alloc.h"
++#include "ggml-copy-tail.h"
+ #include "ggml-impl.h"
+ 
+ #include <assert.h>
+@@ -1334,6 +1335,33 @@ static bool ggml_backend_sched_is_host_weight(const struct ggml_tensor * t) {
+         ggml_backend_buffer_is_host(buf);
+ }
+ 
++struct ggml_tensor * ggml_backend_sched_copy_tail(ggml_backend_sched_t sched, const struct ggml_cgraph * split,
++        const struct ggml_tensor * current, const struct ggml_tensor * next_weight, struct ggml_tensor * tail) {
++    if (sched->n_copies != 1 || !ggml_backend_sched_can_reuse(sched) || sched->callback_eval) {
++        return nullptr;
++    }
++    for (int i = 0; i + 1 < sched->n_splits; ++i) {
++        if (&sched->splits[i].graph != split) {
++            continue;
++        }
++        const auto & next = sched->splits[i + 1];
++        if (next.backend_id != sched->splits[i].backend_id || next.graph.n_nodes == 0) {
++            return nullptr;
++        }
++        for (int j = 0; j < next.n_inputs; ++j) {
++            const auto & input = next.inputs[j];
++            if (input.tensor == next_weight && ggml_backend_sched_split_input_requires_copy(sched, &input) &&
++                    next.graph.nodes[0]->op == GGML_OP_MUL_MAT_ID && next.graph.nodes[0]->src[0] == input.copy &&
++                    next.graph.nodes[0]->src[2] == split->nodes[0]->src[2] &&
++                    ggml_gallocr_copy_tail(sched->galloc, &sched->graph, current, input.copy, tail)) {
++                return input.copy;
++            }
++        }
++        break;
++    }
++    return nullptr;
++}
++
+ static void ggml_backend_sched_graph_inputs_grow(ggml_backend_sched_t sched) {
+     int new_cap = GGML_SCHED_MAX_SPLIT_INPUTS;
+     if (sched->graph_inputs_capacity > 0) {
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 75fa138..b640e14 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -3578,6 +3578,9 @@ ggml_status llama_context::graph_compute(
+     copy_experts.reset();
+ 
+     auto status = ggml_backend_sched_graph_compute_async(sched.get(), gf);
++    if (moe_cache) {
++        moe_cache->discard_partial();
++    }
+     if (status != GGML_STATUS_SUCCESS) {
+         LLAMA_LOG_ERROR("%s: ggml_backend_sched_graph_compute_async failed with error %d\n", __func__, status);
+     }
+@@ -3610,7 +3613,9 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+     // the split may still use the memory of the copy
+     if (!early) {
+         up = backend;
+-        ggml_backend_synchronize(backend);
++        if (!lctx->moe_cache || !lctx->moe_cache->consume_partial(backend, dst)) {
++            ggml_backend_synchronize(backend);
++        }
+     }
+ 
+     auto & st = lctx->copy_experts;
+@@ -3696,6 +3701,9 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+     }
+ 
+     if (lctx->moe_cache) {
++        if (early) {
++            lctx->moe_cache->plan_partial(lctx->sched.get(), graph, dst, st.used);
++        }
+         lctx->moe_cache->flush_uploads(backend, up, ids->ne[1]);
+     }
+     if (early) {
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index bc23448..43793fc 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -7,8 +7,10 @@
+ #include "llama-mmap.h"
+ #include "llama-model.h"
+ #include "llama-moe-host-pool.h"
++#include "llama-moe-partial.h"
+ #include "llama-moe-read-ahead.h"
+ 
++#include "ggml-copy-tail.h"
+ #include "ggml.h"
+ #include "ggml-cpp.h"
+ #include "ggml-cpu.h"
+@@ -1283,6 +1285,7 @@ struct llama_moe_cache::impl {
+         size_t  ra_ahead        = 0;
+         size_t  ra_late         = 0;
+         size_t  ra_miss         = 0;
++        size_t  staged_bytes    = 0;
+         int64_t ra_t_wait       = 0;
+         int64_t borrow_fills    = 0;
+     };
+@@ -1348,6 +1351,23 @@ struct llama_moe_cache::impl {
+     std::vector<moe_cache_reader::range> uploads_pool; // from the pool, for large batches
+     std::vector<uint8_t> staging; // see read_upload
+ 
++    bool partial_down = false;
++    size_t staged_bytes = 0;
++    struct partial_plan : moe_partial_down {
++        device * dev = nullptr;
++        std::vector<const uint8_t *> pinned;
++        std::vector<moe_read_ahead::request> exact;
++        std::vector<moe_read_ahead::piece> misses;
++        bool moved = false;
++    } partial;
++
++    void discard_partial() {
++        if (partial.dev) {
++            ggml_backend_synchronize(partial.dev->copy_backend.get());
++            partial = {};
++        }
++    }
++
+     void drain_pinned_ids(device & dev) {
+         if (!dev.ids_in_flight) {
+             return;
+@@ -1481,7 +1501,9 @@ struct llama_moe_cache::impl {
+         size_t il = upload_il, ip = upload_ip + 1;
+         for (size_t n = 0; n <= layers.size() && res.size() < read_ahead->slots.size(); ++n) {
+             for (; ip < expected[il].size(); ++ip) {
+-                res.insert(res.end(), expected[il][ip].begin(), expected[il][ip].end());
++                const auto & reads = partial.dev && il == (size_t) early_il && ip == 1 && n == 0 ?
++                    partial.exact : expected[il][ip];
++                res.insert(res.end(), reads.begin(), reads.end());
+             }
+             il = (il + 1) % layers.size();
+             ip = 0;
+@@ -1848,6 +1870,8 @@ struct llama_moe_cache::impl {
+             trace_split_dma = env_split_dma_trace != nullptr && strcmp(env_split_dma_trace, "1") == 0;
+             const char * env_early = getenv("LLAMA_MOE_CACHE_EARLY_UPLOAD");
+             n_early = use_async && env_early != nullptr ? atoi(env_early) : 0;
++            const char * env_partial = getenv("LLAMA_MOE_CACHE_PARTIAL_DOWN");
++            partial_down = n_early == 1 && (!env_partial || atoi(env_partial) != 0);
+             const char * env_bulk_min = getenv("LLAMA_MOE_CACHE_BULK_MIN_TOKENS");
+             if (env_bulk_min != nullptr && *env_bulk_min != '\0') {
+                 bulk_min_tokens = std::max<int64_t>(64, atoll(env_bulk_min));
+@@ -2679,6 +2703,7 @@ struct llama_moe_cache::impl {
+     }
+ 
+     ~impl() {
++        discard_partial();
+         drain_all_pinned_ids();
+         discard_down_wait();
+         release_ring_if_borrowed();
+@@ -3395,7 +3420,96 @@ struct llama_moe_cache::impl {
+         return early_il == b->il && layers[b->il].early == selected && b->ip < n_early ? d->copy_backend.get() : nullptr;
+     }
+ 
++    void plan_partial(ggml_backend_sched_t sched, ggml_cgraph * split, ggml_tensor * dst, const std::vector<bool> & used) {
++        if (!partial_down || early_il < 0 || !pool || !reader || !read_ahead || !read_ahead->ok ||
++                pool->class_of[early_il] < 0 || partial.dev) {
++            return;
++        }
++        const layer & l = layers[early_il];
++        const group & g = groups[l.ig];
++        device & dev = devices[g.id];
++        if (l.experts.size() != 2 || l.down_ip != 1 || !dev.ev_upload_down || pins.has(l.experts[1]) ||
++                ggml_backend_dev_type(ggml_backend_get_device(dev.backend)) != GGML_BACKEND_DEVICE_TYPE_GPU) {
++            return;
++        }
++        const ggml_tensor * down = l.experts[1];
++        partial_plan plan;
++        plan.dst = ggml_backend_sched_copy_tail(sched, split, dst, down, &plan.tail);
++        if (!plan.dst || down->ne[2] != (int64_t) used.size() || plan.dst->nb[2] != down->nb[2] ||
++                ggml_backend_buffer_get_alloc_size(plan.dst->buffer, plan.dst) != ggml_nbytes(plan.dst)) {
++            return;
++        }
++        const size_t cap = plan.capacity();
++        if (!cap) {
++            return;
++        }
++        const int32_t * slots = is_borrowed(l.ig) || g.dev.dev_newer ? nullptr :
++            g.lru.slot_map[l.phys_il >= 0 ? l.phys_il : early_il];
++        const size_t es = down->nb[2];
++        plan.pinned.resize(used.size());
++        std::vector<int32_t> missing;
++        for (int32_t e = 0; e < down->ne[2]; ++e) {
++            if (!used[e] || (slots && slots[e] < g.n_slots)) {
++                continue;
++            }
++            plan.pinned[e] = pool->data(early_il, e, 1);
++            if (!plan.pinned[e]) {
++                missing.push_back(e);
++            } else if (plan.ids.size() < cap) {
++                plan.ids.push_back(e);
++            }
++        }
++        std::vector<moe_read_ahead::piece> pieces;
++        for (int32_t e : missing) {
++            pieces.clear();
++            if (!ahead_pieces({ nullptr, e*es, (const uint8_t *) down->data + e*es, es }, es, pieces)) {
++                return;
++            }
++            for (const auto & p : pieces) {
++                plan.exact.push_back(p.req);
++            }
++            if (plan.ids.size() < cap) {
++                plan.ids.push_back(e);
++                plan.misses.insert(plan.misses.end(), pieces.begin(), pieces.end());
++            }
++        }
++        if (!plan.ids.empty()) {
++            plan.pack();
++            plan.dev = &dev;
++            partial = std::move(plan);
++        }
++    }
++
++    void stage_partial() {
++        auto & p = partial;
++        ggml_backend_t stream = p.dev->copy_backend.get();
++        const size_t es = p.dst->nb[2];
++        for (size_t i = 0; i < p.ids.size(); ++i) {
++            if (const uint8_t * src = p.pinned[p.ids[i]]) {
++                ggml_backend_tensor_set_async(stream, &p.tail, src, p.offset + i*es, es);
++            }
++        }
++        if (!p.misses.empty()) {
++            upload_il = early_il;
++            upload_ip = 1;
++            keep_adopted(p.misses);
++            for (auto & piece : p.misses) {
++                const auto pos = std::lower_bound(p.ids.begin(), p.ids.end(), (int32_t) (piece.dst_offs/es));
++                piece.dst = &p.tail;
++                piece.dst_offs = p.offset + (pos - p.ids.begin())*es + piece.dst_offs%es;
++            }
++            p.exact.erase(p.exact.begin(), p.exact.begin() + p.misses.size());
++            upload_ip = 0;
++            read_ahead->upload(stream, p.misses, expected_reads());
++        }
++        ggml_backend_event_record(p.dev->ev_upload_down.get(), stream);
++        staged_bytes += p.ids.size()*es;
++    }
++
+     int64_t copy_experts(ggml_backend_t backend, ggml_backend_t up, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last) {
++        if (partial.moved && partial.dst == dst && partial.staged[e]) {
++            return 1;
++        }
+         const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
+         if (it_dev == devices.end()) {
+             return 0;
+@@ -4310,6 +4424,7 @@ struct llama_moe_cache::impl {
+             return;
+         }
+         turn_snapshot cur;
++        cur.staged_bytes = staged_bytes;
+         cur.small_hits     = stats_small.hits;
+         cur.small_misses   = stats_small.misses;
+         cur.small_bytes    = stats_small.bytes;
+@@ -4350,17 +4465,18 @@ struct llama_moe_cache::impl {
+         const size_t  d_ra_miss         = cur.ra_miss         - last_turn.ra_miss;
+         const int64_t d_ra_t_wait       = cur.ra_t_wait       - last_turn.ra_t_wait;
+         const int64_t d_borrow_fills    = cur.borrow_fills    - last_turn.borrow_fills;
++        const size_t d_staged_bytes = cur.staged_bytes - last_turn.staged_bytes;
+         last_turn = cur;
+         const size_t d_small_n   = d_small_hits + d_small_misses;
+         const double d_small_pct = d_small_n > 0 ? 100.0 * d_small_hits / d_small_n : 0.0;
+         const double d_wait_us   = d_pool_read > 0 ? (double) d_pool_t_read / d_pool_read : 0.0;
+         LLAMA_LOG_INFO(
+-            "llama_moe_cache: turn: small hits=%zu misses=%zu (%.2f%%) up=%.2fMiB | pool hit=%zu read=%zu (%.2fMiB, %.1fus/r) ring=%zu | prefetch=%zu used=%zu wasted=%zu (%.2fMiB) | ra ahead=%zu late=%zu miss=%zu wait=%.1fms | borrow_fills=%lld\n",
++            "llama_moe_cache: turn: small hits=%zu misses=%zu (%.2f%%) up=%.2fMiB | pool hit=%zu read=%zu (%.2fMiB, %.1fus/r) ring=%zu | prefetch=%zu used=%zu wasted=%zu (%.2fMiB) | ra ahead=%zu late=%zu miss=%zu wait=%.1fms | borrow_fills=%lld staged_down=%.2fMiB\n",
+             d_small_hits, d_small_misses, d_small_pct, d_small_bytes / 1048576.0,
+             d_pool_hit, d_pool_read, d_pool_bytes / 1048576.0, d_wait_us, pool ? pool->n_ring_slots : (size_t) 0,
+             d_prefetched, d_prefetch_used, d_prefetch_wasted, d_prefetch_bytes / 1048576.0,
+             d_ra_ahead, d_ra_late, d_ra_miss, d_ra_t_wait / 1e3,
+-            (long long) d_borrow_fills);
++            (long long) d_borrow_fills, d_staged_bytes / 1048576.0);
+     }
+ 
+     void log_stats() const {
+@@ -4720,6 +4836,32 @@ void llama_moe_cache::early_end(ggml_backend_t backend) {
+     auto * d = pimpl->find_device(backend);
+     ggml_backend_event_record(d->ev_upload.get(), d->copy_backend.get());
+     ggml_backend_event_wait(backend, d->ev_upload.get());
++    if (pimpl->partial.dev) {
++        pimpl->stage_partial();
++    }
++}
++
++void llama_moe_cache::plan_partial(ggml_backend_sched_t sched, ggml_cgraph * split, ggml_tensor * dst, const std::vector<bool> & used) {
++    pimpl->plan_partial(sched, split, dst, used);
++}
++
++bool llama_moe_cache::consume_partial(ggml_backend_t backend, ggml_tensor * dst) {
++    auto & p = pimpl->partial;
++    if (!p.dev || p.dev->backend != backend || p.dst != dst) {
++        pimpl->discard_partial();
++        return false;
++    }
++    // The up product is already queued here. Join the suffix DMA before any down writes.
++    ggml_backend_event_wait(backend, p.dev->ev_upload_down.get());
++    p.relocate(backend);
++    p.moved = true;
++    pimpl->upload_il = pimpl->early_il;
++    pimpl->upload_ip = 1;
++    return true;
++}
++
++void llama_moe_cache::discard_partial() {
++    pimpl->discard_partial();
+ }
+ 
+ bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, size_t offset, size_t size) {
+@@ -4777,6 +4919,14 @@ void llama_moe_cache::flush_uploads(ggml_backend_t backend, ggml_backend_t up, i
+         pimpl->uploads.clear();
+     } else {
+         flush_pool();
++        if (pimpl->partial.dev && !pimpl->partial.moved && !pimpl->partial.exact.empty()) {
++            pimpl->upload_il = pimpl->early_il;
++            pimpl->upload_ip = 0;
++            pimpl->read_ahead->upload(up, {}, pimpl->expected_reads());
++        }
++    }
++    if (pimpl->partial.moved) {
++        pimpl->partial = {};
+     }
+     if (pimpl->adopt_il >= 0 && pimpl->upload_il == pimpl->adopt_il && pimpl->upload_ip + 1 == pimpl->pool->tensors[pimpl->adopt_il].size()) {
+         pimpl->finish_adoptions();
+diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
+index 33d2155..d8e2d77 100644
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -107,6 +107,9 @@ public:
+     ggml_backend_t early_ids(ggml_backend_t backend);
+     // the work queued on backend from here on waits for the uploads
+     void early_end(ggml_backend_t backend);
++    void plan_partial(ggml_backend_sched_t sched, ggml_cgraph * split, ggml_tensor * dst, const std::vector<bool> & used);
++    bool consume_partial(ggml_backend_t backend, ggml_tensor * dst);
++    void discard_partial();
+ 
+     // for large batches: copy the experts of w that are in the cache, starting at expert e and up to expert last, to the copy dst of w
+     // returns the number of experts copied, 0 if expert e is not in the cache
+diff --git a/src/llama-moe-partial.h b/src/llama-moe-partial.h
+new file mode 100644
+index 0000000..da98502
+--- /dev/null
++++ b/src/llama-moe-partial.h
+@@ -0,0 +1,81 @@
++#pragma once
++
++#include "ggml-backend.h"
++
++#include <algorithm>
++#include <vector>
++
++struct moe_partial_down {
++    ggml_tensor tail = {};
++    ggml_tensor * dst = nullptr;
++    std::vector<int32_t> ids;
++    std::vector<bool> staged;
++    size_t offset = 0;
++
++    // Pack sorted IDs against the far end so no move can overwrite a later source.
++    size_t capacity() {
++        const size_t es = dst->nb[2];
++        const size_t start = (uint8_t *) tail.data - (uint8_t *) dst->data;
++        size_t end = start + ggml_nbytes(&tail);
++        const size_t align = ggml_backend_buffer_get_alignment(tail.buffer);
++        if (es && es % align == 0) {
++            end -= end % align;
++        }
++        if (end < ggml_nbytes(dst) || es == 0 || !ggml_is_contiguous(dst) || dst->ne[3] != 1) {
++            return 0;
++        }
++        if (end - ggml_nbytes(dst) < es) {
++            end = ggml_nbytes(dst); // last slot is either in place or at least one expert away
++        }
++        offset = end > start ? end - start : 0;
++        return offset/es;
++    }
++
++    void pack() {
++        std::sort(ids.begin(), ids.end());
++        staged.assign(dst->ne[2], false);
++        for (int32_t e : ids) {
++            staged[e] = true;
++        }
++        offset -= ids.size()*dst->nb[2];
++    }
++
++    static ggml_tensor bytes(ggml_tensor * base, size_t off, size_t n) {
++        GGML_ASSERT(off <= ggml_nbytes(base) && n <= ggml_nbytes(base) - off);
++        ggml_tensor t = {};
++        t.type = GGML_TYPE_I8;
++        t.ne[0] = n;
++        t.nb[0] = 1;
++        for (int j = 1; j < GGML_MAX_DIMS; ++j) {
++            t.ne[j] = 1;
++            t.nb[j] = n;
++        }
++        t.view_src = base;
++        t.view_offs = off;
++        t.buffer = base->buffer;
++        t.data = (uint8_t *) base->data + off;
++        return t;
++    }
++
++    void relocate(ggml_backend_t backend) {
++        const size_t es = dst->nb[2];
++        for (size_t i = 0; i < ids.size();) {
++            const size_t from = offset + i*es;
++            const size_t to = ids[i]*es;
++            const auto gap = (uint8_t *) tail.data + from - ((uint8_t *) dst->data + to);
++            if (gap == 0) {
++                ++i;
++                continue;
++            }
++            GGML_ASSERT(gap > 0 && (size_t) gap >= es);
++            size_t n = 1;
++            while (i + n < ids.size() && n < (size_t) gap/es && ids[i + n] == ids[i] + (int32_t) n) {
++                ++n;
++            }
++            auto src_view = bytes(&tail, from, n*es);
++            auto dst_view = bytes(dst, to, n*es);
++            ggml_backend_tensor_copy_async(backend, backend, &src_view, &dst_view);
++            i += n;
++        }
++    }
++};
+diff --git a/tests/test-moe-partial.cpp b/tests/test-moe-partial.cpp
+new file mode 100644
+index 0000000..bb75b05
+--- /dev/null
++++ b/tests/test-moe-partial.cpp
+@@ -0,0 +1,117 @@
++#include "llama-moe-partial.h"
++#include "ggml-backend-impl.h"
++#include "ggml-copy-tail.h"
++#include "ggml-cuda.h"
++
++#include <cstdio>
++#include <random>
++
++int main() {
++    auto compute = ggml_backend_cuda_init(0);
++    auto copy = ggml_backend_cuda_init(0);
++    auto dev = ggml_backend_get_device(compute);
++    auto done = ggml_backend_event_new(dev);
++    auto mem = ggml_backend_buft_alloc_buffer(ggml_backend_dev_host_buffer_type(dev), 16 << 20);
++    auto host = (uint8_t *) ggml_backend_buffer_get_base(mem);
++    std::mt19937 rng(39);
++    for (int i = 0; i < 16 << 20; ++i) {
++        host[i] = rng();
++    }
++    size_t checked = 0, in_place = 0;
++    for (int width : { 64, 81, 96, 112, 128 }) {
++        auto ctx = ggml_init({ ggml_graph_overhead() + ggml_graph_overhead_custom(4, false) + 16*ggml_tensor_overhead(), nullptr, true });
++        auto graph = ggml_new_graph(ctx);
++        auto weight = [&](int cols, int rows) {
++            auto w = ggml_new_tensor_3d(ctx, GGML_TYPE_IQ2_S, cols, rows, 128);
++            ggml_graph_add_node(graph, w);
++            auto use = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);
++            use->src[0] = w;
++            ggml_graph_add_node(graph, use);
++            return w;
++        };
++        auto up = weight(768, width);
++        auto down = weight(1024, width == 81 ? 96 : 72);
++        auto region = weight(1024, 96);
++        auto buft = *ggml_backend_get_default_buffer_type(compute);
++        buft.iface.alloc_buffer = [](ggml_backend_buffer_type_t type, size_t n) {
++            return ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(type->device), n);
++        };
++        auto alloc = ggml_gallocr_new(&buft);
++        GGML_ASSERT(ggml_gallocr_alloc_graph(alloc, graph));
++        const size_t size = ggml_gallocr_get_buffer_size(alloc, 0);
++        GGML_ASSERT(up->data == down->data && down->data == region->data);
++        moe_partial_down p;
++        p.dst = down;
++        GGML_ASSERT(!ggml_gallocr_copy_tail(alloc, graph, up, region, &p.tail));
++        const bool available = ggml_gallocr_copy_tail(alloc, graph, up, down, &p.tail);
++        GGML_ASSERT(available == (width != 128));
++        const size_t es = down->nb[2];
++        std::vector<uint8_t> got(ggml_nbytes(region)), expected(got.size());
++        for (int it = 0; available && it < 32; ++it) {
++            const size_t cap = p.capacity();
++            p.ids.clear();
++            for (int e = 127; e >= 0 && p.ids.size() < cap; --e) {
++                if (it == 0 || rng()%3 == 0) {
++                    p.ids.push_back(e);
++                }
++            }
++            p.pack();
++            ggml_backend_tensor_set(region, host, 0, got.size());
++            std::copy_n(host, got.size(), expected.begin());
++            const size_t start = (uint8_t *) p.tail.data - (uint8_t *) up->data;
++            GGML_ASSERT(start >= ggml_nbytes(up) + 512 && start >= ggml_backend_buffer_get_alloc_size(up->buffer, up));
++            for (size_t i = 0; i < p.ids.size(); ++i) {
++                const size_t off = p.offset + i*es;
++                auto src = host + (8 << 20) + p.ids[i]*es;
++                ggml_backend_tensor_set_async(copy, &p.tail, src, off, es);
++                std::copy_n(src, es, expected.begin() + start + off);
++                in_place += start + off == p.ids[i]*es;
++            }
++            if (it%7 == 6) {
++                ggml_backend_synchronize(copy);
++                continue;
++            }
++            ggml_backend_event_record(done, copy);
++            ggml_backend_tensor_get_async(compute, region, got.data(), 0, start);
++            ggml_backend_event_wait(compute, done);
++            if (it%2 == 0) {
++                ggml_backend_synchronize(compute);
++                ggml_backend_tensor_get(region, got.data(), 0, got.size());
++                GGML_ASSERT(got == expected);
++            }
++            p.relocate(compute);
++            for (int e = 0; e < 128; ++e) {
++                if (!p.staged[e]) {
++                    ggml_backend_tensor_set_async(compute, down, host + (8 << 20) + e*es, e*es, es);
++                }
++            }
++            ggml_backend_synchronize(compute);
++            GGML_ASSERT(std::equal(got.begin(), got.begin() + start, expected.begin()));
++            ggml_backend_tensor_get(region, got.data(), 0, got.size());
++            std::copy_n(host + (8 << 20), ggml_nbytes(down), expected.begin());
++            GGML_ASSERT(got == expected);
++            checked += p.ids.size();
++        }
++        GGML_ASSERT(size == ggml_gallocr_get_buffer_size(alloc, 0));
++        auto child = ggml_gallocr_new_child(alloc);
++        auto larger = ggml_new_graph_custom(ctx, 4, false);
++        ggml_graph_add_node(larger, ggml_new_tensor_1d(ctx, GGML_TYPE_I8, size*2));
++        // Inject a failed resize without exhausting the GPU.
++        const auto allocate = buft.iface.alloc_buffer;
++        buft.iface.alloc_buffer = [](ggml_backend_buffer_type_t, size_t) -> ggml_backend_buffer_t { return nullptr; };
++        GGML_ASSERT(!ggml_gallocr_alloc_graph(child, larger));
++        GGML_ASSERT(!ggml_gallocr_copy_tail(alloc, graph, up, down, &p.tail));
++        buft.iface.alloc_buffer = allocate;
++        GGML_ASSERT(ggml_gallocr_alloc_graph(child, larger));
++        GGML_ASSERT(!ggml_gallocr_copy_tail(alloc, graph, up, down, &p.tail));
++        ggml_gallocr_free(child);
++        ggml_gallocr_free(alloc);
++        ggml_free(ctx);
++    }
++    GGML_ASSERT(checked && in_place);
++    printf("%zu staged experts checked, %zu in-place placements; prefix, padding and suffix equal\n", checked, in_place);
++    ggml_backend_buffer_free(mem);
++    ggml_backend_event_free(done);
++    ggml_backend_free(copy);
++    ggml_backend_free(compute);
++}
