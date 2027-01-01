@@ -54,7 +54,7 @@ while (( $# )); do
             echo "--budget selects the smallest known profile for prompt + tools + output, with a conservative automatic pool (experimental)"
             echo "--plan starts the server with upstream fitting enabled; it is not a dry run"
             echo "Default model store: \$HOME/.magnitude/models/hub/models--ISTA-DASLab--NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF/ (default GSQ-RCO-IQ2_S; --quant UD-Q2_K_XL uses the unsloth store)"
-            echo "Defaults: 127.0.0.1:18080, 65536 Q8_0 KV (--long: 786432 for GSQ-RCO-IQ2_S, 720896 for --uncensored, 524288 for UD-Q2_K_XL), b/ub 4096 (--budget 32769..65536: 6144), temp 1.0, top_k 40, top_p 1.0, min_p 0.005"
+            echo "Defaults: 127.0.0.1:18080, 65536 Q8_0 KV (--long: 851968 for GSQ-RCO-IQ2_S, 720896 for --uncensored, 524288 for UD-Q2_K_XL), b/ub 4096 (--budget 32769..65536: 6144), temp 1.0, top_k 40, top_p 1.0, min_p 0.005"
             echo "Expert cache targets 9.5 GiB total VRAM including desktop; generation borrows the prompt scratch back"
             echo "Host pool: pinned memory for experts; auto takes the available memory minus 4 GiB, at most 22 GiB (20 GiB with --long), or none below 20 GiB; small pools (8192) are slower than off"
             echo "Default pool: leaves RAM_RESERVE_MIB (1792) of system memory available, 29.5 GiB in use on a 32 GB host"
@@ -71,15 +71,15 @@ QUANT=${QUANT:-GSQ-RCO-IQ2_S}
 
 if (( LONG )); then
     case "$QUANT" in
-        GSQ-RCO-IQ2_S)            CTX=786432 ;;
+        GSQ-RCO-IQ2_S)            CTX=851968 ;;
         Uncensored-GSQ-RCO-IQ2_S) CTX=720896 ;;
         *)                        CTX=524288 ;;
     esac
 fi
 
 if [[ -n "$BUDGET" ]]; then
-    if [[ ! "$BUDGET" =~ ^[1-9][0-9]{0,5}$ ]] || (( BUDGET > 786432 )); then
-        echo "--budget must be 1..786432 positions" >&2
+    if [[ ! "$BUDGET" =~ ^[1-9][0-9]{0,5}$ ]] || (( BUDGET > 851968 )); then
+        echo "--budget must be 1..851968 positions" >&2
         exit 2
     fi
     if [[ "$CTX" != 65536 || "$LONG" == 1 || -n "$WIDTH" || ! "$QUANT" =~ ^(UD-Q2_K_XL|(Uncensored-)?GSQ-RCO-IQ2_S)$ || -n "${LLAMA_MOE_CACHE_BORROW_MIB:-}" || ${#EXTRA_FLAGS[@]} != 0 ]]; then
@@ -93,7 +93,8 @@ if [[ -n "$BUDGET" ]]; then
                 exit 2 ;;
         esac
     done
-    if   (( BUDGET > 720896 )); then CTX=786432
+    if   (( BUDGET > 786432 )); then CTX=851968
+    elif (( BUDGET > 720896 )); then CTX=786432
     elif (( BUDGET > 655360 )); then CTX=720896
     elif (( BUDGET > 589824 )); then CTX=655360
     elif (( BUDGET > 524288 )); then CTX=589824

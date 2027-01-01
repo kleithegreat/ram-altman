@@ -64,10 +64,9 @@ class Sizing(unittest.TestCase):
                                   (("--quant", "UD-Q2_K_XL", "--context", "204800"), 7900, 3072),
                                   (("--quant", "UD-Q2_K_XL", "--context", "204800"), 7600, 2048),
                                   (("--quant", "UD-Q2_K_XL", "--context", "131072"), 7600, 3072),
-                                  (("--long",), 9601, 2560),
-                                  (("--long",), 9450, 2048),
-                                  (("--long",), 9200, 1024),
-                                  (("--long",), 8950, 512),
+                                  (("--long",), 9601, 1536),
+                                  (("--long",), 9450, 1024),
+                                  (("--long",), 9300, 512),
                                   (("--context", "720896"), 9601, 2048),
                                   (("--context", "720896"), 9000, 1024),
                                   (("--context", "204800"), 9601, 6144),
@@ -91,7 +90,7 @@ class Sizing(unittest.TestCase):
         self.assertIn("guess=6 prefetch=2 conf=0.75 whole=6", row.stdout)
 
     def test_long_context_caps_by_quant(self):
-        for args, ctx in ((("--long",), 786432), (("--quant", "UD-Q2_K_XL", "--long"), 524288)):
+        for args, ctx in ((("--long",), 851968), (("--quant", "UD-Q2_K_XL", "--long"), 524288)):
             row = self.serve(*args)
             self.assertEqual(row.returncode, 0, row.stderr)
             self.assertIn(f"-c {ctx} ", row.stdout)
