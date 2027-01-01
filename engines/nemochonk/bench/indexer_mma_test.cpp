@@ -145,6 +145,66 @@ static void mma(bool on) {
     GGML_ASSERT(setenv("LLAMA_NEMOCHONK_MMA_INDEXER", on ? "1" : "0", 1) == 0);
 }
 
+// Compare two CUDA libraries using the same synthetic inputs and the production score budget.
+static bool prefill_control(ggml_backend_t backend, FILE * file, bool save, int nk, int nq, bool compact) {
+    inputs x(nk, nq, compact);
+    run test(backend, x);
+    x.fill(backend);
+    ggml_backend_tensor_memset(test.scores, 0xff, 0, ggml_nbytes(test.scores));
+    test.time_us(8);
+    double us = 0, old = 0;
+    if (nk >= 65536) {
+        std::vector<double> samples;
+        for (int i = 0; i < 13; ++i) {
+            samples.push_back(test.time_us(12));
+        }
+        us = median(samples);
+    }
+    if (save) {
+        GGML_ASSERT(std::fwrite(&us, sizeof(us), 1, file) == 1);
+    } else {
+        GGML_ASSERT(std::fread(&old, sizeof(old), 1, file) == 1);
+    }
+    std::vector<float> a(8*nk), b(8*nk);
+    size_t bytes = 0, bad = 0, mask_errors = 0;
+    for (int r = 0; r < nq; r += 8) {
+        const int count = nk*std::min(8, nq - r);
+        const size_t len = count*sizeof(float);
+        ggml_backend_tensor_get(test.scores, b.data(), r*test.scores->nb[1], len);
+        if (save) {
+            GGML_ASSERT(std::fwrite(b.data(), 1, len, file) == len);
+        } else {
+            GGML_ASSERT(std::fread(a.data(), 1, len, file) == len);
+            if (std::memcmp(a.data(), b.data(), len)) {
+                for (size_t j = 0; j < len; ++j) {
+                    bytes += ((const uint8_t *) a.data())[j] != ((const uint8_t *) b.data())[j];
+                }
+            }
+        }
+        for (int row = r; row < std::min(r + 8, nq); ++row) {
+            for (int j = 0; j < nk; ++j) {
+                const int k = (row - r)*nk + j;
+                if (x.visible(row, j)) {
+                    bad += !std::isfinite(b[k]);
+                } else {
+                    mask_errors += b[k] != -INFINITY;
+                }
+            }
+        }
+    }
+    const bool ok = !bytes && !bad && !mask_errors;
+    std::printf("%s prefill %s nk=%d nq=%d diff_bytes=%zu nonfinite=%zu mask_errors=%zu",
+                ok ? "PASS" : "FAIL", compact ? "compact" : "f16", nk, nq, bytes, bad, mask_errors);
+    if (us > 0) {
+        std::printf(" test_ms=%.6f", us/1000);
+        if (!save) {
+            std::printf(" ref_ms=%.6f speedup=%.3f", old/1000, old/us);
+        }
+    }
+    std::puts("");
+    return ok;
+}
+
 static bool prefill(ggml_backend_t backend, int nk, int nq, bool compact) {
     inputs x(nk, nq, compact);
     run ref(backend, x), test(backend, x);
@@ -263,13 +323,15 @@ int main(int argc, char ** argv) {
     const bool save = argc == 3 && !std::strcmp(argv[1], "--save-decode");
     const bool check = argc == 3 && !std::strcmp(argv[1], "--check-decode");
     const bool prefill_only = argc == 2 && !std::strcmp(argv[1], "--prefill");
-    if (argc != 1 && !save && !check && !prefill_only) {
-        std::fprintf(stderr, "usage: %s [--prefill | --save-decode FILE | --check-decode FILE]\n", argv[0]);
+    const bool save_prefill = argc == 3 && !std::strcmp(argv[1], "--save-prefill");
+    const bool check_prefill = argc == 3 && !std::strcmp(argv[1], "--check-prefill");
+    if (argc != 1 && !save && !check && !prefill_only && !save_prefill && !check_prefill) {
+        std::fprintf(stderr, "usage: %s [--prefill | --save-prefill FILE | --check-prefill FILE | --save-decode FILE | --check-decode FILE]\n", argv[0]);
         return 2;
     }
     FILE * file = nullptr;
-    if (save || check) {
-        file = std::fopen(argv[2], save ? "wb" : "rb");
+    if (save || check || save_prefill || check_prefill) {
+        file = std::fopen(argv[2], save || save_prefill ? "wb" : "rb");
         GGML_ASSERT(file);
     } else if (!prefill_only) {
         // FAST_INDEXER is latched on the first dispatch, so run the vector control before initializing CUDA here.
@@ -293,13 +355,24 @@ int main(int argc, char ** argv) {
     auto * backend = ggml_backend_cuda_init(0);
     GGML_ASSERT(backend);
     bool ok = true;
-    if (file) {
+    if (save_prefill || check_prefill) {
+        for (int nq : {4, 7, 8, 14, 16, 17, 31, 33}) {
+            for (bool compact : {true, false}) {
+                ok &= prefill_control(backend, file, save_prefill, 259, nq, compact);
+            }
+        }
+        for (int nk : {65536, 131072, 204800, 393216, 524288, 786432, 851968, 917504}) {
+            ok &= prefill_control(backend, file, save_prefill, nk, llama_compact_mask::index_slice(nk), true);
+        }
+    } else if (file) {
         std::printf("decode control=%s\n", save ? "saving FAST=1" : check ? argv[2] : "FAST=0");
         ok &= decode(backend, file, save);
+    }
+    if (file) {
         GGML_ASSERT(std::fclose(file) == 0);
     }
-    if (!save && !check) {
-        for (int nk : {256, 259, 4096, 65536, 204800, 524288, 786432}) {
+    if (!save && !check && !save_prefill && !check_prefill) {
+        for (int nk : {256, 259, 4096, 65536, 204800, 524288, 786432, 851968, 917504}) {
             for (int nq : {4, 7, 8, 14, 32, 64, 128, 256}) {
                 if (nk == 259 && nq != 7 && nq != 14) {
                     continue;

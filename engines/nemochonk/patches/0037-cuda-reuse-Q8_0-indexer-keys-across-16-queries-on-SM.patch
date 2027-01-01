@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Fri, 1 Jan 2027 04:05:54 -0500
+Subject: [PATCH] cuda: reuse Q8_0 indexer keys across 16 queries on SM86
+
+Score 16 queries per 64-key tile for SM86 prefill. Keep the 8-query path for smaller batches and other GPUs. The wider tile uses 32 KiB shared memory and fits three blocks per SM without spills.
+
+On an RTX 3080, indexer time fell about 22% with byte-identical scores. Prompt time fell from 70.88 to 69.71 s at 177394 tokens (ABBA) and 193.35 to 188.04 s at 375801 tokens (one pair). Both parity turns matched exactly.
+
+Assisted-by: GPT-6.3 Astra
+
+diff --git a/ggml/src/ggml-cuda/lightning-indexer.cu b/ggml/src/ggml-cuda/lightning-indexer.cu
+index fcdde26..0715c7a 100644
+--- a/ggml/src/ggml-cuda/lightning-indexer.cu
++++ b/ggml/src/ggml-cuda/lightning-indexer.cu
+@@ -350,23 +350,25 @@ static __global__ void lightning_indexer_kernel_vec(
+ static constexpr int MMA_INDEXER_WARPS = 8;
+ static constexpr int MMA_INDEXER_KEYS = 8*MMA_INDEXER_WARPS;
+ 
+-static __global__ void __launch_bounds__(32*MMA_INDEXER_WARPS, 4) lightning_indexer_kernel_q8_0_prefill(
++template <int QUERIES>
++static __global__ void __launch_bounds__(32*MMA_INDEXER_WARPS, (QUERIES == 16 ? 3 : 4)) lightning_indexer_kernel_q8_0_prefill(
+         const float * Q, const char * K, const float * W, lightning_indexer_mask M, float * __restrict__ dst,
+         int n_batch, int n_kv, size_t nb1, size_t nbq1, size_t nbq2, size_t nbk2, size_t nbw1) {
+ #ifdef AMPERE_MMA_AVAILABLE
+     using namespace ggml_cuda_mma;
+     constexpr int row_bytes = 4*sizeof(block_q8_0);
+     static_assert(row_bytes == 136, "unexpected Q8_0 layout");
++    static_assert(QUERIES == 8 || QUERIES == 16);
+     const int tile_k = blockIdx.z*gridDim.y + blockIdx.y;
+     if (tile_k > (n_kv - 1)/MMA_INDEXER_KEYS) {
+         return;
+     }
+     const int lane = threadIdx.x;
+     const int warp = threadIdx.y;
+-    const int q0   = 8*blockIdx.x;
++    const int q0   = QUERIES*blockIdx.x;
+     const int kv0  = MMA_INDEXER_KEYS*tile_k + 8*warp;
+ 
+-    __shared__ __align__(16) half2 qs[32][64];
++    __shared__ __align__(16) half2 qs[4*QUERIES][64];
+     __shared__ __align__(16) half2 ks[MMA_INDEXER_KEYS][64];
+     auto rows = ks + 8*warp;
+     if (((uintptr_t(K) | nbk2) & 7) == 0) {
+@@ -389,18 +391,24 @@ static __global__ void __launch_bounds__(32*MMA_INDEXER_WARPS, 4) lightning_inde
+         }
+     }
+ 
+-    // One weight per lane keeps shared memory at 24 KiB per block.
+-    const int qw = min(q0 + lane/4, n_batch - 1);
+-    const float w = ((const float *) ((const char *) W + qw*nbw1))[lane%4];
++    // Each warp distributes the four head weights of eight queries across its lanes.
++    float weights[QUERIES/8];
++#pragma unroll
++    for (int i = 0; i < QUERIES/8; ++i) {
++        const int qw = min(q0 + 8*i + lane/4, n_batch - 1);
++        weights[i] = ((const float *) ((const char *) W + qw*nbw1))[lane%4];
++    }
+ 
+     // Rows r and r+8 hold heads 0/1 or 2/3 of the same query.
+ #pragma unroll
+-    for (int r = warp; r < 32; r += MMA_INDEXER_WARPS) {
++    for (int r = warp; r < 4*QUERIES; r += MMA_INDEXER_WARPS) {
+         const int q = q0 + 4*(r/16) + (r/2)%4;
+         const int h = 2*(r%2) + (r/8)%2;
+         float4 v = make_float4(0, 0, 0, 0);
+-        if (q < n_batch) {
+-            v = ((const float4 *) ((const char *) Q + q*nbq2 + h*nbq1))[lane];
++        if (QUERIES == 16 || q < n_batch) {
++            // Clamp unused rows in the wider tiles so all eight float4 loads can issue together.
++            const int src_q = QUERIES == 16 ? min(q, n_batch - 1) : q;
++            v = ((const float4 *) ((const char *) Q + src_q*nbq2 + h*nbq1))[lane];
+         }
+         alignas(8) const half2 pair[2] = {__floats2half2_rn(v.x, v.y), __floats2half2_rn(v.z, v.w)};
+         ggml_cuda_memcpy_1<8>(&qs[r][(2*lane) ^ (4*(r%8))], pair);
+@@ -432,7 +440,7 @@ static __global__ void __launch_bounds__(32*MMA_INDEXER_WARPS, 4) lightning_inde
+     }
+     __syncthreads();
+ 
+-    tile<16, 8, float> dots[2];
++    tile<16, 8, float> dots[QUERIES/4];
+ #pragma unroll
+     for (int step = 0; step < 8; ++step) {
+         // XOR each 16-byte chunk with its row to keep ldmatrix bank-conflict free.
+@@ -443,7 +451,7 @@ static __global__ void __launch_bounds__(32*MMA_INDEXER_WARPS, 4) lightning_inde
+         asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0, %1}, [%2];"
+             : "=r"(y[0]), "=r"(y[1]) : "r"(kaddr) : "memory");
+ #pragma unroll
+-        for (int g = 0; g < 2; ++g) {
++        for (int g = 0; g < QUERIES/4; ++g) {
+             tile<16, 8, half2> a;
+             const int col = (8*step + 4*(lane/16)) ^ (4*(lane%8));
+             const unsigned addr = ggml_cuda_cvta_generic_to_shared(&qs[16*g + lane%16][col]);
+@@ -458,9 +466,10 @@ static __global__ void __launch_bounds__(32*MMA_INDEXER_WARPS, 4) lightning_inde
+     const bool odd = (lane & 4) != 0;
+     const int kv = kv0 + 2*(lane%4) + int(odd);
+ #pragma unroll
+-    for (int g = 0; g < 2; ++g) {
+-        const int t = 4*g + lane/8;
+-        const int q = q0 + t;
++    for (int g = 0; g < QUERIES/4; ++g) {
++        const int t = 4*(g%2) + lane/8;
++        const int q = q0 + 4*g + lane/8;
++        const float w = weights[g/2];
+         const float * d = dots[g].x;
+         const float peer0 = __shfl_xor_sync(0xffffffffu, odd ? d[0] : d[1], 4);
+         const float peer1 = __shfl_xor_sync(0xffffffffu, odd ? d[2] : d[3], 4);
+@@ -764,11 +773,13 @@ void ggml_cuda_lightning_indexer(ggml_backend_cuda_context & ctx, ggml_tensor *
+         const char * value = std::getenv("LLAMA_NEMOCHONK_MMA_INDEXER");
+         if (!value || std::strcmp(value, "0") != 0) {
+             // Adjacent blocks share keys in L2; split large key grids across y and z.
++            const bool wide = cc == GGML_CUDA_CC_AMPERE_GA10X && n_batch >= 16;
+             const int tiles = (n_kv - 1)/MMA_INDEXER_KEYS + 1;
+             const int slabs = (tiles - 1)/65535 + 1;
+-            const dim3 grid((n_batch - 1)/8 + 1, (tiles - 1)/slabs + 1, slabs);
++            const dim3 grid((n_batch - 1)/(wide ? 16 : 8) + 1, (tiles - 1)/slabs + 1, slabs);
+             const dim3 block(32, MMA_INDEXER_WARPS);
+-            lightning_indexer_kernel_q8_0_prefill<<<grid, block, 0, ctx.stream()>>>(
++            auto kernel = wide ? lightning_indexer_kernel_q8_0_prefill<16> : lightning_indexer_kernel_q8_0_prefill<8>;
++            kernel<<<grid, block, 0, ctx.stream()>>>(
+                 q_d, k_d, w_d, m_d, dst_d, n_batch, n_kv, nb1, nbq1, nbq2, nbk2, nbw1);
+             return;
+         }
