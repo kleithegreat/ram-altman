@@ -513,3 +513,45 @@ All CUDA kernels authored by GPT-6.3 Astra and verified `0`-byte diff (except `0
 ### Warm multi-seed replay (`bench/long_agent.py --seeds`)
 
 To avoid repeating expensive cold prefills (`9–42 min` per pair at `500K–816K`), `bench/long_agent.py` now supports `--seeds S1 S2 ... [--slot-cache DIR] [--reuse-prefix]`. It cold-imports the rendered prefix once via `POST /completion` (`n_predict: 0`), saves `prefix.bin` + SHA-256 `prefix.json` via `POST /slots/0?action=save`, restores `prefix.bin` before each seed via `POST /slots/0?action=restore`, enables `return_progress: true` on `lookup` to abort immediately if `prompt_progress.cache < 0.9 * prefix_count`, and emits one audited row per seed via `bench/long_agent_report.py`. The original cold-import mode remains unchanged.
+
+### Waves 10–12: `0035`–`0039`, `131,072/6144`, and `--long = 851,968`
+
+All CUDA kernels authored by GPT-6.3 Astra and verified `0`-byte diff on synthetic tests plus `0.0000` greedy/top-5 parity on server runs. Packaged in `build/server-nemochonk` (`8dbd578`, patches `0001`–`0039`):
+
+- **`0035`:** Extended SM86 fast radix `top-k` to `256`/`512` rows up to `131,072` cols (`topk_fast_test.cpp`: `88/88` `0`-byte diff through `917,504` cols, `1.086–1.242×` at `256` rows, `1.099–1.189×` at `512` rows).
+- **`0036`:** SM86 MMQ `IQ3_S`/`IQ3_XXS` sign-spread + `prmt.b32 0x89ab` unpack (`mmq_unpack_test.cpp`: `0`-byte diff, `10/10` paired wins: `1.014–1.023×` `IQ3_S`, `1.029–1.037×` `IQ3_XXS`; `IQ2_S` left unchanged). Combined `0035`–`0036` `180K/6144` ABBA: `71.20 → 70.69 s`.
+- **`0037`:** `16×64` SM86 prefill indexer MMA tile (`−21.7%` to `−23.4%` kernel time across `65K–917K`, `0`-byte diff vs `8×64`, `0` spills, `0 MiB` extra VRAM). `180K` ABBA `70.88 → 69.71 s`; `500K`-slot (`375,801` tok) `193.35 → 188.04 s`.
+- **`0038`:** Partial early down-expert upload using `ggml_gallocr` `copy_max` slack on `overlap=1` (`LLAMA_MOE_CACHE_PARTIAL_DOWN=1` default, `0 MiB` extra VRAM, `4,021` staged experts byte-identical). `500K`-slot (`375,801` tok, `ov=1`) ABBA `187.83 → 178.35 s` (`−5.05%`); `180K` `ov=1`: `83.60 → 78.94 s` (`−5.58%`). (Early decode host-pool read candidate regressed decode `0.12–0.15%` and was reverted before exporting.)
+- **`0039`:** Prefill-only direct-layout SSM conv (`n_tokens >= 32`, `ssm_conv_test.cpp`: `46/46` `0`-byte diff, `1.92–3.20×` faster). `180K` ABBA `69.55 → 68.29 s` (`−1.82%`), zero decode regression; `500K`-slot pair `178.54 → 174.06 s` (`−2.51%`). (Un-gated version regressed decode `0.38%` and was reverted first.)
+- **`131,072/6144` default:** ABBA beat `4096` (`37.19` vs `45.76 s`, `−8.57 s` / `1.230×`, decode `81.56` vs `79.76 tok/s`, `free_after=825–865 MiB`).
+- **`--long` promoted to `851,968` (`1536/1024/512`):** On `0038`, warm multi-seed `851,968/1536` (`815,963` tok, [`results/nemochonk-wave10-long.jsonl`](../results/nemochonk-wave10-long.jsonl)) imported in `827.70 s` (`1.518×` faster than `0029 w=1024`'s `1,257.14 s`), decoding `53.81–57.19` (`s44`) and `53.85–57.57 tok/s` (`s42`), both `11/11` (note `4.63 GB` slot save peaked `885/599 MiB` swap; cold `0039` below had `swap=0`).
+
+**Wave 12 final benchmarks** (`GSQ-RCO-IQ2_S` `e9144389…`, `0001`–`0039`, `Q8_0` KV, embedded template, no PLE or speculation, `GUESS=6, PREFETCH=2, PREFETCH_CONF=0.75, PARTIAL_DOWN=1`, `gpu_unlock: on`, `320 W`, `3200 MT/s`, `seed=44`, fresh server with OS cache retained, `swap=0`, all `11/11` edit on 1st try; [`results/nemochonk-wave12-final.jsonl`](../results/nemochonk-wave12-final.jsonl), [`results/nemochonk-wave10-long.jsonl`](../results/nemochonk-wave10-long.jsonl)):
+
+| Session (slot / width) | `cache_mib` | Import s (tok/s) | Decode tok/s (all turns) | Staged GiB | `min_free_mib` |
+|---|---:|---:|---|---:|---:|
+| 50K (`65,536 / 6144`) | `2,394.3` | **`20.24`** (`2,472.9`) | **`77.80–82.64`** | `0.0` | `757` |
+| 100K (`131,072 / 6144`) | `1,870.8` | **`38.00`** (`2,632.6`) | **`76.26–81.20`** | `0.0` | `845` |
+| 180K (`204,800 / 6144`) | `1,743.9` | **`70.64`** (`2,548.6`) | **`72.84–78.89`** | `0.0` | `575` |
+| 500K (`524,288 / 6144`) | `765.4` | **`244.42`** (`2,046.1`) | **`63.94–68.67`** | `265.1` | `581` |
+| 625K (`655,360 / 4096`) | `573.1` | **`359.72`** (`1,737.7`) | **`60.91–63.40`** | `494.6` | `830` |
+| 688K (`720,896 / 2048`)* | `1,004.6` | **`567.33`** (`1,212.9`) | **`59.40–62.44`** | `1,086.3` | `738` |
+| 752K (`786,432 / 2560`) | `567.6` | **`561.30`** (`1,339.8`) | **`56.87–60.08`** | `950.5` | `601` |
+| 816K (`--long`, `851,968 / 1536`) | `622.2` | **`821.67`** (`993.1`) | **`54.99–57.75`** | `1,716.7` | `604` |
+| 880K (stretch, `917,504 / 512`) | `593.5` | **`1,799.03`** (`489.1`) | **`53.08–56.06`** | `5,550.4` | `576` |
+
+*`688K` (`720,896`) caps width at `2048`, making its import slightly slower than `752K` (`786,432/2560`).
+
+**`180K` CUPTI progression** (`204,800` slot, greedy; [`results/nemochonk-decode-profile.jsonl`](../results/nemochonk-decode-profile.jsonl)):
+
+| Profile | Patches | Width / `cache_mib` | Turn 1 s | `prefill_kern_s` | `h2d >= 1M` (GiB) | Decode `tok/s` (`ms/tok`) | `kernels_ms` | `idle_ms` |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| `base-180k` | `0001`–`0017` | `4096 / 576` | — | — | — | `29.93` (`33.33`) | `19.83` | `11.04` |
+| `sv-180k` | `0001`–`0018` | `4096 / 768` | — | — | — | `59.92` (`16.36`) | `11.83` | `2.09` |
+| `w34-180k` | `0001`–`0022` | `4096 / 768` | — | — | — | `59.22` (`16.84`) | `11.48` | `1.76` |
+| `reclaimed-180k` | `0001`–`0022` | `4096 / 2624` | — | — | — | `64.92` (`15.38`) | `11.40` | `1.97` |
+| `w9d-0034-180k` | `0001`–`0034` | `6144 / 1657` | `72.23` | `65.22` | `23.28 s` (`512.2`) | `64.46` (`15.53`) | `9.90` | `3.79` |
+| `w11-0038-180k` | `0001`–`0038` | `6144 / 1728` | `70.48` | `63.62` | `23.28 s` (`512.2`) | `67.60` (`14.67`) | `9.80` | `3.16` |
+| `w12-0039-180k` | `0001`–`0039` | `6144 / 1792` | **`69.00`** | **`61.04`** | `23.20 s` (`510.4`)* | **`72.01`** (`13.45`) | `9.88` | **`1.48`** |
+
+*`w12-0039-180k` also recorded all `M1 > 64 KiB` prefill transfers (`31.74 s` / `697.0 GiB`). `0039`'s `nemochonk_ssm_conv_cuda` (`1.24 s`) completely replaced `ssm_conv_long_token` (`1.67 s`) + `cpy_scalar_transpose` (`1.42 s`) = `3.09 s`. Note `500K`-slot `ov=1` profile (`w11-0038-500k-ov1`): `77.82 s`, `93.8 GiB` staged, `ra_wait=4.50 s`, `58.84 tok/s`.
