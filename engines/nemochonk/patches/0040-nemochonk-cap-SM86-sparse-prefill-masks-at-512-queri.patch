@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Fri, 1 Jan 2027 17:30:25 -0500
+Subject: [PATCH] nemochonk: cap SM86 sparse prefill masks at 512 queries
+
+Ask CUDA whether the original packed attention uses Q8_0 sparse prefill. Probe the same slice widths the graph uses and reserve the largest unsliced tail for that dispatch. Split 513 remaining queries into 256 and 257 to keep both launches on prefill. Preserve the existing VEC tail above 2048 and the whole-batch rounding of other kernels.
+
+RTX 3080 synthetic packed Q8_0 attention at 851968 KV positions: 12 widths from 511 through 2049, 0 differing bytes in 251658240 bytes against 1b4e3b1. The 2048-query packed mask falls from 208 to 52 MiB by shape.
+
+Assisted-by: GPT-6.3 Astra
+
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index c976a9d..dd29020 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -4321,6 +4321,12 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
+     GGML_UNUSED(reg);
+ }
+ 
++static bool ggml_backend_cuda_sparse_prefill_sm86(ggml_backend_dev_t dev, const ggml_tensor * op) {
++    const auto * ctx = static_cast<const ggml_backend_cuda_device_context *>(dev->context);
++    const int cc = ggml_cuda_info().devices[ctx->device].cc;
++    return cc == GGML_CUDA_CC_AMPERE_GA10X && ggml_cuda_fattn_sparse_prefill_eligible(cc, op);
++}
++
+ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+     GGML_UNUSED(reg);
+     if (strcmp(name, "ggml_backend_comm_init") == 0) {
+@@ -4346,6 +4352,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+     if (strcmp(name, "ggml_backend_get_features") == 0) {
+         return (void *)ggml_backend_cuda_get_features;
+     }
++    if (strcmp(name, "ggml_backend_cuda_sparse_prefill_sm86") == 0) {
++        return (void *)ggml_backend_cuda_sparse_prefill_sm86;
++    }
+     return nullptr;
+ }
+ 
+diff --git a/src/llama-compact-mask.h b/src/llama-compact-mask.h
+index aa59c45..7e0f196 100644
+--- a/src/llama-compact-mask.h
++++ b/src/llama-compact-mask.h
+@@ -1,6 +1,6 @@
+ #pragma once
+ 
+-#include "ggml.h"
++#include "ggml-backend.h"
+ 
+ #include <algorithm>
+ #include <cstdlib>
+@@ -11,8 +11,26 @@ constexpr int64_t group = 512;
+ constexpr uint32_t threshold = 204800;
+ constexpr uint32_t whole_attn = 2048;
+ 
+-inline int64_t attention_width(int64_t n_tokens) {
+-    return n_tokens > whole_attn ? group : n_tokens;
++inline bool sparse_prefill(ggml_backend_dev_t dev, const ggml_tensor * fa) {
++    using query = bool (*)(ggml_backend_dev_t, const ggml_tensor *);
++    auto fn = (query) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_cuda_sparse_prefill_sm86");
++    return fn && fn(dev, fa);
++}
++
++inline uint32_t whole_limit(bool sparse) {
++    return sparse ? group : whole_attn;
++}
++
++inline int64_t attention_width(int64_t n_tokens, bool sparse, int64_t offset = 0) {
++    const int64_t remaining = n_tokens - offset;
++    if (n_tokens <= whole_limit(sparse)) {
++        return remaining;
++    }
++    // Keep newly split tails on prefill; wider batches already use VEC for a final singleton.
++    if (n_tokens <= whole_attn && remaining == group + 1) {
++        return group/2;
++    }
++    return std::min(group, remaining);
+ }
+ 
+ inline int64_t score_budget_bytes() {
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index b640e14..2b0ad80 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1132,11 +1132,14 @@ void llama_context::sched_reserve() {
+         graph_has_logits = get_gf_res_reserve()->get_logits() != nullptr;
+ 
+         const auto & fused = get_gf_res_reserve()->get_fused_nodes();
++        const auto packed = std::find_if(fused.begin(), fused.end(), [](const auto & node) {
++            return node.op == LLM_FUSED_OP_FLASH_ATTN && node.tensor->src[3] && node.tensor->src[3]->type == GGML_TYPE_I32;
++        });
+         if (model.arch == LLM_ARCH_NEMOCHONK && n_seqs == 1 && !cparams.training &&
+-                cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && std::any_of(fused.begin(), fused.end(), [](const auto & node) {
+-                    return node.op == LLM_FUSED_OP_FLASH_ATTN && node.tensor->src[3] && node.tensor->src[3]->type == GGML_TYPE_I32;
+-                })) {
+-            // Probe the unsliced tail and the last 512-query indexer before sizing the borrowed banks.
++                cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && packed != fused.end()) {
++            // Probe the largest unsliced tail before graph_reserve replaces the fused nodes.
++            const uint32_t whole = llama_compact_mask::whole_limit(
++                    llama_compact_mask::sparse_prefill(model.dev_layer(packed->il), packed->tensor));
+             std::vector<size_t> sizes(backend_ptrs.size());
+             auto probe = [&](uint32_t width, const llama_memory_context_i * ctx) {
+                 if (!graph_reserve(width, 1, std::min(width, n_outputs_pp), ctx, model.no_alloc(), model.no_alloc() ? sizes.data() : nullptr)) {
+@@ -1154,13 +1157,13 @@ void llama_context::sched_reserve() {
+             if (peak_kv > 0 && n_tokens > llama_compact_mask::index_slice(total_kv)) {
+                 llama_memory_hybrid_idx_context prefix(static_cast<llama_memory_hybrid_idx *>(memory.get()), peak_kv);
+                 probe(n_tokens, &prefix);
+-                if (n_tokens > llama_compact_mask::whole_attn) {
+-                    probe(llama_compact_mask::whole_attn, &prefix);
++                if (n_tokens > whole) {
++                    probe(whole, &prefix);
+                 }
+             }
+             probe(1, mctx.get());
+-            if (n_tokens > llama_compact_mask::whole_attn) {
+-                probe(llama_compact_mask::whole_attn, mctx.get());
++            if (n_tokens > whole) {
++                probe(whole, mctx.get());
+             }
+             probe(n_tokens, mctx.get());
+         }
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 07777a2..b139a82 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -3698,13 +3698,11 @@ ggml_tensor * llm_graph_context::build_attn(
+         ggml_tensor * top_k) const {
+     GGML_ASSERT(v_mla == nullptr);
+ 
+-    // the selection mask of a wide batch is as large as the mask itself: with a mask on the device, build it and attend in slices
+-    // batches up to 2048 tokens stay whole: the kernel rounds differently for other numbers of rows
+-    const int64_t slice = llama_compact_mask::attention_width(n_tokens);
++    // Only sparse prefill preserves the per-query reduction when splitting batches up to 2048.
+     const auto & causal = inp->self_attn_mask;
+     const bool compact = causal.cell_pos != nullptr;
+     GGML_ASSERT(!compact || (!mask && !kq_b && !sinks && !cparams.training && cparams.flash_attn));
+-    const bool in_slices = slice < n_tokens && (compact ||
++    const bool in_slices = n_tokens > llama_compact_mask::whole_limit(causal.sparse_prefill) && (compact ||
+             (top_k && mask && !cparams.training && mask->ne[1] == n_tokens && !kq_b && !sinks));
+     const int64_t n_kv_max = top_k && !cparams.training && !in_slices && n_tokens == 1 ? top_k->ne[0] : 0;
+ 
+@@ -3783,13 +3781,13 @@ ggml_tensor * llm_graph_context::build_attn(
+     auto * kq_mask = mask ? mask : inp->self_attn_mask.raw;
+ 
+     ggml_tensor * cur = nullptr;
+-    for (int64_t i = 0, n = in_slices ? slice : n_tokens; i < n_tokens; i += n) {
++    for (int64_t i = 0; i < n_tokens;) {
++        const int64_t n_i = in_slices ? llama_compact_mask::attention_width(n_tokens, causal.sparse_prefill, i) : n_tokens;
+         ggml_tensor * q_i = q;
+         ggml_tensor * m_i = kq_mask;
+         ggml_tensor * picks = top_k;
+         ggml_tensor * positions = causal.device_query_pos;
+         if (in_slices) {
+-            const int64_t n_i = std::min(n, n_tokens - i);
+             q_i = ggml_view_3d(ctx0, q, q->ne[0], q->ne[1], n_i, q->nb[1], q->nb[2], i*q->nb[2]);
+             if (top_k) {
+                 picks = ggml_view_2d(ctx0, top_k, top_k->ne[0], n_i, top_k->nb[1], i*top_k->nb[1]);
+@@ -3809,6 +3807,7 @@ ggml_tensor * llm_graph_context::build_attn(
+         if (in_slices) {
+             ggml_build_forward_expand(gf, cur);
+         }
++        i += n_i;
+     }
+     cb(cur, "kqv_out", il);
+ 
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index e6c5b15..f1571ea 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -402,6 +402,7 @@ struct llm_attn_mask {
+     ggml_tensor * query_pos        = nullptr;
+     ggml_tensor * device_cell_pos  = nullptr;
+     ggml_tensor * device_query_pos = nullptr;
++    bool sparse_prefill = false;
+ 
+     // fill every token of a sequence with the mask row of its first token (dspark draft blocks)
+     bool block_uniform = false;
+diff --git a/src/models/nemochonk.cpp b/src/models/nemochonk.cpp
+index 88ee14e..46603d3 100644
+--- a/src/models/nemochonk.cpp
++++ b/src/models/nemochonk.cpp
+@@ -274,7 +274,7 @@ llm_attn_mask llama_model_nemochonk::graph::build_compact_mask() const {
+     mask.cell_pos = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_kv);
+     mask.query_pos = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_tokens);
+     const int64_t slice = llama_compact_mask::index_slice(n_kv);
+-    const int64_t width = llama_compact_mask::attention_width(n_tokens);
++    const int64_t width = llama_compact_mask::attention_width(n_tokens, false);
+     auto * iq = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, 128, 4, std::min(slice, width));
+     auto * iw = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 4, iq->ne[2]);
+     auto * scores = llama_compact_mask::indexer(ctx0, iq, idx->get_k(ctx0, layer), iw,
+@@ -284,18 +284,32 @@ llm_attn_mask llama_model_nemochonk::graph::build_compact_mask() const {
+     }
+     auto * k = ggml_permute(ctx0, attn->get_k(ctx0, layer), 0, 2, 1, 3);
+     auto * v = ggml_permute(ctx0, attn->get_v(ctx0, layer), 0, 2, 1, 3);
+-    auto supports_width = [&](int64_t n) {
++    auto probe_width = [&](int64_t n) {
+         auto * q = ggml_permute(ctx0, ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, 256, n_head, n), 0, 2, 1, 3);
+         auto * picks = n_kv > hparams.indexer_top_k ? ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, hparams.indexer_top_k, n) : nullptr;
+         auto * packed = llama_compact_mask::pack(ctx0, mask.cell_pos, ggml_view_1d(ctx0, mask.query_pos, n, 0), picks);
+         auto * fa = ggml_flash_attn_ext(ctx0, q, k, v, packed, 1.0f/16, 0, 0);
+         ggml_flash_attn_ext_set_n_kv_max(fa, picks && n_tokens == 1 ? hparams.indexer_top_k : 0);
+         ggml_prec_set_acc(fa, GGML_PREC_F32);
+-        return ggml_backend_supports_op(backend, packed) && ggml_backend_supports_op(backend, fa);
++        return ggml_backend_supports_op(backend, packed) && ggml_backend_supports_op(backend, fa) ? fa : nullptr;
+     };
+-    if (!supports_width(width) || (n_tokens % width && !supports_width(n_tokens % width))) {
++    auto * fa = probe_width(width);
++    if (!fa) {
+         return {};
+     }
++    mask.sparse_prefill = width > llama_compact_mask::group && llama_compact_mask::sparse_prefill(dev, fa);
++    int64_t checked = width;
++    for (int64_t i = 0; i < n_tokens;) {
++        const int64_t n = llama_compact_mask::attention_width(n_tokens, mask.sparse_prefill, i);
++        if (n != checked) {
++            auto * part = probe_width(n);
++            if (!part || (mask.sparse_prefill && !llama_compact_mask::sparse_prefill(dev, part))) {
++                return {};
++            }
++            checked = n;
++        }
++        i += n;
++    }
+ 
+     auto upload = [&](ggml_tensor * input, const char * name) {
+         ggml_set_name(input, name);

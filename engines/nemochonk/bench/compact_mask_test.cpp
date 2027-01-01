@@ -218,7 +218,35 @@ static ggml_tensor * attention(ggml_context * ctx, ggml_tensor * q, ggml_tensor 
     return out;
 }
 
-static bool selection(ggml_backend_t backend, int nk, int nq, ggml_type type = GGML_TYPE_Q8_0) {
+static ggml_tensor * sliced_attention(comparison & c, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
+        const causal_inputs & m, ggml_tensor * picks, bool legacy, bool sparse) {
+    auto * ctx = c.ctx;
+    auto * dev = ggml_backend_get_device(c.backend);
+    const int nq = q->ne[2];
+    ggml_tensor * result = nullptr;
+    for (int i = 0; i < nq;) {
+        const int old = nq > 2048 ? std::min(512, nq - i) : nq;
+        const int n = legacy ? old : llama_compact_mask::attention_width(nq, sparse, i);
+        if (!sparse || nq > 2048 || nq <= 512) {
+            GGML_ASSERT(n == old);
+        } else if (!legacy) {
+            GGML_ASSERT(n >= 2 && n <= 512);
+        }
+        auto * query = ggml_view_3d(ctx, q, 256, 16, n, q->nb[1], q->nb[2], i*q->nb[2]);
+        auto * pos = ggml_view_1d(ctx, m.queries, n, i*m.queries->nb[0]);
+        auto * ids = picks ? ggml_view_2d(ctx, picks, bound, n, picks->nb[1], i*picks->nb[1]) : nullptr;
+        auto * packed = llama_compact_mask::pack(ctx, m.cells, pos, ids);
+        auto * fa = attention(ctx, query, k, v, packed);
+        GGML_ASSERT(ggml_backend_supports_op(c.backend, fa));
+        GGML_ASSERT(llama_compact_mask::sparse_prefill(dev, fa) == (sparse && n > 1));
+        auto * out = ggml_reshape_2d(ctx, fa, 256*16, n);
+        result = result ? ggml_concat(ctx, result, out, 1) : out;
+        i += n;
+    }
+    return result;
+}
+
+static bool selection(ggml_backend_t backend, int nk, int nq, ggml_type type = GGML_TYPE_Q8_0, bool slices = false) {
     comparison c(backend);
     auto * ctx = c.ctx;
     causal_inputs m(ctx, nk, nq);
@@ -226,9 +254,17 @@ static bool selection(ggml_backend_t backend, int nk, int nq, ggml_type type = G
     auto * k = ggml_new_tensor_3d(ctx, type, 256, 1, nk);
     auto * v = ggml_dup_tensor(ctx, k);
     auto * picks = nk > bound ? ggml_new_tensor_2d(ctx, GGML_TYPE_I32, bound, nq) : nullptr;
-    auto * dense = picks ? ggml_top_k_mask(ctx, m.raw, picks, nullptr, nullptr, nullptr) : m.raw;
-    auto * packed = llama_compact_mask::pack(ctx, m.cells, m.queries, picks);
-    c.allocate(attention(ctx, q, k, v, dense), attention(ctx, q, k, v, packed, nq == 1 && picks ? bound : 0));
+    ggml_tensor * packed = nullptr;
+    if (slices) {
+        const char * value = std::getenv("LLAMA_NEMOCHONK_SPARSE_PREFILL");
+        const bool sparse = type == GGML_TYPE_Q8_0 && (!value || std::strcmp(value, "0") != 0);
+        c.allocate(sliced_attention(c, q, k, v, m, picks, true, sparse),
+                   sliced_attention(c, q, k, v, m, picks, false, sparse));
+    } else {
+        auto * dense = picks ? ggml_top_k_mask(ctx, m.raw, picks, nullptr, nullptr, nullptr) : m.raw;
+        packed = llama_compact_mask::pack(ctx, m.cells, m.queries, picks);
+        c.allocate(attention(ctx, q, k, v, dense), attention(ctx, q, k, v, packed, nq == 1 && picks ? bound : 0));
+    }
     c.fill(q);
     c.fill(k);
     c.fill(v);
@@ -251,6 +287,9 @@ static bool selection(ggml_backend_t backend, int nk, int nq, ggml_type type = G
             row[7] = 32;
         }
         ggml_backend_tensor_set(picks, ids.data(), 0, ggml_nbytes(picks));
+    }
+    if (slices) {
+        return c.run("0039-vs-sliced", type, nk, nq);
     }
     const bool ok = c.run(picks ? "top-k+FA" : "causal+FA", type, nk, nq);
     return m.check_bits(packed, ids) && ok;
@@ -293,7 +332,7 @@ static bool vec(ggml_backend_t backend, ggml_type type, int nk) {
     return ok;
 }
 
-int main() {
+int main(int argc, char ** argv) {
     for (int g = 1; g <= 512; ++g) {
         const int n = llama_compact_mask::slice_width(g, 256);
         if (llama_compact_mask::slice_width(g, 512) != g ||
@@ -306,6 +345,16 @@ int main() {
     auto * backend = ggml_backend_cuda_init(0);
     GGML_ASSERT(backend);
     bool ok = true;
+    if (argc == 2 && std::strcmp(argv[1], "--slices") == 0) {
+        for (int nq : {511, 512, 513, 1023, 1024, 1025, 1535, 1536, 1537, 2047, 2048, 2049}) {
+            ok &= selection(backend, 2048, nq, GGML_TYPE_Q8_0, true);
+            ok &= selection(backend, 16640, nq, GGML_TYPE_Q8_0, true);
+            ok &= selection(backend, 16640, nq, GGML_TYPE_Q4_0, true);
+        }
+        ggml_backend_free(backend);
+        std::fprintf(stderr, "%s: packed attention slice FP32 byte parity\n", ok ? "PASS" : "FAIL");
+        return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     for (int nk : {4096, 8448, 204800, 205056}) {
         for (int nq : {1, 7, 8, 256, 257, 512}) {
             ok &= indexer(backend, nk, nq);
