@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Fri, 1 Jan 2027 18:56:23 -0500
+Subject: [PATCH] expert cache: retire completed uploads and prioritize exact
+ down reads
+
+Pair with the linked llama-moe-read-ahead.h (blob 983e281ad5217f7d3979b8a048cf761b7f33a2be). Expose cudaEventQuery through the CUDA registry. With FAST_RA and RA_NONBLOCK enabled (defaults), reuse free slots, poll the FIFO before blocking for demand, and preserve event ordering for adoption and ring loans. Backends without the query keep the old scheduler.
+
+Pass the exact down prefix separately from guesses. With partial down enabled, predict up to two nonempty future layers of up reads and dispatch exact down reads once selected. Keep demand first and reserve up to 24 slots. RA_STATS retirement calls count all retirements; only synchronizations contribute to retire_wait_ms.
+
+RTX 3080, 177394 tokens at 524288/6144, overlap 1, 768 MiB cache, 22016 MiB pool, ABBA: mean prefill 75.185 to 74.554 s. Retirement wait 32.052 to 0 s, stale predictions 27.2% to 17.9%, demand CV wait 5.651 to 14.230 s. Identical 16 greedy tokens and top-five log probabilities; 10336 GGUF experts matched in both modes.
+
+Assisted-by: GPT-6.3 Astra
+
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index dd29020..158dbca 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -4215,6 +4215,17 @@ static void ggml_backend_cuda_device_event_synchronize(ggml_backend_dev_t dev, g
+     CUDA_CHECK(cudaEventSynchronize((cudaEvent_t)event->context));
+ }
+ 
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++static bool ggml_backend_cuda_event_query(ggml_backend_event_t event) {
++    const cudaError_t err = cudaEventQuery((cudaEvent_t)event->context);
++    if (err == cudaErrorNotReady) {
++        return false;
++    }
++    CUDA_CHECK(err);
++    return true;
++}
++#endif
++
+ static const ggml_backend_device_i ggml_backend_cuda_device_interface = {
+     /* .get_name                = */ ggml_backend_cuda_device_get_name,
+     /* .get_description         = */ ggml_backend_cuda_device_get_description,
+@@ -4352,6 +4363,11 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+     if (strcmp(name, "ggml_backend_get_features") == 0) {
+         return (void *)ggml_backend_cuda_get_features;
+     }
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++    if (strcmp(name, "ggml_backend_event_query") == 0) {
++        return (void *)ggml_backend_cuda_event_query;
++    }
++#endif
+     if (strcmp(name, "ggml_backend_cuda_sparse_prefill_sm86") == 0) {
+         return (void *)ggml_backend_cuda_sparse_prefill_sm86;
+     }
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index b3281ff..3d1545b 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1428,7 +1428,7 @@ struct llama_moe_cache::impl {
+             }
+         }
+         keep_adopted(pieces);
+-        read_ahead->upload(backend, pieces, expected_reads(), on_dispatched);
++        upload_with_predictions(backend, pieces, on_dispatched);
+         return true;
+     }
+ 
+@@ -1491,8 +1491,9 @@ struct llama_moe_cache::impl {
+         }
+     }
+ 
+-    // the reads after the current uploads, layer by layer and then those of the next batch
+-    std::vector<moe_read_ahead::request> expected_reads() {
++    // Exact down reads precede predictions for other layers and the next batch.
++    void upload_with_predictions(ggml_backend_t backend, const std::vector<moe_read_ahead::piece> & pieces,
++                                 const std::function<void()> & on_dispatched = {}) {
+         if (expected.empty()) {
+             expected.resize(layers.size());
+             for (size_t il = 0; il < layers.size(); ++il) {
+@@ -1503,16 +1504,30 @@ struct llama_moe_cache::impl {
+         }
+         std::vector<moe_read_ahead::request> res;
+         size_t il = upload_il, ip = upload_ip + 1;
++        if (partial.dev && il == (size_t) early_il && ip == 1) {
++            res = partial.exact;
++            ++ip;
++        }
++        const size_t n_exact = res.size();
++        // Look two nonempty layers ahead for up reads; let each partial plan supply its own down reads.
++        const bool defer_down = partial_down && read_ahead->nonblocking();
++        size_t predicted_layers = 0;
+         for (size_t n = 0; n <= layers.size() && res.size() < read_ahead->slots.size(); ++n) {
++            const size_t before = res.size();
+             for (; ip < expected[il].size(); ++ip) {
+-                const auto & reads = partial.dev && il == (size_t) early_il && ip == 1 && n == 0 ?
+-                    partial.exact : expected[il][ip];
++                if (defer_down && n > 0 && ip == 1 && layers[il].down_ip == 1 && expected[il].size() == 2) {
++                    continue;
++                }
++                const auto & reads = expected[il][ip];
+                 res.insert(res.end(), reads.begin(), reads.end());
+             }
++            if (defer_down && n > 0 && res.size() > before && ++predicted_layers == 2) {
++                break;
++            }
+             il = (il + 1) % layers.size();
+             ip = 0;
+         }
+-        return res;
++        read_ahead->upload(backend, pieces, res, on_dispatched, n_exact);
+     }
+ 
+     void count_selected(const ggml_tensor * w, const std::vector<int32_t> & sel, int64_t n_tokens) {
+@@ -3515,7 +3530,7 @@ struct llama_moe_cache::impl {
+             }
+             p.exact.erase(p.exact.begin(), p.exact.begin() + p.misses.size());
+             upload_ip = 0;
+-            read_ahead->upload(stream, p.misses, expected_reads());
++            upload_with_predictions(stream, p.misses);
+         }
+         ggml_backend_event_record(p.dev->ev_upload_down.get(), stream);
+         partial_stats.staged_bytes += p.ids.size()*es;
+@@ -4968,7 +4983,7 @@ void llama_moe_cache::flush_uploads(ggml_backend_t backend, ggml_backend_t up, i
+         if (pimpl->partial.dev && !pimpl->partial.moved && !pimpl->partial.exact.empty()) {
+             pimpl->upload_il = pimpl->early_il;
+             pimpl->upload_ip = 0;
+-            pimpl->read_ahead->upload(up, {}, pimpl->expected_reads());
++            pimpl->upload_with_predictions(up, {});
+         }
+     }
+     if (pimpl->partial.moved) {
