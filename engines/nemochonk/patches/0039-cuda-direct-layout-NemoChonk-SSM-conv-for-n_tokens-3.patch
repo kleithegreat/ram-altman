@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nemochonk <nemochonk@localhost>
+Date: Fri, 1 Jan 2027 06:43:27 -0500
+Subject: [PATCH] cuda: direct-layout NemoChonk SSM conv for n_tokens >= 32
+
+Eliminates explicit cpy_scalar_transpose copies on wide prompt slices while leaving n_tokens < 32 (decode) on the exact original graph and kernel. 46/46 synthetic cases passed 0/0 byte diff (tokens=1024 3.195x, 6144 1.923x). Parity 0.0000 on both turns. 180K ABBA 69.55 -> 68.29 s (-1.27 s, decode 1024 tok 74.76 -> 74.75 t/s); 500K-slot 178.54 -> 174.06 s (-4.48 s, decode 256 tok 82.66 -> 82.67 t/s); 0 MiB VRAM growth.
+
+Assisted-by: GPT-6.3 Astra
+
+diff --git a/ggml/src/ggml-cuda/internal-ops.cu b/ggml/src/ggml-cuda/internal-ops.cu
+index 554d84f..c859af3 100644
+--- a/ggml/src/ggml-cuda/internal-ops.cu
++++ b/ggml/src/ggml-cuda/internal-ops.cu
+@@ -4,6 +4,7 @@
+ #include "internal-ops.cuh"
+ #include "lightning-indexer.cuh"
+ #include "top-k-mask.cuh"
++#include "unary.cuh"
+ 
+ #include <algorithm>
+ #include <chrono>
+@@ -1090,6 +1091,88 @@ static bool ggml_cuda_internal_top_k_rows_supported(const ggml_tensor * op) {
+         (op->type == GGML_TYPE_I32 || op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32);
+ }
+ 
++#ifdef GGML_CUDA_INTERNAL_CACHE_OPS
++static constexpr int nemo_conv_threads = 128;
++static constexpr int nemo_conv_tokens  = 32;
++
++static bool ggml_cuda_nemochonk_ssm_conv_supported(const ggml_tensor * dst) {
++    const int64_t channels = dst->ne[0];
++    const int64_t n        = dst->ne[1];
++    if (dst->view_src || dst->type != GGML_TYPE_F32 || !ggml_is_matrix(dst) || !ggml_is_contiguous(dst) ||
++            n < 32 || n > 65535*nemo_conv_tokens || channels <= 0 || channels % nemo_conv_threads || channels > INT32_MAX/n) {
++        return false;
++    }
++    for (int i = 0; i < GGML_MAX_SRC; ++i) {
++        const ggml_tensor * src = dst->src[i];
++        if (i < 3 ? (!src || src->type != GGML_TYPE_F32 || !ggml_is_matrix(src) || src->view_offs % sizeof(float)) : src != nullptr) {
++            return false;
++        }
++    }
++    const ggml_tensor * x    = dst->src[0];
++    const ggml_tensor * w    = dst->src[1];
++    const ggml_tensor * prev = dst->src[2];
++    return ggml_are_same_shape(x, dst) && ggml_is_contiguous(x) &&
++        w->ne[0] == 4 && w->ne[1] == channels && ggml_is_contiguous(w) &&
++        prev->ne[0] == 3 && prev->ne[1] == channels &&
++        (ggml_is_contiguous(prev) || (prev->nb[0] == channels*sizeof(float) && prev->nb[1] == sizeof(float)));
++}
++
++static __global__ void nemochonk_ssm_conv_cuda(
++        const float * __restrict__ x, const float * __restrict__ w, const float * __restrict__ prev,
++        float * __restrict__ dst, int channels, int n, int prev_sc, int prev_st) {
++    ggml_cuda_pdl_lc();
++    const int c    = blockIdx.x*nemo_conv_threads + threadIdx.x;
++    const int t    = blockIdx.y*nemo_conv_tokens;
++    const int base = t*channels + c;
++    const int len  = min(nemo_conv_tokens, n - t);
++
++    // Only the first tile reads the cached state or the preceding slice's last three rows.
++    const float * halo = t == 0 ? prev + c*prev_sc : x + base - 3*channels;
++    const int stride   = t == 0 ? prev_st : channels;
++    ggml_cuda_pdl_sync();
++    float a = halo[0];
++    float b = halo[stride];
++    float d = halo[2*stride];
++    const float4 taps = (uintptr_t) w % alignof(float4) == 0 ? ((const float4 *) w)[c] :
++        make_float4(w[4*c], w[4*c + 1], w[4*c + 2], w[4*c + 3]);
++
++    const auto step = [&](int i) {
++        const int idx = base + i*channels;
++        const float v = x[idx];
++        float sum = __fmaf_rn(a, taps.x, 0.0f);
++        sum = __fmaf_rn(b, taps.y, sum);
++        sum = __fmaf_rn(d, taps.z, sum);
++        sum = __fmaf_rn(v, taps.w, sum);
++        dst[idx] = ggml_cuda_op_silu_single(sum + 0.0f);
++        a = b;
++        b = d;
++        d = v;
++    };
++    int i = 0;
++    for (; i + 8 <= len; i += 8) {
++#pragma unroll
++        for (int j = 0; j < 8; ++j) {
++            step(i + j);
++        }
++    }
++    for (; i < len; ++i) {
++        step(i);
++    }
++}
++
++static void ggml_cuda_op_nemochonk_ssm_conv(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    GGML_ASSERT(ggml_cuda_nemochonk_ssm_conv_supported(dst));
++    const int channels = (int) dst->ne[0];
++    const int n        = (int) dst->ne[1];
++    const ggml_tensor * prev = dst->src[2];
++    const dim3 blocks(channels/nemo_conv_threads, (n + nemo_conv_tokens - 1)/nemo_conv_tokens);
++    const ggml_cuda_kernel_launch_params params(blocks, nemo_conv_threads, 0, ctx.stream());
++    ggml_cuda_kernel_launch(nemochonk_ssm_conv_cuda, params, (const float *) dst->src[0]->data,
++                            (const float *) dst->src[1]->data, (const float *) prev->data, (float *) dst->data,
++                            channels, n, (int) (prev->nb[1]/sizeof(float)), (int) (prev->nb[0]/sizeof(float)));
++}
++#endif
++
+ struct ggml_cuda_internal_op {
+     const char * id;
+     bool (*supported)(const ggml_tensor * op);
+@@ -1103,6 +1186,7 @@ static const ggml_cuda_internal_op ggml_cuda_internal_ops[] = {
+     { "ggml_internal_top_k_mask_packed", ggml_cuda_top_k_mask_packed_supported, ggml_cuda_op_top_k_mask_packed },
+ #ifdef GGML_CUDA_INTERNAL_CACHE_OPS
+     { ggml_cuda_nemochonk_gdn_id,   ggml_cuda_nemochonk_gdn_supported,         ggml_cuda_op_nemochonk_gdn      },
++    { "ggml_internal_nemochonk_ssm_conv", ggml_cuda_nemochonk_ssm_conv_supported, ggml_cuda_op_nemochonk_ssm_conv },
+     { "ggml_internal_cache_assign", ggml_cuda_internal_cache_assign_supported, ggml_cuda_internal_cache_assign },
+     { "ggml_internal_cache_book",   ggml_cuda_internal_cache_book_supported,   ggml_cuda_internal_cache_book   },
+     { "ggml_internal_cache_fill",   ggml_cuda_internal_cache_fill_supported,   ggml_cuda_internal_cache_fill   },
+diff --git a/src/models/nemochonk.cpp b/src/models/nemochonk.cpp
+index bc7c247..88ee14e 100644
+--- a/src/models/nemochonk.cpp
++++ b/src/models/nemochonk.cpp
+@@ -610,7 +610,16 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
+     qkv = ggml_reshape_3d(ctx0, qkv, channels, t, s);
+     ggml_tensor * mixed;
+     const int64_t slice = 1024;
+-    if (s == 1 && t > slice && cparams.n_rs_seq == 0 && !cparams.rs_replay) {
++    const bool simple = s == 1 && cparams.n_rs_seq == 0 && !cparams.rs_replay;
++    ggml_backend_t conv_backend = nullptr;
++    if (n_tokens >= 32 && simple && sched && cparams.offload_kqv && !cparams.training && ubatch.n_seqs_unq == 1) {
++        auto * dev = model.dev_layer(il);
++        auto * reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
++        if (reg && std::strcmp(ggml_backend_reg_name(reg), "CUDA") == 0) {
++            conv_backend = layer_backend(sched, dev);
++        }
++    }
++    if (simple && (t > slice || conv_backend)) {
+         // convolve wide prompt batches in slices, each written over its input: last first, as a slice reads the inputs before it
+         auto * all = inp->mctx->get_r_l(il);
+         const int64_t n_prev = hparams.ssm_d_conv - 1;
+@@ -623,10 +632,23 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
+         ggml_build_forward_expand(gf, last);
+         for (int64_t i = (t - 1)/slice*slice; i >= 0; i -= slice) {
+             const int64_t n = std::min(slice, t - i);
+-            auto * in = i > 0 ? ggml_cont(ctx0, ggml_transpose(ctx0, rows(i - n_prev, n + n_prev))) :
+-                ggml_concat(ctx0, prev, ggml_transpose(ctx0, rows(0, n)), 0);
+-            auto * out = ggml_silu(ctx0, ggml_ssm_conv(ctx0, in, l.ssm_conv1d));
+-            mixed = ggml_set_2d_inplace(ctx0, mixed, out, mixed->nb[1], i*mixed->nb[1]);
++            ggml_tensor * out = nullptr;
++            if (conv_backend && n >= 32) {
++                auto * history = i > 0 ? ggml_transpose(ctx0, rows(i - n_prev, n_prev)) : prev;
++                ggml_tensor * args[] = { rows(i, n), l.ssm_conv1d, history };
++                auto * result = ggml_custom_4d(ctx0, GGML_TYPE_F32, channels, n, 1, 1, args, 3,
++                        nullptr, GGML_N_TASKS_MAX, const_cast<char *>("ggml_internal_nemochonk_ssm_conv"));
++                if (ggml_backend_supports_op(conv_backend, result)) {
++                    ggml_backend_sched_set_tensor_backend(sched, result, conv_backend);
++                    out = result;
++                }
++            }
++            if (!out) {
++                auto * in = i > 0 ? ggml_cont(ctx0, ggml_transpose(ctx0, rows(i - n_prev, n + n_prev))) :
++                    ggml_concat(ctx0, prev, ggml_transpose(ctx0, rows(0, n)), 0);
++                out = ggml_silu(ctx0, ggml_ssm_conv(ctx0, in, l.ssm_conv1d));
++            }
++            mixed = t <= slice ? out : ggml_set_2d_inplace(ctx0, mixed, out, mixed->nb[1], i*mixed->nb[1]);
+             ggml_build_forward_expand(gf, mixed);
+         }
+         build_conv_state_store(inp, all, last, n_prev, 0); // after the first slice has read the previous state
