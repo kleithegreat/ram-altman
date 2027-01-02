@@ -33,7 +33,7 @@ in {
   apps.nemochonk = {
     type = "app";
     program = lib.getExe server;
-    meta.description = "NemoChonk server, 64K context (205K with --long)";
+    meta.description = "NemoChonk server, 64K context (852K with --long)";
   };
   checks = { nemochonk-source = source; nemochonk = python-tests "engines/nemochonk/dev"; };
 }
